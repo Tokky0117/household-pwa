@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.20';
+const APP_VERSION='0.99.21';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -203,7 +203,6 @@ function releaseScanThumbnail(file){const url=scanPhotoUrls.get(file);if(!url)re
 function clearScanThumbnails(){for(const f of scanPhotoUrls.keys())releaseScanThumbnail(f)}
 let scanRuntime=null,scanDraftAvailable=false,scanDraftKind='receipt',scanDraftWrites=Promise.resolve(),recordStartPending=false,chatGptError='',recordDetailId=null,scanProductRow=null;
 let scanExistingQuery='',scanGroupQuery='',scanProductGroupId='',recordDetailOrigin='list';
-const scanAiProductSavingRows=new Set();
 let storePickerTarget=null,storePickerQuery='',storePickerNewMode=false;
 let recordProductItemId=null,recordProductMode='select',recordProductQuery='',recordProductSaving=false,recordBulkSaving=false;
 function saveScanDraft(){
@@ -811,88 +810,6 @@ function scanSimilarProducts(raw,chainId=null){
    a.name.localeCompare(b.name,'ja')).slice(0,4);
 }
 
- // AI supplies only a registered name. Match it against the current master
- // and never promote an AI guess to a product link without a user action.
-function scanAiProductCandidates(item){
- if(!item||item.productId||item.manuallyLinked||!item.productSuggestion)return null;
- const proposal=item.productSuggestion;
- const existing=String(proposal.existingName||'').trim();
- const fresh=String(proposal.newName||'').trim();
- if(!existing&&!fresh)return null;
- const name=existing||fresh;
- const exact=catalogue.products.filter(p=>norm(p.name)===norm(name));
- const similar=exact.length?[]:scanSimilarProducts(name,scanDraft?.chainId);
- return {name,existing:!!existing,exact,similar,
-  package:guessedPackage(name,proposal)};
-}
-function scanAiCandidateView(item,row){
- const candidate=scanAiProductCandidates(item);
- if(!candidate)return '';
- const buttons=products=>products.slice(0,4).map(p=>
-  UI.button({label:productTitle(p)+' に紐付ける',variant:'tertiary',
-   action:'scanAiLinkProduct',data:{'data-scan-row':row,'data-product-id':p.id}})).join('');
- const isNew=!candidate.existing&&!candidate.exact.length;
- return '<div class="scan-ai-candidate" aria-label="生成AIの商品候補">'+
-  '<p class="scan-ai-candidate-title">'+(candidate.existing||candidate.exact.length?'登録済みの商品候補':'新規商品候補')+'</p>'+
-  '<p class="scan-ai-candidate-name">'+esc(candidate.name)+'</p>'+
-  '<p class="scan-ai-candidate-note">生成AIによる推定です。登録商品との一致を確認してください。</p>'+
-  (candidate.package?'<p class="scan-ai-candidate-note">内容量候補：'+
-    esc(candidate.package.quantity+candidate.package.unit)+'（登録前に確認）</p>':'')+
-  (candidate.exact.length?
-    '<div class="scan-ai-candidate-actions">'+buttons(candidate.exact)+'</div>':
-   candidate.existing?'<p class="scan-ai-candidate-note">既存商品名が見つかりません。商品を設定から選択してください。</p>':
-   '<div class="scan-ai-candidate-actions">'+
-    (candidate.similar.length?'<p class="scan-ai-candidate-note">類似する登録商品があります。先に確認してください。</p>'+
-      buttons(candidate.similar):'')+
-    (candidate.name.length<=80?UI.button({label:'この商品を登録',variant:'tertiary',
-       action:'scanAiCreateProduct',data:{'data-scan-row':row}}):'')+'</div>')+
-  '</div>';
-}
-function createScanAiProduct(row,name){
- const item=scanDraft?.items[row];
- if(page!=='recordScan'||!item||item.productId||item.manuallyLinked||
-   String(item.productSuggestion?.newName||'').trim()!==name||
-   !name||name.length>80||scanAiProductSavingRows.has(row))return;
- const receiptKey=window.KurashiLive.receiptProductKey;
-  if(catalogue.products.some(p=>receiptKey(p.name)===receiptKey(name))){
-  scanAssistMessage='同じ名称の登録商品があります。候補から選択してください。';
-  render();return;
- }
- scanAiProductSavingRows.add(row);
- const button=document.querySelector('[data-act="scanAiCreateProduct"][data-scan-row="'+row+'"]');
- if(button)button.disabled=true;
- const capacity=guessedPackage(name,item.productSuggestion);
- window.KurashiLive.save('product.create',{
-  name,package_quantity:capacity?.quantity??null,
-  package_unit:capacity?.unit??null,household_item_id:null
- }).then(product=>{
-  if(!product)throw Error('商品を登録できませんでした');
-  const current=scanDraft?.items[row];
-  if(current&&!current.productId&&!current.manuallyLinked&&
-     String(current.productSuggestion?.newName||'').trim()===name){
-   current.productId=product.product_id;
-   current.canonicalName=name;current.manuallyLinked=true;current.autoLinked=false;
-   current.productSuggestion=null;
-   learnConfirmedReceiptLine(current,scanDraft.chainId);
-   saveScanDraft();
-  }
-  scanAssistMessage='商品を登録しました。';
-  render();
- }).catch(err=>{
-  scanAssistMessage=err.message||'商品を登録できませんでした';
-  render();
- }).finally(()=>{scanAiProductSavingRows.delete(row)});
-}
-function scanSuggestionButtons(item,row){
- if(item.productId||!item.name?.trim())return '';
- const found=scanSimilarProducts(item.name,scanDraft?.chainId);
- if(!found.length)return '';
- return '<p class="hint">表記が近い登録商品（確認して選択）</p><div class="scan-product-actions">'+
-  found.map(p=>UI.button({label:productTitle(p)+
-   (linkedItemLabel(p)?' （日用品リスト：'+linkedItemLabel(p)+'）':''),
-   variant:'tertiary',action:'scanChooseSuggested',
-   data:{'data-scan-row':row,'data-product-id':p.id}})).join('')+'</div>';
-}
 const scanDate=text=>{
  // Only explicit printed dates are evidence; no current-date fallback.
  const source=String(text||'').normalize('NFKC');
@@ -913,16 +830,7 @@ const scanDate=text=>{
  // Distinct dates might be another receipt. Never pick one arbitrarily.
  return valid.size===1?[...valid][0]:'';
 };
-function scanOptionsProduct(selected='',rawName=''){
- // A product created offline first appears under local-id, then receives the
- // canonical Sheets ID. Resolve only an exact UNIQUE newly-created name.
- if(selected.startsWith('local-')&&!catalogue.products.some(p=>p.id===selected)){
-  const matches=catalogue.products.filter(p=>norm(p.name)===norm(rawName));
-  if(matches.length===1)selected=matches[0].id;
- }
- return '<option value="">商品未照合</option>'+catalogue.products.map(p=>
-  '<option value="'+esc(p.id)+'"'+(selected===p.id?' selected':'')+'>'+esc(productTitle(p))+'</option>').join('');
-}
+
 function scanResolvedProductId(item){
  const current=String(item?.productId||'');
  // Never guess a new master from its name: identical names can have different sizes.
@@ -1869,9 +1777,6 @@ function confirmReceiptStock(){
  .catch(err=>{say(err.message||'在庫を更新できませんでした');if(sameSnackbarScope(scope))promptStockIds(ids);})
  .finally(()=>renderActionSnackbar());
 }
-function householdLinkField(id,value=''){
- return UI.formField({id,name:'group',label:'日用品に設定（任意）',control:'picker',pickerLayout:'inline',value,display:masterGroupLabel(value),action:'masterGroupPickerOpen',actionLabel:'変更'});
-}
 function householdPickerForm(){return document.getElementById(householdPickerContext?.formId||'masterProductForm');}
 function masterGroupPickerRows(){
  const selected=String(householdPickerContext?.productId?catalogue.products.find(p=>p.id===currentHouseholdProductId(householdPickerContext.productId))?.householdItemId||'':householdPickerForm()?.elements.namedItem('group')?.value||'');
@@ -2079,7 +1984,6 @@ function detailAllView(){
  <div class="detail-history-list">${detailHistoryRows(records)||'<div class="empty">明細はまだありません</div>'}</div>
  </main>`;
 }
-function stub(title,icon,desc){return `${head(title,'くらしストック_試作')}<main><div class="panel placeholder"><div class="bubble">${icon}</div><h2>${title}画面</h2><p>${desc}</p></div><div class="alert">この画面は共通UIの確認用です。データ処理や同期はまだ行いません。</div></main>${nav()}`}
 // Sync status reflects queue and last confirmed contact, not the mere presence of cached data.
 function settingsSyncSummary(s){
  const queued=Math.max(0,Number(s.queued)||0);
@@ -3071,18 +2975,11 @@ if(el.dataset.pick){
 }
 if(el.dataset.dialog){if(el.dataset.dialog==='cancel'&&dialog?.pending?.pendingOpsSignature){
   window.KurashiLive.endPendingOperationReview();dialog=null;renderDialogOnly();return;
- }if(el.dataset.dialog==='cancel'&&(dialog?.title==='店舗を削除'||dialog?.title==='商品の登録先変更'||dialog?.title==='変更を破棄しますか？'||dialog?.title==='比較単位について'||dialog?.title==='日用品への設定を変更しますか？'||dialog?.title==='日用品への設定を解除しますか？'||dialog?.title==='読み取り名の紐付けを変更しますか？'||dialog?.title==='読み取り名の紐付けを解除しますか？'||dialog?.title==='下書きに保存しますか？'||dialog?.title==='下書きがあります'||dialog?.title==='読み取り途中の内容を破棄しますか？'||dialog?.title==='この商品を新規登録しますか？'||dialog?.title==='読み取り結果を写真解析の結果に置き換えますか？')){dialog=null;renderDialogOnly();return}const action=el.dataset.dialog,p=dialog?.pending;dialog=null;
+ }if(el.dataset.dialog==='cancel'&&(dialog?.title==='店舗を削除'||dialog?.title==='商品の登録先変更'||dialog?.title==='変更を破棄しますか？'||dialog?.title==='比較単位について'||dialog?.title==='日用品への設定を変更しますか？'||dialog?.title==='日用品への設定を解除しますか？'||dialog?.title==='読み取り名の紐付けを変更しますか？'||dialog?.title==='読み取り名の紐付けを解除しますか？'||dialog?.title==='下書きに保存しますか？'||dialog?.title==='下書きがあります'||dialog?.title==='読み取り途中の内容を破棄しますか？'||dialog?.title==='読み取り結果を写真解析の結果に置き換えますか？')){dialog=null;renderDialogOnly();return}const action=el.dataset.dialog,p=dialog?.pending;dialog=null;
 
 
 if(action==='confirmStoreDelete'&&p?.chainId){renderDialogOnly();window.KurashiLive.save('store.delete',{chain_id:p.chainId}).then(()=>{page='storeMasters';storeMasterId=null;render()}).catch(err=>inlineActionNotice(document.getElementById('storeMasterForm'),err.message||'店舗を削除できませんでした'));return;}
 
-if(action==='confirmScanAiProduct'&&p&&Number.isInteger(p.row)){
- const row=p.row,item=scanDraft?.items[row];
- const candidate=scanAiProductCandidates(item);
- if(candidate&&!candidate.existing&&candidate.name===p.name&&!candidate.exact.length)
-  createScanAiProduct(row,p.name);
- renderDialogOnly();return;
-}
 if(action==='confirmRecordBulk'&&p?.bulkReceiptId&&Array.isArray(p.itemIds)){
   renderDialogOnly();
   if(recordBulkSaving)return;
@@ -3455,36 +3352,6 @@ if(action==='scanPickExisting'){
  page='scanExistingProduct';render();return;
 }
 
-if(action==='scanAiLinkProduct'){
- if(!scanDraft||page!=='recordScan')return;
- syncScanReview();
- const row=Number(el.dataset.scanRow),item=scanDraft.items[row];
- const candidate=scanAiProductCandidates(item);
- const product=catalogue.products.find(p=>p.id===el.dataset.productId);
- if(!candidate||!product||
-   ![...candidate.exact,...candidate.similar].some(p=>p.id===product.id))return;
- 
- item.productId=product.id;item.manuallyLinked=true;item.autoLinked=false;
- item.productSuggestion=null;
- learnConfirmedReceiptLine(item,scanDraft.chainId);
- saveScanDraft();render();return;
-}
-if(action==='scanAiCreateProduct'){
- if(!scanDraft||page!=='recordScan')return;
- syncScanReview();
- const row=Number(el.dataset.scanRow),item=scanDraft.items[row];
- const candidate=scanAiProductCandidates(item);
- if(!candidate||candidate.existing||candidate.exact.length)return;
- if(candidate.similar.length){
-  dialog={title:'この商品を新規登録しますか？',
-   message:'類似する登録商品があります。既存商品でないことを確認してください。',
-   buttons:[{id:'cancel',label:'キャンセル'},
-    {id:'confirmScanAiProduct',label:'新規登録する',primary:true}],
-   pending:{row,name:candidate.name}};
-  renderDialogOnly();return;
- }
- createScanAiProduct(row,candidate.name);return;
-}
 if(action==='scanUnlinkProduct'){
  if(!scanDraft||page!=='scanExistingProduct')return;
  const item=scanDraft.items[scanProductRow];if(!item)return;
@@ -3505,18 +3372,6 @@ if(action==='masterProductNew'){masterProductId=null;page='masterProductNew';ren
 if(action==='masterProductEdit'){
  const p=catalogue.products.find(x=>x.id===el.dataset.productId);
  if(!p)return;masterProductId=p.id;page='masterProductEdit';render();return;
-}
-if(action==='scanChooseSuggested'){
- if(!scanDraft)return;
- syncScanReview();
- const row=Number(el.dataset.scanRow),item=scanDraft.items[row];
- const product=catalogue.products.find(p=>p.id===el.dataset.productId);
- if(!product||!item||!scanSimilarProducts(item.name,scanDraft.chainId)
-   .some(p=>p.id===product.id))return;
- 
- item.productId=product.id;item.manuallyLinked=true;item.autoLinked=false;
- learnConfirmedReceiptLine(item,scanDraft.chainId);
- saveScanDraft();page='recordScan';render();return;
 }
 if(action==='scanChooseExisting'){
  if(page!=='scanExistingProduct'||!scanDraft)return;

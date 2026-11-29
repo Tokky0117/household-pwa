@@ -152,3 +152,10 @@ vm.runInContext(app.slice(app.indexOf('function renderActionSnackbar(){'),app.in
 assert.doesNotThrow(()=>closedSnackbarContext.renderActionSnackbar());
 assert.match(app,/finally\(\(\)=>\{\s*if\(!window\.document\)return;[^\n]*\n\s*recordDetailId=savedId/);
 console.log('Closed receipt session does not render a snackbar: OK');
+
+// Retired pre-save candidate UI must not reappear alongside the saved-record flow.
+for(const name of ["scanAiCandidateView","scanAiProductCandidates","createScanAiProduct","scanAiProductSavingRows","scanSuggestionButtons","scanOptionsProduct","householdLinkField","stub","confirmScanAiProduct","scanAiLinkProduct","scanAiCreateProduct","scanChooseSuggested"]){
+ assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
+}
+assert.doesNotMatch(editorCss,/scan-ai-candidate|scan-product-actions/);
+console.log('Retired pre-save product candidate UI and handlers absent: OK');
