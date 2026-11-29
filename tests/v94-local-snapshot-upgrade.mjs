@@ -136,11 +136,17 @@ const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 // Keep the v94 release assertions intact; v99 is an isolated household-first
 // preview which intentionally never loads the production GAS client.
-if(app.startsWith("const APP_VERSION='0.99.18';")){
- // The live client is unchanged; the app and stylesheet have new asset revisions.
- assert.match(index,/live-client\.js\?v=99\.16-flat/);
- assert.match(index,/app\.js\?v=99\.18-stable-spacing/);
- assert.match(index,/styles\.css\?v=99\.18-stable-spacing/);
+const previewVersion=app.match(/^const APP_VERSION='0\.(99\.\d+)';/);
+if(previewVersion){
+ // The unchanged client can have its own revision; app and CSS must match
+ // the release version without requiring this test to be edited each time.
+ const revision=previewVersion[1];
+ assert.match(index,/live-client\.js\?v=99\.\d+-[a-z0-9-]+"/);
+ for(const asset of ['app.js','styles.css']){
+  const assetVersion=index.match(new RegExp(asset.replace('.','\\.')+'\\?v=([^"]+)"'))?.[1];
+  assert.ok(assetVersion?.startsWith(revision+'-')&&assetVersion.length>revision.length+1,
+   asset+' revision must match '+revision);
+ }
  assert.match(index,/product-package\.js\?v=99-household-first/);
 }else{
  assert.match(app,/^const APP_VERSION='0\.94\.5';/);
