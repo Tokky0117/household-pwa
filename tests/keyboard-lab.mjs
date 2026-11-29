@@ -9,7 +9,7 @@ const e=id=>d.getElementById(id);
 assert.equal(errors.length,0,errors.map(String).join('\n'));
 assert.equal(e('list').children.length,12);
 assert.equal(e('capacity').parentElement.id,'inline');
-for(const mode of ['B','C','A']){
+for(const mode of ['B','C','D','A']){
  d.querySelector('[data-mode="'+mode+'"]').click();
  assert.equal(d.querySelector('[data-mode="'+mode+'"]').getAttribute('aria-pressed'),'true');
  assert.equal(d.querySelectorAll('[data-mode][aria-pressed="true"]').length,1);
@@ -24,6 +24,13 @@ e('qty').value='250';
 e('save').click();
 assert.equal(e('qty').value,'250');
 assert.notEqual(d.activeElement,e('qty'));
+d.querySelector('[data-mode="D"]').click();
+for(const id of ['name','qty']){
+ const input=e(id);
+ input.dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}));
+ assert.equal(d.activeElement,input,'D focuses the original '+id+' input');
+ input.blur();
+}
 assert.equal(errors.length,0,errors.map(String).join('\n'));
 dom.window.close();
-console.log('Keyboard lab initialization, A/B/C selection, reset and native input: OK');
+console.log('Keyboard lab initialization, A/B/C/D selection, reset and native input: OK');
