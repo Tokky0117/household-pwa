@@ -253,3 +253,40 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  context.closeRecordProductPicker();assert.equal(context.recordProductItemId,null);assert.equal(context.page,'recordDetail');assert.equal(context.recordProductQuery,'');assert.equal(context.recordProductSaving,false);
  console.log('Unified saved-line picker lifecycle: OK');
 }
+
+// Product registration helper parity, including intentionally different legacy
+// validation policies, missing capacity and self-exclusion on edit.
+{
+ const norm=value=>String(value).normalize('NFKC').toLowerCase().trim();
+ const ctx=vm.createContext({norm});
+ const from=app.indexOf('function validProductName('),to=app.indexOf('function submitScanProduct(',from);
+ assert.ok(from>=0&&to>from);
+ vm.runInContext(app.slice(from,to),ctx);
+ for(const name of ['', '牛乳', 'a'.repeat(80), 'a'.repeat(81), '=milk','+milk','@milk','-milk','<milk>','a\u0000b','a\u007fb']){
+  assert.equal(ctx.validProductName(name),!!name&&name.length<=80);
+  assert.equal(ctx.validProductName(name,{limit:false}),!!name);
+  assert.equal(ctx.validProductName(name,{strict:true}),!!name&&name.length<=80&&!/^[=+@\-]/.test(name)&&!/[\x00-\x1f\x7f<>]/.test(name));
+ }
+ const rows=[
+  {id:'a',name:'MILK',packageQuantity:1,packageUnit:'L'},
+  {id:'b',name:'milk',packageQuantity:null,packageUnit:null},
+  {id:'c',name:'milk'},
+  {id:'d',name:'other',packageQuantity:1,packageUnit:'L'}
+ ];
+ for(const products of [rows,rows.slice(0,1),rows.slice(1,2),rows.slice(2,3),[]])
+ for(const name of ['milk','ＭＩＬＫ','other','none'])
+ for(const pack of [{quantity:null,unit:null},{quantity:1,unit:'L'},{quantity:1000,unit:'mL'}])
+ for(const exclude of [false,true])
+ for(const excludeId of [undefined,'a','b','c'])
+ for(const strictCapacity of [false,true]){
+  const expected=products.some(p=>(!exclude||p.id!==excludeId)&&norm(p.name)===norm(name)&&
+    (strictCapacity?p.packageQuantity:p.packageQuantity??null)===pack.quantity&&
+    (strictCapacity?p.packageUnit:p.packageUnit??null)===pack.unit);
+  assert.equal(ctx.hasDuplicateProduct(products,name,pack,{exclude,excludeId,strictCapacity}),expected);
+ }
+ const plain=x=>JSON.parse(JSON.stringify(x));
+ assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:null,unit:null})),{household_item_id:null,name:'milk',package_quantity:null,package_unit:null});
+ assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},null,'h1')),{household_item_id:'h1',name:'milk',package_quantity:1,package_unit:'L'});
+ assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3},'h1')),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
+ console.log('Product registration helpers preserve validation, duplicate and payload policies: OK');
+}
