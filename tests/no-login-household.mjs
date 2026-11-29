@@ -787,6 +787,7 @@ productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}
 assert.equal(productQuantityInput.value,'240','multipack size autofills in the live form');
 assert.equal(productForm.querySelector('[name="unit"]').value,'g');
 productQuantityInput.focus();
+assert.equal(productUI.window.document.activeElement,productQuantityInput,'The native capacity input accepts focus');
 assert.equal(productForm.querySelector('.product-package-details input[name="quantity"]'),productQuantityInput,'Capacity remains in its original form location');
 assert.equal(productForm.querySelector('.package-input-editor'),null,'No overlay editor or duplicate field');
 productQuantityInput.value='250';

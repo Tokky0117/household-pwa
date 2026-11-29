@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.15';
+const APP_VERSION='0.99.16';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2234,50 +2234,14 @@ function syncEditorViewport(){
  const keyboard=editorSheetGeometry.layout-visibleHeight>120;
  const offset=keyboard?(vv?.offsetTop||0):0;
  // Keep the tall sheet anchored in visual-viewport coordinates, even when iOS pans.
- if(keyboard)editorSheetGeometry.preparing=false;
- const preparing=tall&&!keyboard&&!!editorSheetGeometry.preparing;
  const stableTop=tall?top+offset:keyboard?offset+Math.min(24,Math.max(0,visibleHeight-240)):top;
- const effectiveHeight=preparing?Math.floor(editorSheetGeometry.layout*.48):visibleHeight;
- const available=keyboard||preparing?Math.max(0,Math.min(height,offset+effectiveHeight-stableTop)):height;
+ const available=keyboard?Math.max(0,Math.min(height,offset+visibleHeight-stableTop)):height;
  sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
  sheet.style.setProperty('--editor-sheet-height',available+'px');
  sheet.classList.toggle('editor-keyboard-open',keyboard);
- sheet.classList.toggle('editor-keyboard-preparing',preparing);
 }
 window.visualViewport?.addEventListener('resize',syncEditorViewport);
 window.visualViewport?.addEventListener('scroll',syncEditorViewport);
-// Reserve space for the numeric keyboard before native focus so Safari does
-// not need to pan to a low field. The input itself never moves in the DOM.
-let capacityTap=null;
-function prepareCapacityFocus(input){
- if(!input?.isConnected||document.activeElement===input)return;
- const sheet=input.closest('.product-registration-sheet');
- if(!sheet)return;
- syncEditorViewport();
- const geometry=editorSheetGeometry;
- if(geometry?.sheet===sheet&&!sheet.classList.contains('editor-keyboard-open')){
-  geometry.preparing=true;syncEditorViewport();
-  // Flush layout before requesting the keyboard in this same user gesture.
-  input.getBoundingClientRect();
-  setTimeout(()=>{if(editorSheetGeometry===geometry&&geometry.preparing){geometry.preparing=false;syncEditorViewport();}},700);
- }
- try{input.focus({preventScroll:true});}catch(_){input.focus();}
-}
-app.addEventListener('touchstart',e=>{
- const input=e.target.closest?.('.product-registration-sheet .product-package-details input[name="quantity"]'),touch=e.touches[0];
- capacityTap=input&&document.activeElement!==input&&e.touches.length===1?{input,id:touch.identifier,x:touch.clientX,y:touch.clientY}:null;
-},{capture:true,passive:true});
-app.addEventListener('touchmove',e=>{
- const tap=capacityTap;if(!tap)return;
- const touch=[...e.touches].find(t=>t.identifier===tap.id);
- if(!touch||Math.hypot(touch.clientX-tap.x,touch.clientY-tap.y)>8)capacityTap=null;
-},{capture:true,passive:true});
-app.addEventListener('touchcancel',()=>{capacityTap=null;},{capture:true,passive:true});
-app.addEventListener('touchend',e=>{
- const tap=capacityTap;capacityTap=null;
- if(!tap||!tap.input.isConnected||!e.cancelable||![...e.changedTouches].some(t=>t.identifier===tap.id&&Math.hypot(t.clientX-tap.x,t.clientY-tap.y)<=8))return;
- e.preventDefault();prepareCapacityFocus(tap.input);
-},{capture:true,passive:false});
 function syncSheetScrollLock(){
  const active=!!app.querySelector('.sheet-back');
  if(active&&sheetScrollLock===null){

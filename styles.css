@@ -2927,25 +2927,32 @@ html,body{touch-action:pan-x pan-y}
 
 
 
-/* v99.15: fixed top and bottom, one flexible candidate scroll region. */
+/* v99.16: compact natural form flow, candidate list is the only scroll region. */
 .half-sheet.editor-sheet.product-registration-sheet>.sheet-body{overflow:hidden;min-height:0;}
-.product-registration-sheet .product-registration-page{flex:1 1 0;min-height:0;}
-.product-registration-sheet .product-registration-page>form{flex:1 1 0;min-height:0;display:flex;flex-direction:column;}
+.product-registration-sheet .product-registration-page{flex:1 1 auto;min-height:0;}
+.product-registration-sheet .product-registration-page>form{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;}
 .product-registration-sheet .product-name-field{flex:0 0 auto;}
 .product-registration-sheet .registration-candidates{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto;overscroll-behavior:contain;}
 .product-registration-sheet .registration-candidates:empty{display:none;}
-.product-registration-sheet .product-package-details{flex:0 0 auto;margin-top:auto;}
+.product-registration-sheet .product-package-details{flex:0 0 auto;margin:2px 0 4px;}
 .product-registration-sheet .formactions{flex:0 0 auto;}
 .product-registration-sheet .product-package-details .ui-select>.ui-menu{top:auto;bottom:calc(100% + var(--ui-popup-gap));max-height:240px;overflow-y:auto;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing){padding-bottom:8px;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .registration-candidates{margin:2px 0 4px;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-hint{display:none;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-details{margin-top:auto;margin-bottom:0;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-details>summary{min-height:28px;padding:3px 4px;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-details .ui-quantity-unit{margin-bottom:0;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-details .formfield{margin-top:0;margin-bottom:0;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-package-details .formfield>label{margin-bottom:2px;font-size:11px;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .formactions{margin-top:4px;margin-bottom:2px;}
-/* The secondary unlink action remains available after dismissing the keyboard. */
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .current-product-setting{display:none;}
-.product-registration-sheet:is(.editor-keyboard-open,.editor-keyboard-preparing) .product-registration-page>button.ui-text-action{display:none;}
+.product-registration-sheet.editor-keyboard-open{padding-bottom:8px;}
+.product-registration-sheet.editor-keyboard-open .registration-candidates{margin:2px 0 4px;}
+.product-registration-sheet.editor-keyboard-open .product-package-hint{display:none;}
+.product-registration-sheet.editor-keyboard-open .product-package-details{margin:0;}
+.product-registration-sheet.editor-keyboard-open .product-package-details>summary{min-height:28px;padding:3px 4px;}
+.product-registration-sheet.editor-keyboard-open .product-package-details .ui-quantity-unit{margin-bottom:0;}
+.product-registration-sheet.editor-keyboard-open .product-package-details .formfield{margin-top:0;margin-bottom:0;}
+.product-registration-sheet.editor-keyboard-open .product-package-details .formfield>label{margin-bottom:2px;font-size:11px;}
+.product-registration-sheet.editor-keyboard-open .formactions{margin-top:4px;margin-bottom:2px;}
+.product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}
+.product-registration-sheet.editor-keyboard-open .product-registration-page>button.ui-text-action{display:none;}
+/* For an unusually short visible sheet, use a single form scroll region rather
+   than clipping the capacity input. The normal candidate scroll remains unchanged. */
+.half-sheet.editor-sheet.product-registration-sheet>.sheet-body{container-type:size;}
+@container (max-height: 190px){
+ .product-registration-sheet .product-registration-page{overflow-y:auto;overscroll-behavior:contain;}
+ .product-registration-sheet .product-registration-page>form{flex:0 0 auto;}
+ .product-registration-sheet .registration-candidates{max-height:none;overflow:visible;flex:0 0 auto;}
+}

@@ -7,7 +7,7 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const gas=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 
-assert.match(app,/const APP_VERSION='0\.99\.15'/);
+assert.match(app,/const APP_VERSION='0\.99\.16'/);
 assert.match(app,/const key='household_pwa_v99_household_items'/);
 assert.match(app,/const catalogueKey='household_pwa_v99_products'/);
 assert.match(app,/householdFirstPreview\?'household_pwa_v99_preview_records'/);
@@ -133,4 +133,6 @@ const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
 assert.doesNotMatch(editorCss,/\.editor-keyboard-open\.product-registration-sheet \.sheet-body\{overflow-y:auto/);
 assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto/);
-assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin-top:auto/);
+assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin:2px 0 4px/);
+assert.doesNotMatch(editorCss,/\.product-registration-sheet[^\n{]* \.product-package-details\{[^}]*margin-top:auto/);
+assert.doesNotMatch(app,/prepareCapacityFocus|capacityTap|editor-keyboard-preparing/);
