@@ -25,6 +25,11 @@ e('save').click();
 assert.equal(e('qty').value,'250');
 assert.notEqual(d.activeElement,e('qty'));
 d.querySelector('[data-mode="D"]').click();
+assert.equal(e('d-options').hidden,false);
+assert.equal(e('name-shift').value,'64');
+assert.equal(e('qty-shift').value,'400');
+e('name-shift').value='32';e('name-shift').dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+assert.equal(e('name-shift').value,'32');
 for(const id of ['name','qty']){
  const input=e(id);
  input.dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}));
