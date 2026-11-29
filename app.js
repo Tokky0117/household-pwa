@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.13';
+const APP_VERSION='0.99.14';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2265,8 +2265,104 @@ function syncSheetScrollLock(){
   window.scrollTo(0,saved.y);
  }
 }
+// Move only the real package input into an independent editing slot before
+// native focus. Its form membership, id, value and validation are preserved.
+let packageInputEdit=null,packageInputTouch=null;
+function packageInputTarget(target){
+ return target?.closest?.('.product-registration-sheet .product-package-details input[name="quantity"]')||
+  target?.closest?.('.product-registration-sheet .product-package-details label')?.control?.matches?.('input[name="quantity"]')&&target.closest('label').control||null;
+}
+function finishPackageInputEdit({blur=true}={}){
+ const edit=packageInputEdit;
+ if(!edit)return;
+ packageInputEdit=null;
+ if(blur&&document.activeElement===edit.input)edit.input.blur();
+ if(edit.placeholder.isConnected)edit.placeholder.replaceWith(edit.input);
+ edit.slot.remove();
+ edit.sheet.classList.remove('package-input-active','package-input-previous-keyboard');
+ for(const key of ['--package-page-height','--package-candidates-height'])edit.sheet.style.removeProperty(key);
+}
+function startPackageInputEdit(input){
+ if(!input||packageInputEdit?.input===input)return;
+ const sheet=input.closest('.product-registration-sheet'),form=input.closest('form'),details=input.closest('.product-package-details');
+ if(!sheet||!form||!details)return;
+ if(packageInputEdit)finishPackageInputEdit();
+ const pageNode=form.closest('.product-registration-page');
+ const candidates=form.querySelector('.registration-candidates');
+ const pageHeight=pageNode.getBoundingClientRect().height;
+ const candidateHeight=candidates?.getBoundingClientRect().height||0;
+ const placeholder=document.createElement('span');
+ placeholder.className='package-input-placeholder';
+ placeholder.setAttribute('aria-hidden','true');
+ placeholder.style.height=(input.getBoundingClientRect().height||44)+'px';
+ placeholder.textContent=input.value||'入力中';
+ const slot=document.createElement('div');
+ slot.className='package-input-editor';
+ slot.innerHTML='<span class="package-input-editor-label">内容量</span><button type="button" class="package-input-done">完了</button>';
+ const done=slot.querySelector('button');
+ done.addEventListener('pointerdown',e=>e.preventDefault());
+ done.addEventListener('click',()=>finishPackageInputEdit());
+ const wasKeyboard=sheet.classList.contains('editor-keyboard-open');
+ packageInputEdit={input,details,placeholder,slot,sheet,moving:true,keyboardSeen:wasKeyboard};
+ if(pageHeight>0)sheet.style.setProperty('--package-page-height',pageHeight+'px');
+ sheet.style.setProperty('--package-candidates-height',candidateHeight+'px');
+ sheet.classList.toggle('package-input-previous-keyboard',wasKeyboard);
+ sheet.classList.add('package-input-active');
+ input.replaceWith(placeholder);
+ slot.insertBefore(input,done);
+ form.append(slot);
+ // Synchronous focus within the user's tap; no delayed keyboard activation.
+ try{input.focus({preventScroll:true});}catch(_){input.focus();}
+ packageInputEdit.moving=false;
+}
+app.addEventListener('pointerdown',e=>{
+ if(e.pointerType==='touch'||e.button!==0)return;
+ const input=packageInputTarget(e.target);
+ if(input){e.preventDefault();startPackageInputEdit(input);}
+},{capture:true});
+app.addEventListener('touchstart',e=>{
+ const input=packageInputTarget(e.target),touch=e.touches[0];
+ packageInputTouch=input&&e.touches.length===1?{input,id:touch.identifier,x:touch.clientX,y:touch.clientY}:null;
+},{capture:true,passive:true});
+app.addEventListener('touchmove',e=>{
+ const tap=packageInputTouch;if(!tap)return;
+ const touch=[...e.touches].find(t=>t.identifier===tap.id);
+ if(!touch||Math.hypot(touch.clientX-tap.x,touch.clientY-tap.y)>8)packageInputTouch=null;
+},{capture:true,passive:true});
+app.addEventListener('touchcancel',()=>{packageInputTouch=null;},{capture:true,passive:true});
+app.addEventListener('touchend',e=>{
+ const tap=packageInputTouch;packageInputTouch=null;
+ if(tap&&tap.input.isConnected&&[...e.changedTouches].some(t=>t.identifier===tap.id&&Math.hypot(t.clientX-tap.x,t.clientY-tap.y)<=8)){
+  if(e.cancelable)e.preventDefault();
+  startPackageInputEdit(tap.input);
+ }
+},{capture:true,passive:false});
+app.addEventListener('click',e=>{
+ const input=packageInputTarget(e.target);
+ if(input){e.preventDefault();startPackageInputEdit(input);}
+},{capture:true});
+app.addEventListener('focusin',e=>{
+ const input=packageInputTarget(e.target);
+ if(input&&!packageInputEdit?.moving)startPackageInputEdit(input);
+});
+app.addEventListener('focusout',e=>{
+ const edit=packageInputEdit;
+ if(edit&&e.target===edit.input&&!edit.moving)finishPackageInputEdit({blur:false});
+});
+app.addEventListener('keydown',e=>{
+ if(packageInputEdit?.input===e.target&&(e.key==='Enter'||e.key==='Escape')){
+  e.preventDefault();e.stopPropagation();finishPackageInputEdit();
+ }
+});
+window.visualViewport?.addEventListener('resize',()=>{
+ const edit=packageInputEdit;if(!edit)return;
+ if(edit.sheet.classList.contains('editor-keyboard-open'))edit.keyboardSeen=true;
+ else if(edit.keyboardSeen)finishPackageInputEdit();
+});
+
 function render(){
  if(!window.document)return;
+ finishPackageInputEdit();
  syncRenderDeferred=false; // A closed iOS page/session must not re-render.
   closeScanViewer();
  const productModalPages=['productPick','productCreate','productEdit','recordProduct','scanProduct','scanExistingProduct','masterProductNew','masterProductEdit'];
@@ -2477,6 +2573,7 @@ function goBack(){
   render();
 }
 function back(){
+ finishPackageInputEdit();
  if(page==='recordChatGpt'&&(aiImportBusy||dialog))return;
   if(aliasPickerId){closeAliasProductPicker();return;}
   if(masterGroupPickerOpen){closeMasterGroupPicker();return;}
@@ -2591,8 +2688,9 @@ const productNameInputs=new Set(['new-product-name','master-product-name',
 app.addEventListener('input',e=>{
  if(productNameInputs.has(e.target.id))refreshAutoPackage(e.target);
  if(!e.isComposing&&!composing)refreshRegistrationCandidates(e.target);
- if(e.target.matches?.('.product-package-details input[name="quantity"]')){
-  const details=e.target.closest('.product-package-details');
+ if(e.target.matches?.('.product-package-details input[name="quantity"]')||packageInputEdit?.input===e.target){
+  const details=packageInputEdit?.input===e.target?packageInputEdit.details:e.target.closest('.product-package-details');
+  if(packageInputEdit?.input===e.target)packageInputEdit.placeholder.textContent=e.target.value||'入力中';
   details.dataset.packageMode='manual';
   details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
  }

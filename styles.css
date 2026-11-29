@@ -2925,3 +2925,18 @@ html,body{touch-action:pan-x pan-y}
 .editor-keyboard-open.product-registration-sheet .registration-candidates{max-height:254px;flex:1 1 auto;min-height:0;}
 .editor-keyboard-open.product-registration-sheet .product-package-details{margin:0;}
 .editor-keyboard-open.product-registration-sheet .formactions{margin-top:4px;margin-bottom:2px;}
+
+/* v99.14: focus the real capacity field at the top without moving its row. */
+.product-registration-sheet.package-input-active .product-registration-page{flex:0 0 var(--package-page-height,100%);min-height:var(--package-page-height,100%);}
+.product-registration-sheet.package-input-active .product-registration-page>form{position:relative;}
+.half-sheet.editor-sheet.product-registration-sheet.package-input-active>.sheet-body{overflow:hidden;}
+.product-registration-sheet.package-input-active .registration-candidates:not(:empty){flex:0 0 var(--package-candidates-height);height:var(--package-candidates-height);max-height:none;box-sizing:border-box;}
+.product-registration-sheet.package-input-active:not(.package-input-previous-keyboard) .product-package-hint{display:block;}
+.product-registration-sheet.package-input-active.package-input-previous-keyboard .product-package-hint{display:none;}
+.product-registration-sheet.package-input-active:not(.package-input-previous-keyboard) .product-package-details{margin:2px 0 4px;}
+.product-registration-sheet.package-input-active:not(.package-input-previous-keyboard) .formactions{margin-top:6px;margin-bottom:6px;}
+.package-input-placeholder{display:flex;align-items:center;box-sizing:border-box;width:100%;padding:0 12px;border:1px solid var(--line);border-radius:var(--ui-radius-control);color:var(--muted);background:var(--card);font-size:16px;overflow:hidden;}
+.package-input-editor{position:absolute;top:0;left:0;right:0;z-index:5;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:0 4px;box-sizing:border-box;background:var(--card);border-radius:var(--ui-radius-control);}
+.package-input-editor-label{font-size:13px;font-weight:600;white-space:nowrap;color:var(--ink);}
+.package-input-editor>input{width:100%;min-width:0;min-height:44px;font-size:16px;box-sizing:border-box;margin:0;}
+.package-input-done{min-height:44px;padding:0 8px;color:var(--accent);font-size:14px;font-weight:600;background:transparent;border:0;white-space:nowrap;}
