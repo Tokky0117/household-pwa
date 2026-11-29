@@ -7,7 +7,7 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const gas=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 
-assert.match(app,/const APP_VERSION='0\.99\.14'/);
+assert.match(app,/const APP_VERSION='0\.99\.15'/);
 assert.match(app,/const key='household_pwa_v99_household_items'/);
 assert.match(app,/const catalogueKey='household_pwa_v99_products'/);
 assert.match(app,/householdFirstPreview\?'household_pwa_v99_preview_records'/);
@@ -99,7 +99,8 @@ assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ2','トイレク�
 assert.equal(rankContext.nameSearchRank('キッチン2','トイレクイックル詰替用 20'),Infinity);
 assert.match(app,/function registrationCandidates\(raw,limit=Infinity\)/);
 assert.match(app,/setTimeout\(\(\)=>dismissActionSnackbar\(\),10000\)/);
-assert.match(app,/const stableTop=tall\?top:/);
+assert.match(app,/const stableTop=tall\?top\+offset:/);
+assert.doesNotMatch(app,/packageInputEdit|startPackageInputEdit/);
 
 assert.equal(rankContext.nameSearchRank('テスト印字名119','テスト印字名120'),Infinity);
 
@@ -117,8 +118,19 @@ for(const variant of ['product-registration-sheet','master-group-picker-modal','
  assert.equal(style.get('--editor-sheet-height'),800-top+'px');
  vv.height=400;ctx.syncEditorViewport();
  if(tall){assert.equal(style.get('--editor-sheet-top'),top+'px');assert.equal(style.get('--editor-sheet-height'),400-top+'px');}
- vv.height=800;ctx.syncEditorViewport();
+ if(tall){
+  vv.offsetTop=24;ctx.syncEditorViewport();
+  assert.equal(style.get('--editor-sheet-top'),(top+24)+'px','Visual viewport pan is compensated');
+  assert.equal(style.get('--editor-sheet-height'),400-top+'px');
+ }
+ vv.offsetTop=0;vv.height=800;ctx.syncEditorViewport();
  assert.equal(style.get('--editor-sheet-top'),top+'px');
  assert.equal(style.get('--editor-sheet-height'),800-top+'px');
 }
 console.log('v99.13 shared tall editor top and keyboard height: OK');
+
+const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
+assert.doesNotMatch(editorCss,/\.editor-keyboard-open\.product-registration-sheet \.sheet-body\{overflow-y:auto/);
+assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto/);
+assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin-top:auto/);
