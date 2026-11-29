@@ -28,7 +28,7 @@ const ctx={document:doc,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k
 vm.runInNewContext(packageScript,ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
 const ui=vm.runInNewContext(source+`
-({UI,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanProductGroupChoices,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,scanSimilarProducts,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
+({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanProductGroupChoices,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,scanSimilarProducts,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
  setProductGroup,reorderProducts,registeredProducts,convertQuantity,setOpenSwipe,storePickerChoices,scrollNewItemIfOffscreen,
  getItems(){return items},setItems(v){items=v},orderedItemIds,
  chainMinima,priceCandidates,standardizedMinima,savePreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
@@ -488,6 +488,41 @@ assert.ok(picker.includes('product-registration-sheet')&&picker.includes('id="ne
 assert.ok(picker.includes('sheet-subtitle')&&!picker.includes('product-editor-context'),'Context is grouped in the sheet heading');
 assert.match(picker,/<form id="productCreateForm"><div class="formfield product-name-field">/,'The product name is the first form field');
 assert.ok(picker.includes('id="productCreateForm"')&&!picker.includes('data-act="productCreate"'),'No secondary creation step');
+assert.ok(picker.indexOf('id="new-product-name"')<picker.indexOf('id="catalogue-results"')&&picker.indexOf('id="catalogue-results"')<picker.indexOf('id="new-product-quantity"')&&picker.indexOf('id="new-product-quantity"')<picker.indexOf('type="submit"'),'Name, independent candidates, capacity and submit are in natural form order');
+assert.equal((picker.match(/id="new-product-name"/g)||[]).length,1,'Only one real name input');
+assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.product-registration-page:not(:has(.product-name-field:focus-within))'),'High initial placement and single-scroll fallback exclude name entry');
+// Exercise the production viewport handler, including offsetTop changes.
+{
+ const sync=ui.syncEditorViewport;
+ const props=new Map();
+ const classes=new Set(['editor-sheet','product-registration-sheet']);
+ const sheet={classList:{contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(k,v)=>props.set(k,v)}};
+ const oldQuery=app.querySelector,oldQueryAll=app.querySelectorAll;
+ app.querySelector=()=>({getBoundingClientRect:()=>({height:100})});
+ app.querySelectorAll=()=>[sheet];
+ ctx.window.innerHeight=797;
+ ctx.window.visualViewport={height:797,offsetTop:0};
+ sync();
+ assert.equal(props.get('--editor-sheet-top'),'24px','Initial sheet position is independent of originating header');
+ assert.equal(props.get('--editor-sheet-height'),'773px');
+ ctx.window.visualViewport.height=420;
+ sync();
+ assert.equal(props.get('--editor-sheet-top'),'24px','Keyboard does not move the sheet top');
+ assert.equal(props.get('--editor-sheet-height'),'396px');
+ assert.ok(classes.has('editor-keyboard-open'));
+ ctx.window.visualViewport.offsetTop=64;
+ sync();
+ assert.equal(props.get('--editor-sheet-top'),'24px','Native iOS pan is not compensated by moving the product sheet');
+ assert.equal(props.get('--editor-sheet-height'),'460px');
+ ctx.window.visualViewport.height=797;
+ ctx.window.visualViewport.offsetTop=0;
+ sync();
+ assert.equal(props.get('--editor-sheet-height'),'773px');
+ assert.ok(!classes.has('editor-keyboard-open'));
+ app.querySelectorAll=()=>[];sync();
+ app.querySelector=oldQuery;app.querySelectorAll=oldQueryAll;
+ delete ctx.window.innerHeight;delete ctx.window.visualViewport;
+}
 assert.ok(ui.registrationCandidates('牛乳').some(p=>p.name==='おいしい牛乳'));
 assert.ok(ui.registrationCandidates('ｵｲｼｲｷﾞｭｳﾆｭｳ').some(p=>p.name==='おいしい牛乳'));
 assert.ok(css.includes('height:min(72dvh,620px)'),'Stable picker height');

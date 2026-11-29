@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.16';
+const APP_VERSION='0.99.17';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2220,21 +2220,26 @@ function syncEditorViewport(){
  if(!sheet){editorSheetGeometry=null;return;}
  const vv=window.visualViewport;
  const layout=window.innerHeight||vv?.height||720;
- const tall=sheet.classList.contains('product-registration-sheet')||sheet.classList.contains('master-group-picker-modal');
+ const productRegistration=sheet.classList.contains('product-registration-sheet');
+ const tall=productRegistration||sheet.classList.contains('master-group-picker-modal');
  if(!editorSheetGeometry||editorSheetGeometry.sheet!==sheet){
   const header=app.querySelector('.shell>.top');
   const headerHeight=Math.max(56,Math.min(100,Math.round(header?.getBoundingClientRect().height||72)));
   // Tall pickers leave only a partial view of the originating header.
-  const peek=Math.max(20,headerHeight-36);
-  const height=tall?Math.max(260,layout-peek):Math.min(540,Math.round(layout*.76));
+  // Product registration starts high, independently of the underlying page's header.
+  // The name field stays in the normal form flow; no focus-time relocation.
+  const peek=productRegistration?24:Math.max(20,headerHeight-36);
+  const height=productRegistration?Math.max(0,layout-peek):tall?Math.max(260,layout-peek):Math.min(540,Math.round(layout*.76));
   editorSheetGeometry={sheet,layout,height,top:layout-height};
  }
  const {height,top}=editorSheetGeometry;
  const visibleHeight=vv?.height||layout;
  const keyboard=editorSheetGeometry.layout-visibleHeight>120;
  const offset=keyboard?(vv?.offsetTop||0):0;
- // Keep the tall sheet anchored in visual-viewport coordinates, even when iOS pans.
- const stableTop=tall?top+offset:keyboard?offset+Math.min(24,Math.max(0,visibleHeight-240)):top;
+ // Keep product registration at its original layout position. iOS may pan
+ // naturally for a lower capacity field; never chase that pan with the sheet.
+ // Other editor sheets keep their existing viewport behavior.
+ const stableTop=productRegistration?top:tall?top+offset:keyboard?offset+Math.min(24,Math.max(0,visibleHeight-240)):top;
  const available=keyboard?Math.max(0,Math.min(height,offset+visibleHeight-stableTop)):height;
  sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
  sheet.style.setProperty('--editor-sheet-height',available+'px');
