@@ -136,11 +136,11 @@ const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 // Keep the v94 release assertions intact; v99 is an isolated household-first
 // preview which intentionally never loads the production GAS client.
-if(app.startsWith("const APP_VERSION='0.99.17';")){
+if(app.startsWith("const APP_VERSION='0.99.18';")){
  // The live client is unchanged; the app and stylesheet have new asset revisions.
  assert.match(index,/live-client\.js\?v=99\.16-flat/);
- assert.match(index,/app\.js\?v=99\.17-static-name/);
- assert.match(index,/styles\.css\?v=99\.17-static-name/);
+ assert.match(index,/app\.js\?v=99\.18-stable-spacing/);
+ assert.match(index,/styles\.css\?v=99\.18-stable-spacing/);
  assert.match(index,/product-package\.js\?v=99-household-first/);
 }else{
  assert.match(app,/^const APP_VERSION='0\.94\.5';/);

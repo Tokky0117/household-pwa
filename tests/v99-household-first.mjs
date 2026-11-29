@@ -7,7 +7,7 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const gas=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 
-assert.match(app,/const APP_VERSION='0\.99\.17'/);
+assert.match(app,/const APP_VERSION='0\.99\.18'/);
 assert.match(app,/const key='household_pwa_v99_household_items'/);
 assert.match(app,/const catalogueKey='household_pwa_v99_products'/);
 assert.match(app,/householdFirstPreview\?'household_pwa_v99_preview_records'/);
@@ -131,6 +131,13 @@ for(const variant of ['product-registration-sheet','master-group-picker-modal','
 console.log('v99.17 product registration and shared editor geometry: OK');
 
 const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
+// Keyboard state may hide ancillary unlink actions, but must not change
+// name, candidates, capacity, button spacing, help, or sheet padding.
+const keyboardRules=editorCss.match(/\.product-registration-sheet\.editor-keyboard-open[^{}]*\{[^{}]*\}/g)||[];
+assert.deepEqual(keyboardRules,[
+ '.product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}',
+ '.product-registration-sheet.editor-keyboard-open .product-registration-page>button.ui-text-action{display:none;}'
+ ],'Product form geometry uses the same CSS with and without keyboard');
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
 assert.doesNotMatch(editorCss,/\.editor-keyboard-open\.product-registration-sheet \.sheet-body\{overflow-y:auto/);
 assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto/);

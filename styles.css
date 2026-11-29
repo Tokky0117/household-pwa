@@ -2940,15 +2940,8 @@ html,body{touch-action:pan-x pan-y}
 .product-registration-sheet .product-package-details{flex:0 0 auto;margin:2px 0 4px;}
 .product-registration-sheet .formactions{flex:0 0 auto;}
 .product-registration-sheet .product-package-details .ui-select>.ui-menu{top:auto;bottom:calc(100% + var(--ui-popup-gap));max-height:240px;overflow-y:auto;}
-.product-registration-sheet.editor-keyboard-open{padding-bottom:8px;}
-.product-registration-sheet.editor-keyboard-open .registration-candidates{margin:2px 0 4px;}
-.product-registration-sheet.editor-keyboard-open .product-package-hint{display:none;}
-.product-registration-sheet.editor-keyboard-open .product-package-details{margin:0;}
-.product-registration-sheet.editor-keyboard-open .product-package-details>summary{min-height:28px;padding:3px 4px;}
-.product-registration-sheet.editor-keyboard-open .product-package-details .ui-quantity-unit{margin-bottom:0;}
-.product-registration-sheet.editor-keyboard-open .product-package-details .formfield{margin-top:0;margin-bottom:0;}
-.product-registration-sheet.editor-keyboard-open .product-package-details .formfield>label{margin-bottom:2px;font-size:11px;}
-.product-registration-sheet.editor-keyboard-open .formactions{margin-top:4px;margin-bottom:2px;}
+/* v99.18: preserve form spacing and capacity help with or without the keyboard.
+   The candidate viewport alone flexes to fit the available sheet height. */
 .product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}
 .product-registration-sheet.editor-keyboard-open .product-registration-page>button.ui-text-action{display:none;}
 /* Only use the single-form fallback on unusually short sheets when the name
