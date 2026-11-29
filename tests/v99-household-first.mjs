@@ -184,3 +184,27 @@ console.log('Retired pre-save product candidate UI and handlers absent: OK');
  }
  console.log('Delegated submit dispatch: 8 known forms and unknown forms OK');
 }
+
+// Delegated click routing keeps the original precedence and distinguishes an
+// unhandled group (false) from a handled action (including a bare return).
+{
+ const names=["handleRecoveryClick","handleNavigationClick","handleReceiptAiClick","handleRecordClick","handleMasterClick","handleScanClick","handleRemainingClick"];
+ const calls=[];let stop=-1;
+ const context=vm.createContext({});
+ for(const [i,name] of names.entries())context[name]=(action,el)=>{
+  calls.push([name,action,el]);return i===stop?undefined:false;
+ };
+ const from=app.indexOf('function handleActionClick(action,el){');
+ const to=app.indexOf('function handleAppClick(e){',from);
+ assert.ok(from>=0&&to>from);
+ vm.runInContext(app.slice(from,to),context);
+ const el={dataset:{act:'test'}};
+ for(let i=0;i<names.length;i++){
+  stop=i;calls.length=0;context.handleActionClick('test',el);
+  assert.deepEqual(calls,names.slice(0,i+1).map(name=>[name,'test',el]));
+ }
+ stop=-1;calls.length=0;context.handleActionClick('unknown',el);
+ assert.deepEqual(calls,names.map(name=>[name,'unknown',el]));
+ assert.match(app,/app\.addEventListener\('click',handleAppClick\);/);
+ console.log('Delegated click action precedence and fallthrough: OK');
+}

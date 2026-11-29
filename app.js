@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.22';
+const APP_VERSION='0.99.23';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2919,14 +2919,8 @@ function handleFormSubmit(e){
  }
 }
 app.addEventListener('submit',handleFormSubmit);
-app.addEventListener('click',e=>{if(!e.target.closest?.('.action-snackbar')&&activeActionSnack)dismissActionSnackbar();if(e.target.classList?.contains('product-registration-overlay')){if(recordProductItemId)closeRecordProductPicker();else back();return}if(e.target.classList?.contains('record-product-overlay')){closeRecordProductPicker();return}if(e.target.classList?.contains('alias-product-picker-overlay')){closeAliasProductPicker();return}if(e.target.classList?.contains('master-group-picker-overlay')){closeMasterGroupPicker();return}if(e.target.classList?.contains('store-picker-overlay')){closeStorePicker();return}if(e.target.classList?.contains('sheet-back')&&['add','edit','productEdit','productPick','scanExistingProduct'].includes(page)){back();return}if(suppressClick){e.preventDefault();e.stopPropagation();suppressClick=false;return}
-if(swipeClickGuard&&e.detail!==0){e.preventDefault();e.stopPropagation();swipeClickGuard=null;return;}
-const exposedItem=e.target.closest('.swipe-item[data-item-id].swipe-open');
-if(exposedItem&&!e.target.closest('.swipe-actions')){
- // The revealed front can be inert, so its row can receive the click instead.
- e.preventDefault();setOpenSwipe(null);return;
-}
-const clear=e.target.closest('[data-search-clear]');if(clear){const input=document.getElementById(clear.dataset.searchClear);if(input){input.value='';syncSearch(input);input.focus()}return}const el=e.target.closest('[data-tab],[data-stock],[data-open],[data-act],[data-ui-toggle],[data-ui-choice],[data-dialog],[data-premove],[data-pedit],[data-pick],[data-product-menu],[data-list-edit],[data-list-hide]');if(!el)return;
+// Delegated clicks: input controls, list rows, dialogs, and named actions.
+function handlePickerClick(el){
 if(el.dataset.uiChoice!==undefined&&el.closest('.product-package-details .ui-select')){
  const details=el.closest('.product-package-details');
  details.dataset.packageMode='manual';
@@ -2973,7 +2967,9 @@ if(el.dataset.uiChoice!==undefined){
  closeAllDropdowns();
  wrapper.querySelector('.ui-select-trigger')?.focus();return;
 }
+}
 
+function handleListClick(el){
 if(el.dataset.listEdit){duplicateItemId=null;selected=el.dataset.listEdit;editReturnPage='list';openSwipeId=null;page='edit';render();return}if(el.dataset.listHide){selected=el.dataset.listHide;setOpenSwipe(null);dialog={title:'日用品を削除',message:'日用品リストから削除します。',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',critical:true}]};render();return}
 if(el.dataset.tab){tab=el.dataset.tab;page='list';openSwipeId=null;menu=false;render();return}if(el.dataset.stock){const i=items.find(x=>x.id===el.dataset.stock);if(!i)return;
  if(liveMode){
@@ -3003,7 +2999,11 @@ if(el.dataset.pick){
  }else{setProductGroup(p,selected);page='compare';initializeCompare();render()}
  return;
 }
-if(el.dataset.dialog){if(el.dataset.dialog==='cancel'&&dialog?.pending?.pendingOpsSignature){
+ return false; // No terminal action in this group.
+}
+
+function handleDialogClick(el){
+if(el.dataset.dialog==='cancel'&&dialog?.pending?.pendingOpsSignature){
   window.KurashiLive.endPendingOperationReview();dialog=null;renderDialogOnly();return;
  }if(el.dataset.dialog==='cancel'&&(dialog?.title==='店舗を削除'||dialog?.title==='商品の登録先変更'||dialog?.title==='変更を破棄しますか？'||dialog?.title==='比較単位について'||dialog?.title==='日用品への設定を変更しますか？'||dialog?.title==='日用品への設定を解除しますか？'||dialog?.title==='読み取り名の紐付けを変更しますか？'||dialog?.title==='読み取り名の紐付けを解除しますか？'||dialog?.title==='下書きに保存しますか？'||dialog?.title==='下書きがあります'||dialog?.title==='読み取り途中の内容を破棄しますか？'||dialog?.title==='読み取り結果を写真解析の結果に置き換えますか？')){dialog=null;renderDialogOnly();return}const action=el.dataset.dialog,p=dialog?.pending;dialog=null;
 
@@ -3153,7 +3153,11 @@ if(action==='discardChanges'){goBack();return}if(action==='confirmHide'){if(live
    .then(()=>{page='list';openSwipeId=null;render()})
    .catch(err=>inlineActionNotice(document.querySelector('[data-list-hide="'+i.id+'"]'),err.message||'削除できませんでした'));
    render();return}
- current().hidden=true;current().version++;persist();page='list';openSwipeId=null}if(action==='resetYes'){items=makeSeed();catalogue=sampleCatalogue();previewRecords={records:[],record_items:[]};localStorage.removeItem(previewRecordsKey);persist();persistCatalogue();page='list';tab='items'}render();return}const action=el.dataset.act;if(!action)return;if(action==='pendingOperationsReview'&&liveMode){
+ current().hidden=true;current().version++;persist();page='list';openSwipeId=null}if(action==='resetYes'){items=makeSeed();catalogue=sampleCatalogue();previewRecords={records:[],record_items:[]};localStorage.removeItem(previewRecordsKey);persist();persistCatalogue();page='list';tab='items'}render();return
+}
+
+function handleRecoveryClick(action,el){
+if(action==='pendingOperationsReview'&&liveMode){
   const review=window.KurashiLive.beginPendingOperationReview();
   if(!review){window.KurashiLive.endPendingOperationReview();inlineActionNotice(el,'未反映の操作はありません');return;}
   const inProgress=window.KurashiLive.state().syncing;
@@ -3209,6 +3213,10 @@ if(action==='blockedReceiptDiscard'&&liveMode){
   buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmDiscardBlockedReceipt',label:'操作を取り消す',critical:true}]};
  render();return;
 }
+ return false; // No terminal action in this group.
+}
+
+function handleNavigationClick(action,el){
 if(action==='toggleListHelp'){
  listHelpOpen=!listHelpOpen;
  try{localStorage.setItem(helpOpenKey,String(listHelpOpen))}catch{}
@@ -3259,7 +3267,10 @@ if(action==='shopToggle'){shopExpanded=!shopExpanded;priceScope='product';if(!sh
 if(action==='catalogueList'){pickerAll=!pickerAll;const heading=document.querySelector('.catalogue-list-heading');if(heading)heading.textContent=pickerAll?'登録一覧':'候補（最大3件）';const target=document.getElementById('catalogue-results');if(target)target.innerHTML=pickerResults();el.textContent=pickerAll?'候補に戻る':'登録一覧から選ぶ';return}if(action==='hide'){menu=false;dialog={title:'日用品を削除',message:'日用品リストから削除します',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',primary:true}]}}if(action==='receiptScan'){
  beginRecordEntry('photo');return;
 }
+ return false; // No terminal action in this group.
+}
 
+function handleReceiptAiClick(action,el){
 if(action==='chatGptAssist'){
  if(!scanDraft||scanDraft.source!=='ocr')return;
  syncScanReview();saveScanDraft();chatGptError='';
@@ -3325,6 +3336,10 @@ if(action==='chatGptImport'){
  }finally{aiImportBusy=false;if(page==='recordChatGpt')setAiImportLocked(!!dialog);}
  return;
 }
+ return false; // No terminal action in this group.
+}
+
+function handleRecordClick(action,el){
 if(action==='detailAll'){page='detailAll';tab='receipt';render();return;}
 if(action==='resumeScanDraft'){
  window.KurashiLive.loadReceiptDraft().then(draft=>{
@@ -3393,6 +3408,10 @@ if(action==='scanExistingToNew'){
  if(!scanDraft)return;
  scanProductGroupId='';scanGroupQuery='';page='scanProduct';render();return;
 }
+ return false; // No terminal action in this group.
+}
+
+function handleMasterClick(action,el){
 if(action==='aliasManage'){aliasQuery='';aliasVisibleLimit=100;aliasPickerId=null;tab='settings';page='aliasManage';render();return;}
 if(action==='storeMasterDelete'){const c=catalogue.chains.find(x=>x.id===storeMasterId&&!x.deletedAt);if(!c)return;dialog={title:'店舗を削除',message:'店舗「'+c.name+'」を選択対象から削除します。過去の購入履歴・価格記録は残ります。',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmStoreDelete',label:'削除'}],pending:{chainId:c.id}};renderDialogOnly();return;}
 if(action==='storeMasters'){storeMasterQuery='';storeMasterId=null;tab='settings';page='storeMasters';render();return;}
@@ -3403,6 +3422,10 @@ if(action==='masterProductEdit'){
  const p=catalogue.products.find(x=>x.id===el.dataset.productId);
  if(!p)return;masterProductId=p.id;page='masterProductEdit';render();return;
 }
+ return false; // No terminal action in this group.
+}
+
+function handleScanClick(action,el){
 if(action==='scanChooseExisting'){
  if(page!=='scanExistingProduct'||!scanDraft)return;
  const product=catalogue.products.find(p=>p.id===el.dataset.productId);
@@ -3458,7 +3481,10 @@ if(action==='scanAddItem'&&scanDraft){
  scanDraft.items.push({name:'',inputOrigin:'manual',quantity:1,quantityUncertain:false,amount:'',productId:'',issues:[]});
  saveScanDraft();render();return;
 }
+ return false; // No terminal action in this group.
+}
 
+function handleRemainingClick(action,el){
 if(action==='newReceipt'||action==='newShelf'){beginRecordEntry(action==='newReceipt'?'receipt':'price_tag');return}
 if(action==='prevMonth'||action==='nextMonth'){
  const [year,month]=budgetMonth.split('-').map(Number);const d=new Date(year,month-1+(action==='prevMonth'?-1:1),1);
@@ -3466,7 +3492,36 @@ if(action==='prevMonth'||action==='nextMonth'){
 }
 if(liveMode&&action==='liveLogout'){window.KurashiLive.logout();items=[];catalogue={products:[],chains:[]};page='list';tab='items';render();return}
 if(liveMode&&action==='retryLive'){window.KurashiLive.retry().catch(err=>inlineActionNotice(el,err.message||'再確認できませんでした'));return}
-if(action==='sync'){inlineActionNotice(el,'同期は未接続です');return}if(action==='reset'){dialog={title:'仮データを初期化しますか？',message:'この端末で行った変更がすべて消え、最初のサンプル状態に戻ります。',buttons:[{id:'cancel',label:'キャンセル'},{id:'resetYes',label:'初期化する',primary:true,danger:true}]}}render()});
+if(action==='sync'){inlineActionNotice(el,'同期は未接続です');return}if(action==='reset'){dialog={title:'仮データを初期化しますか？',message:'この端末で行った変更がすべて消え、最初のサンプル状態に戻ります。',buttons:[{id:'cancel',label:'キャンセル'},{id:'resetYes',label:'初期化する',primary:true,danger:true}]}}render()
+}
+
+function handleActionClick(action,el){
+ // Keep the original group priority, including conditional actions that fall
+ // through to the shared render when their guard is false.
+ if(handleRecoveryClick(action,el)!==false)return;
+ if(handleNavigationClick(action,el)!==false)return;
+ if(handleReceiptAiClick(action,el)!==false)return;
+ if(handleRecordClick(action,el)!==false)return;
+ if(handleMasterClick(action,el)!==false)return;
+ if(handleScanClick(action,el)!==false)return;
+ handleRemainingClick(action,el);
+}
+function handleAppClick(e){
+if(!e.target.closest?.('.action-snackbar')&&activeActionSnack)dismissActionSnackbar();if(e.target.classList?.contains('product-registration-overlay')){if(recordProductItemId)closeRecordProductPicker();else back();return}if(e.target.classList?.contains('record-product-overlay')){closeRecordProductPicker();return}if(e.target.classList?.contains('alias-product-picker-overlay')){closeAliasProductPicker();return}if(e.target.classList?.contains('master-group-picker-overlay')){closeMasterGroupPicker();return}if(e.target.classList?.contains('store-picker-overlay')){closeStorePicker();return}if(e.target.classList?.contains('sheet-back')&&['add','edit','productEdit','productPick','scanExistingProduct'].includes(page)){back();return}if(suppressClick){e.preventDefault();e.stopPropagation();suppressClick=false;return}
+if(swipeClickGuard&&e.detail!==0){e.preventDefault();e.stopPropagation();swipeClickGuard=null;return;}
+const exposedItem=e.target.closest('.swipe-item[data-item-id].swipe-open');
+if(exposedItem&&!e.target.closest('.swipe-actions')){
+ // The revealed front can be inert, so its row can receive the click instead.
+ e.preventDefault();setOpenSwipe(null);return;
+}
+const clear=e.target.closest('[data-search-clear]');if(clear){const input=document.getElementById(clear.dataset.searchClear);if(input){input.value='';syncSearch(input);input.focus()}return}const el=e.target.closest('[data-tab],[data-stock],[data-open],[data-act],[data-ui-toggle],[data-ui-choice],[data-dialog],[data-premove],[data-pedit],[data-pick],[data-product-menu],[data-list-edit],[data-list-hide]');if(!el)return;
+ if(el.hasAttribute('data-ui-toggle')||el.dataset.uiChoice!==undefined){handlePickerClick(el);return;}
+ if(handleListClick(el)!==false)return;
+ if(el.dataset.dialog){handleDialogClick(el);return;}
+ const action=el.dataset.act;if(!action)return;
+ handleActionClick(action,el);
+}
+app.addEventListener('click',handleAppClick);
 // Shared dismissal behavior: menus close when focus moves to the rest of the page.
 // Do not rerender the whole screen: that would discard form contents and search focus.
 function closeAllDropdowns(){
