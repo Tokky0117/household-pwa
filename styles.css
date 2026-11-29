@@ -1995,9 +1995,9 @@ html,body {
  background:var(--line);opacity:.40;pointer-events:none;
 }
 .swipe-item[data-item-id].swipe-open .swipe-front > *{pointer-events:none}
-.swipe-item .itemname{display:flex;flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;gap:3px;align-items:flex-start;padding:9px 8px 9px 16px;overflow:hidden}
-.swipe-item .item-title{display:block;width:100%;font-size:15px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.swipe-item .list-prices{display:block;width:100%;margin:0;font-size:12px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.swipe-item .itemname{display:flex;flex:1 1 0;min-width:0;flex-direction:column;justify-content:center;align-items:flex-start;overflow:hidden}
+.swipe-item .item-title{display:block;width:100%;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.swipe-item .list-prices{width:100%;color:var(--muted);text-overflow:ellipsis}
 .swipe-item .item-stock-area{flex:0 0 60px;display:flex;align-items:center;justify-content:center;padding:0 3px}
 .swipe-item .stock{
  min-width:0;width:48px;min-height:44px;padding:0;
@@ -2021,7 +2021,6 @@ html,body {
 .comparison-main .comparison-name{min-width:0;display:flex;flex-direction:column;gap:2px;padding-bottom:0}
 .comparison-main .comparison-name strong{font-size:var(--ui-list-name-font-size);font-weight:var(--ui-list-name-font-weight);overflow-wrap:anywhere}
 .comparison-main .comparison-name small{font-size:12px;text-align:left;color:var(--muted)}
-.comparison-main .price-heading{margin:8px 0 6px}
 
 /* v25 touch: keep iOS vertical scrolling and press feedback, reserve stock tap width */
 .swipe-item .swipe-front{will-change:transform}
@@ -2273,7 +2272,6 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 
 #shop-compare-fields .formfield{min-width:0;margin:0}
 #shop-compare-fields input{font-size:16px}
-.comparison-main:has(+ .shop-compare-dock.expanded){padding-bottom:calc(230px + env(safe-area-inset-bottom))}
 @media(max-height:530px){.shop-compare-dock{bottom:env(safe-area-inset-bottom)}}
 
 /* Shared functional UI contracts: composition, not per-screen copies. */
@@ -2329,7 +2327,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 /* The OCR scanner is a normal screen in the existing receipt tab (not a test UI). */
 .receipt-scan-page{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
 .scan-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-.receipt-scan-page [data-act="scanAddPhotos"],.receipt-scan-page [data-act="scanStart"]{display:block;width:100%;margin:12px auto;min-height:48px}
+.receipt-scan-page [data-act="scanAddPhotos"],.receipt-scan-page [data-act="scanStart"]{display:block;margin:12px auto}
 .receipt-scan-page .panel{margin-top:12px}
 /* Receipt original and editable OCR review share one screen. */
 .scan-photo-section{margin:0 0 14px}
@@ -2379,7 +2377,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 .ui-form-feedback{margin:12px 0 0;font-size:13px;line-height:1.5;font-weight:600;color:var(--ui-field-error-color)}
 .ui-form-feedback[hidden]{display:none!important}
 .scan-photo-viewer{position:fixed;inset:0;z-index:350;display:flex;flex-direction:column;background:#15171a;color:#fff;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
-.scan-viewer-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 16px;min-height:54px;font-weight:700}
+.scan-viewer-head{display:flex;align-items:center;justify-content:space-between;padding:6px 16px;min-height:54px;font-weight:700}
 .scan-viewer-close{width:44px;height:44px;border:0;background:transparent;color:#fff;font-size:32px;font-weight:400}
 .scan-viewer-viewport{flex:1;min-height:0;width:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;background:#15171a}
 .scan-viewer-image-wrap{display:flex;align-items:center;justify-content:center;min-width:100%;min-height:100%;width:max-content;height:max-content}
@@ -2389,7 +2387,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 .scan-viewer-controls .scan-viewer-scale{font-size:13px;min-width:56px;text-align:center}
 .scan-field{display:flex;flex-direction:column;gap:var(--ui-field-label-gap);font-size:var(--ui-field-label-font-size);font-weight:var(--ui-field-label-font-weight);margin:var(--ui-field-group-gap) 0}
 .scan-field>label{display:block;font-size:inherit;font-weight:inherit}
-.scan-field input,.scan-field select{box-sizing:border-box;min-width:0;max-width:100%;color:var(--ink)}
+.scan-field input,.scan-field select{box-sizing:border-box;color:var(--ink)}
 .scan-ocr-name{padding:4px 0;font-size:16px;line-height:1.5;overflow-wrap:anywhere}
 .scan-input-pair{display:grid;gap:10px}
 .scan-review-item{margin:8px 0}
@@ -2413,7 +2411,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 
 /* Normal one-finger scroll and swipes remain enabled. No page pinch scaling. */
 html,body{touch-action:pan-x pan-y}
-.scan-product-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.scan-product-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .scan-product-actions button{min-height:44px;white-space:normal}
 .scan-existing-picker{display:flex;flex-direction:column;min-height:0;gap:8px}
 .scan-existing-results{overflow-y:auto;min-height:64px;max-height:45vh;display:flex;flex-direction:column;gap:5px;overscroll-behavior:contain}
@@ -2622,11 +2620,11 @@ html,body{touch-action:pan-x pan-y}
 }
 .master-group-picker-content{
  flex:1 1 auto;min-height:0;width:100%;min-width:0;
- display:flex;flex-direction:column;gap:10px
+ display:flex;flex-direction:column
 }
 .master-group-picker-search{flex:0 0 auto;min-width:0;width:100%}
 .master-group-picker-results{
- flex:1 1 auto;min-height:0;width:100%;min-width:0;
+ width:100%;min-width:0;
  display:flex;flex-direction:column;gap:5px;
  overflow-y:auto;overscroll-behavior:contain;
  border-top:1px solid var(--line);padding:6px 0 8px
@@ -2850,8 +2848,7 @@ html,body{touch-action:pan-x pan-y}
 .half-sheet.editor-sheet>.sheet-body{display:block;overflow-y:auto;min-height:0;overscroll-behavior:contain}
 
 /* Full page product registration: suggestions directly below the name. */
-.product-registration-page{padding-bottom:calc(24px + env(safe-area-inset-bottom));}
-.product-registration-page .registration-candidates{margin:4px 0 12px;max-height:240px;overflow:auto;overscroll-behavior:contain;}
+.product-registration-page .registration-candidates{margin:4px 0 12px;overflow:auto;}
 .product-registration-page .registration-candidates:empty{display:none}
 .product-registration-page .registration-candidates .ui-choice-row{width:100%}
 .current-product-setting{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
@@ -2870,7 +2867,7 @@ html,body{touch-action:pan-x pan-y}
 .ai-transfer-trial button{width:100%;min-height:44px}
 .receipt-chatgpt-page .ai-copy-action{border:1px solid var(--line);border-radius:var(--ui-radius-control)}
 .receipt-chatgpt-page [data-act="chatGptImport"]:disabled{background:var(--line);color:var(--muted);opacity:.7;cursor:default;box-shadow:none}
-.scan-match-summary{display:flex;align-items:baseline;gap:7px;color:var(--muted);font-size:13px;line-height:1.4;margin:4px 0 8px;overflow-wrap:anywhere}
+.scan-match-summary{display:flex;align-items:baseline;gap:7px;line-height:1.4;overflow-wrap:anywhere}
 .scan-match-summary>span:first-child{color:var(--accent);flex:none;font-weight:700}
 
 /* v99.10: shared tall editors; only result lists scroll in normal view. */
