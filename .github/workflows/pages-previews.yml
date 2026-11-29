@@ -153,6 +153,15 @@ jobs:
             echo "Source fingerprint: /diagnostics/preview-v94-schema-names.txt"
           fi
 
+          # Keyboard lab is outside application Service Worker scopes; no app data or GAS.
+          lab_ref=refs/remotes/origin/preview-v99-household-first
+          if git cat-file -e "$lab_ref:diagnostics/keyboard-lab/index.html" 2>/dev/null; then
+            mkdir -p _site/diagnostics/keyboard-lab
+            for file in index.html manifest.webmanifest; do
+              git show "$lab_ref:diagnostics/keyboard-lab/$file" > "_site/diagnostics/keyboard-lab/$file"
+            done
+          fi
+
           # GitHub Pages should serve the copied files as-is.
           touch _site/.nojekyll
 

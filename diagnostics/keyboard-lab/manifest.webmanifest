@@ -1,0 +1,9 @@
+{
+  "name": "くらしストック 入力検証",
+  "short_name": "入力検証",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff"
+}
