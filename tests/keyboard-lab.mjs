@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {JSDOM,VirtualConsole} from 'jsdom';
+const errors=[];
+const vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e));
+const dom=new JSDOM(readFileSync(new URL('../diagnostics/keyboard-lab/index.html',import.meta.url),'utf8'),{url:'https://example.test/diagnostics/keyboard-lab/',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc});
+const {document:d}=dom.window;
+const e=id=>d.getElementById(id);
+assert.equal(errors.length,0,errors.map(String).join('\n'));
+assert.equal(e('list').children.length,12);
+assert.equal(e('capacity').parentElement.id,'inline');
+for(const mode of ['B','C','A']){
+ d.querySelector('[data-mode="'+mode+'"]').click();
+ assert.equal(d.querySelector('[data-mode="'+mode+'"]').getAttribute('aria-pressed'),'true');
+ assert.equal(d.querySelectorAll('[data-mode][aria-pressed="true"]').length,1);
+ assert.equal(e('capacity').parentElement.id,mode==='A'?'inline':'layer');
+ assert.ok(e('result').textContent.startsWith(mode+'｜'));
+}
+e('reset').click();
+assert.ok(e('metrics').textContent.includes('offsetTop'));
+e('qty').focus();
+assert.equal(d.activeElement,e('qty'));
+e('qty').value='250';
+e('save').click();
+assert.equal(e('qty').value,'250');
+assert.notEqual(d.activeElement,e('qty'));
+assert.equal(errors.length,0,errors.map(String).join('\n'));
+dom.window.close();
+console.log('Keyboard lab initialization, A/B/C selection, reset and native input: OK');
