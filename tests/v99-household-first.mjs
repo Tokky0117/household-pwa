@@ -208,3 +208,29 @@ console.log('Retired pre-save product candidate UI and handlers absent: OK');
  assert.match(app,/app\.addEventListener\('click',handleAppClick\);/);
  console.log('Delegated click action precedence and fallthrough: OK');
 }
+
+// Page-transition classification is independent of DOM rendering. Keep the
+// reference conditions from v0.99.23, including the distinct wasModal rule.
+{
+ const from=app.indexOf('function getPageRenderState(');
+ const to=app.indexOf('// Restore only the pickers',from);
+ assert.ok(from>=0&&to>from);
+ const context=vm.createContext({});
+ vm.runInContext(app.slice(from,to),context);
+ const reference=new Function('page','previousPage','selected','previousSelected'," const productModalPages=['productPick','productCreate','productEdit','recordProduct','scanProduct','scanExistingProduct','masterProductNew','masterProductEdit'];\n const productModal=productModalPages.includes(page),wasProductModal=productModalPages.includes(previousPage);\n const currentModal=page==='add'||page==='edit'||productModal;\n const wasModal=previousPage==='add'||previousPage==='edit'||previousPage==='recordSource';\n // The product-creation page replaces an open search sheet. It is a full\n // page, so it must start at the top even if the underlying comparison page\n // was scrolled. Previously wasModal suppressed the normal scroll reset.\n const enteringProductCreate=page==='productCreate'&&previousPage==='productPick';\n const enteringScanProduct=page==='scanProduct'&&previousPage==='scanExistingProduct';\n const enteringCompare=page==='compare'&&(selected!==previousSelected||!['compare','productEdit','productPick'].includes(previousPage));\n const scrollReset=enteringCompare||enteringProductCreate||enteringScanProduct||\n  !currentModal&&!wasModal&&(page!==previousPage||(page==='compare'&&selected!==previousSelected));\n const focus=['add','edit','products','productPick','productCreate','productEdit','scanExistingProduct','recordProduct','scanProduct','recordScan','recordChatGpt','recordDetail'].includes(page);\nreturn {productModal,wasProductModal,currentModal,wasModal,enteringProductCreate,enteringScanProduct,enteringCompare,scrollReset,focus};");
+ const pages=["list","add","edit","products","productPick","productCreate","productEdit","recordProduct","scanProduct","scanExistingProduct","masterProductNew","masterProductEdit","masterProducts","storeMasters","storeMasterEdit","recordSource","recordScan","recordChatGpt","recordDetail","detailAll","aliasManage"];
+ for(const page of pages)for(const previous of pages)for(const same of [true,false]){
+  const args=[page,previous,'a',same?'a':'b'];
+  assert.deepEqual({...context.getPageRenderState(...args)},reference(...args));
+ }
+ const compareCalls=[];
+ const compareContext=vm.createContext({page:'productEdit',initializeCompare(){compareCalls.push('initialize');},render(){compareCalls.push('render');}});
+ const compareFrom=app.indexOf('function returnToComparison(){');
+ const compareTo=app.indexOf('function initializeCompare(){',compareFrom);
+ assert.ok(compareFrom>=0&&compareTo>compareFrom);
+ vm.runInContext(app.slice(compareFrom,compareTo),compareContext);
+ compareContext.returnToComparison();
+ assert.equal(compareContext.page,'compare');
+ assert.deepEqual(compareCalls,['initialize','render']);
+ console.log('Page transition classification and comparison return: OK');
+}

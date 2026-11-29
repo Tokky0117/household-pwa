@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.23';
+const APP_VERSION='0.99.24';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -171,6 +171,8 @@ function listPriceHtml(item){
  const parts=listPriceText(item);
  return parts.map((value,index)=>'<span class="list-price-part'+(index===0?' list-price-first':'')+'">'+esc(value)+'</span>').join('');
 }
+// Reopen comparison after product changes, using the same comparison defaults.
+function returnToComparison(){page='compare';initializeCompare();render()}
 function initializeCompare(){
  const first=registeredProducts(selected).find(p=>p.packageQuantity>0&&p.packageUnit);
  compareQuantity=null;
@@ -2177,10 +2179,8 @@ function syncSheetScrollLock(){
   window.scrollTo(0,saved.y);
  }
 }
-function render(){
- if(!window.document)return;
- syncRenderDeferred=false; // A closed iOS page/session must not re-render.
-  closeScanViewer();
+// Derive transition flags without touching the DOM or navigation state.
+function getPageRenderState(page,previousPage,selected,previousSelected){
  const productModalPages=['productPick','productCreate','productEdit','recordProduct','scanProduct','scanExistingProduct','masterProductNew','masterProductEdit'];
  const productModal=productModalPages.includes(page),wasProductModal=productModalPages.includes(previousPage);
  const currentModal=page==='add'||page==='edit'||productModal;
@@ -2194,11 +2194,11 @@ function render(){
  const scrollReset=enteringCompare||enteringProductCreate||enteringScanProduct||
   !currentModal&&!wasModal&&(page!==previousPage||(page==='compare'&&selected!==previousSelected));
  const focus=['add','edit','products','productPick','productCreate','productEdit','scanExistingProduct','recordProduct','scanProduct','recordScan','recordChatGpt','recordDetail'].includes(page);
- const modal=productModal?pageView():currentModal?formView():'';
- const parent=productModal?(['productPick','productCreate','productEdit'].includes(page)?priceCompareView():page==='recordProduct'?recordDetailView():['scanProduct','scanExistingProduct'].includes(page)?receiptScanView():masterProductsView()):pageView();
- const overlay=dialogView();
- app.innerHTML=`<div class="shell ${focus||productModal?'focus':''}"${productModal?' inert':''}>${parent}</div>${modal}${overlay}`;
- if(openSwipeId)setOpenSwipe(openSwipeId);
+ return {productModal,wasProductModal,currentModal,wasModal,enteringProductCreate,enteringScanProduct,enteringCompare,scrollReset,focus};
+}
+
+// Restore only the pickers that still belong to the rendered screen.
+function restorePickerOverlays(){
  if(storePickerTarget&&((storePickerTarget==='scan'&&page==='recordScan')))
   app.insertAdjacentHTML('beforeend',storePickerView());
  else storePickerTarget=null;
@@ -2209,6 +2209,18 @@ function render(){
  if(aliasPickerId&&page==='aliasManage')
   app.insertAdjacentHTML('beforeend',aliasProductPickerView());
  else aliasPickerId=null;
+}
+function render(){
+ if(!window.document)return;
+ syncRenderDeferred=false; // A closed iOS page/session must not re-render.
+  closeScanViewer();
+ const {productModal,wasProductModal,currentModal,wasModal,enteringProductCreate,enteringScanProduct,enteringCompare,scrollReset,focus}=getPageRenderState(page,previousPage,selected,previousSelected);
+ const modal=productModal?pageView():currentModal?formView():'';
+ const parent=productModal?(['productPick','productCreate','productEdit'].includes(page)?priceCompareView():page==='recordProduct'?recordDetailView():['scanProduct','scanExistingProduct'].includes(page)?receiptScanView():masterProductsView()):pageView();
+ const overlay=dialogView();
+ app.innerHTML=`<div class="shell ${focus||productModal?'focus':''}"${productModal?' inert':''}>${parent}</div>${modal}${overlay}`;
+ if(openSwipeId)setOpenSwipe(openSwipeId);
+ restorePickerOverlays();
  syncSheetScrollLock();syncEditorViewport();
  if(scrollReset&&!productModal&&!wasProductModal&&!(page==='recordScan'&&scanReturnScrollY!==null))window.scrollTo(0,page==='list'&&previousPage==='compare'?listScrollPosition:0);
  // On iOS the search keyboard can still be dismissing after the first paint.
@@ -2892,7 +2904,7 @@ function submitHouseholdProduct(form,d){
    {product_id:p.id,version:p.version,name,package_quantity:productQty,package_unit:productUnit}:
    {household_item_id:selected,name,package_quantity:productQty,package_unit:productUnit};
   window.KurashiLive.save(action,payload).then(()=>{
-   page='compare';initializeCompare();render();
+   returnToComparison();
   }).catch(err=>{
    if(submit)submit.disabled=false;
    fieldNotice(form,err.message||'商品を保存できませんでした','new-product-name');
@@ -2900,7 +2912,7 @@ function submitHouseholdProduct(form,d){
   return;
  }
  if(page==='productEdit'){const p=catalogue.products.find(x=>x.id===editingProductId&&x.householdItemId===selected);if(!p){fieldNotice(form,'商品が見つかりません','new-product-name');return}Object.assign(p,{name,packageQuantity:productQty,packageUnit:productUnit})}else{catalogue.products.push({id:id(),name,packageQuantity:productQty,packageUnit:productUnit,householdItemId:selected,householdItemOrder:registeredProducts(selected).length+1,aliases:[]})}
- persistCatalogue();page='compare';initializeCompare();render();
+ persistCatalogue();returnToComparison();
 
 }
 
@@ -2994,9 +3006,9 @@ if(el.dataset.pick){
  }
  if(liveMode){
   window.KurashiLive.save('product.update',{product_id:p.id,version:p.version,household_item_id:selected})
-   .then(()=>{page='compare';initializeCompare();render()})
+   .then(()=>{returnToComparison()})
    .catch(err=>inlineActionNotice(el,err.message||'登録先を保存できませんでした'));
- }else{setProductGroup(p,selected);page='compare';initializeCompare();render()}
+ }else{setProductGroup(p,selected);returnToComparison()}
  return;
 }
  return false; // No terminal action in this group.
@@ -3083,13 +3095,13 @@ if(action==='confirmProductMove'&&p){
  if(product&&product.householdItemId===p.fromId){
   if(liveMode){
    window.KurashiLive.save('product.update',{product_id:product.id,version:product.version,household_item_id:selected})
-    .then(()=>{page='compare';initializeCompare();render()})
+    .then(()=>{returnToComparison()})
     .catch(err=>inlineActionNotice(document.getElementById('productCreateForm')||document.querySelector('.comparison-list'),err.message||'登録先を変更できませんでした'));
    return;
   }
   setProductGroup(product,selected);
  }
- page='compare';initializeCompare();render();return;
+ returnToComparison();return;
 }
 if(action==='confirmChatGptRebuild'&&p?.rebuild){
  try{
