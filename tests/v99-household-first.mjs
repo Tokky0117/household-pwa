@@ -159,3 +159,28 @@ for(const name of ["scanAiCandidateView","scanAiProductCandidates","createScanAi
 }
 assert.doesNotMatch(editorCss,/scan-ai-candidate|scan-product-actions/);
 console.log('Retired pre-save product candidate UI and handlers absent: OK');
+
+// Submission routing remains delegated, one handler per known form, and keeps
+// native submission suppressed even when the form is not managed by this app.
+{
+ const formRoutes=[["scanProductForm","submitScanProduct"],["recordProductCreateForm","submitRecordProduct"],["scanConfirmForm","submitReceiptConfirmation"],["storePickerNewForm","submitNewStorePicker"],["itemForm","submitHouseholdItem"],["masterProductForm","submitMasterProduct"],["storeMasterForm","submitStoreMaster"],["productCreateForm","submitHouseholdProduct"]];
+ const called=[];
+ const context=vm.createContext({FormData:class{constructor(form){this.form=form;}}});
+ for(const [,name] of formRoutes)context[name]=(form,data)=>{called.push([name,form,data.form]);};
+ const from=app.indexOf('function handleFormSubmit(e){');
+ const to=app.indexOf("app.addEventListener('submit',handleFormSubmit);",from);
+ assert.ok(from>=0&&to>from);
+ vm.runInContext(app.slice(from,to),context);
+ for(const [id,name] of formRoutes){
+  const form={id};let prevented=0;
+  context.handleFormSubmit({target:form,preventDefault(){prevented++;}});
+  assert.equal(prevented,1);
+  assert.deepEqual(called.pop(),[name,form,form]);
+  assert.equal(called.length,0);
+ }
+ for(const id of ['unknown','constructor','__proto__']){
+  let prevented=0;context.handleFormSubmit({target:{id},preventDefault(){prevented++;}});
+  assert.equal(prevented,1);assert.equal(called.length,0);
+ }
+ console.log('Delegated submit dispatch: 8 known forms and unknown forms OK');
+}

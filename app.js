@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.21';
+const APP_VERSION='0.99.22';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2659,9 +2659,8 @@ function syncScanReview(){
  return relinked;
 }
 app.addEventListener('change',e=>{if(e.target.id==='onlyOut'){onlyOut=e.target.checked;render()}});
-app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d=new FormData(form);
-
- if(form.id==='scanProductForm'){
+// Form submission: routing is separate from each form's validation and save flow.
+function submitScanProduct(form,d){
   const name=String(d.get('name')||'').trim();
   const packageValue=productPackageValues(d);
   if(!name||name.length>80){
@@ -2694,8 +2693,10 @@ app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d
    fieldNotice(form,err.message||'商品を登録できませんでした','scan-product-name');
   });
   return;
- }
- if(form.id==='recordProductCreateForm'){
+ 
+}
+
+function submitRecordProduct(form,d){
   const line=recordProductLine(),name=String(d.get('name')||'').trim();
   if(!line||recordProductMode!=='new'||recordProductSaving)return;
   if(!name||name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name)){
@@ -2722,8 +2723,10 @@ app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d
     else say(err.message||'登録できませんでした');
    });
   return;
- }
- if(form.id==='scanConfirmForm'){
+ 
+}
+
+function submitReceiptConfirmation(form,d){
   clearFormSaveFeedback(form);
   if(!liveMode){formSaveFeedback(form,'保存機能を利用できません。接続状態を確認してください。');return;}
   if(!scanDraft||!scanDraft.items.some(item=>!item.pendingDeletion)){
@@ -2819,8 +2822,10 @@ app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d
    formSaveFeedback(form,err.message||'保存できませんでした。通信状態を確認してください。');
   });
   return;
- }
- if(form.id==='storePickerNewForm'){
+ 
+}
+
+function submitNewStorePicker(form,d){
  const storeName=String(d.get('store_name')||'').trim();
  const issue=scanStoreNameIssue(storeName);
  const field=form.querySelector('#store-picker-new-name')?.closest('.formfield');
@@ -2829,9 +2834,13 @@ app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d
  if(hint){hint.hidden=!issue;hint.textContent=issue}
  if(issue){form.querySelector('#store-picker-new-name')?.focus();return}
  chooseStoreFromPicker('__new__',storeName);return;
+
 }
-if(form.id==='itemForm'){const i=page==='edit'?current():null;saveItem(String(d.get('name')??itemLabel(i)??'').trim(),i?.category??4,'')}
-if(form.id==='masterProductForm'){
+
+function submitHouseholdItem(form,d){const i=page==='edit'?current():null;saveItem(String(d.get('name')??itemLabel(i)??'').trim(),i?.category??4,'')
+}
+
+function submitMasterProduct(form,d){
  if(masterGroupChanging){fieldNotice(form,'日用品への設定を保存中です','master-product-group');return;}
  const name=String(d.get('name')||'').trim(),qt=String(d.get('quantity')||'').trim();
  const parsed=productPackageValues(d);
@@ -2855,14 +2864,18 @@ if(form.id==='masterProductForm'){
  }).catch(err=>{if(submit)submit.disabled=false;
   fieldNotice(form,err.message||'商品マスタを保存できませんでした','master-product-name')});
  return;
+
 }
-if(form.id==='storeMasterForm'){
+
+function submitStoreMaster(form,d){
  const chain=catalogue.chains.find(x=>x.id===storeMasterId),name=String(d.get('name')||'').trim();
  if(!chain||!name){fieldNotice(form,'店舗名を確認してください','store-master-name');return;}
  const button=form.querySelector('[type="submit"]');if(button?.disabled)return;if(button)button.disabled=true;
  window.KurashiLive.save('store.rename',{chain_id:chain.id,name,previous_name:storeMasterOriginalName}).then(()=>{page='storeMasters';storeMasterId=null;render()}).catch(err=>{if(button)button.disabled=false;fieldNotice(form,err.message||'店舗名を保存できませんでした','store-master-name')});return;
+
 }
-if(form.id==='productCreateForm'){
+
+function submitHouseholdProduct(form,d){
  const name=String(d.get('name')||'').trim(),parsed=productPackageValues(d);
  const quantity=parsed?.quantity,unit=parsed?.unit;
  if(!name||!parsed){fieldNotice(form,'商品名・内容量・単位を確認してください',!name?'new-product-name':'new-product-quantity');return}
@@ -2888,7 +2901,24 @@ if(form.id==='productCreateForm'){
  }
  if(page==='productEdit'){const p=catalogue.products.find(x=>x.id===editingProductId&&x.householdItemId===selected);if(!p){fieldNotice(form,'商品が見つかりません','new-product-name');return}Object.assign(p,{name,packageQuantity:productQty,packageUnit:productUnit})}else{catalogue.products.push({id:id(),name,packageQuantity:productQty,packageUnit:productUnit,householdItemId:selected,householdItemOrder:registeredProducts(selected).length+1,aliases:[]})}
  persistCatalogue();page='compare';initializeCompare();render();
-}});
+
+}
+
+function handleFormSubmit(e){
+ e.preventDefault();
+ const form=e.target,d=new FormData(form);
+ switch(form.id){
+  case 'scanProductForm':return submitScanProduct(form,d);
+  case 'recordProductCreateForm':return submitRecordProduct(form,d);
+  case 'scanConfirmForm':return submitReceiptConfirmation(form,d);
+  case 'storePickerNewForm':return submitNewStorePicker(form,d);
+  case 'itemForm':return submitHouseholdItem(form,d);
+  case 'masterProductForm':return submitMasterProduct(form,d);
+  case 'storeMasterForm':return submitStoreMaster(form,d);
+  case 'productCreateForm':return submitHouseholdProduct(form,d);
+ }
+}
+app.addEventListener('submit',handleFormSubmit);
 app.addEventListener('click',e=>{if(!e.target.closest?.('.action-snackbar')&&activeActionSnack)dismissActionSnackbar();if(e.target.classList?.contains('product-registration-overlay')){if(recordProductItemId)closeRecordProductPicker();else back();return}if(e.target.classList?.contains('record-product-overlay')){closeRecordProductPicker();return}if(e.target.classList?.contains('alias-product-picker-overlay')){closeAliasProductPicker();return}if(e.target.classList?.contains('master-group-picker-overlay')){closeMasterGroupPicker();return}if(e.target.classList?.contains('store-picker-overlay')){closeStorePicker();return}if(e.target.classList?.contains('sheet-back')&&['add','edit','productEdit','productPick','scanExistingProduct'].includes(page)){back();return}if(suppressClick){e.preventDefault();e.stopPropagation();suppressClick=false;return}
 if(swipeClickGuard&&e.detail!==0){e.preventDefault();e.stopPropagation();swipeClickGuard=null;return;}
 const exposedItem=e.target.closest('.swipe-item[data-item-id].swipe-open');
