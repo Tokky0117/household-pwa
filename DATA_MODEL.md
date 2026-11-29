@@ -1,6 +1,6 @@
 # くらしストック｜データモデル（命名整理・試作作業ブランチ）
 
-> **開発中の仕様**。この文書は `preview-v94-schema-names` の設計を説明する。従来の試作Sheets/GASへの反映は未完了であり、既存の試作PWAや本番に適用済みと判断しないこと。
+> v94の命名整理を起点とするデータモデル。2026-11-30にv0.99.25試作の `gas/Setup.gs` と列名・11テーブル構成を照合した。実際の既存Sheets/GASの移行状態を直接確認したものではない。現行機能・運用は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) を参照。
 > スキーマと列順の正本は `gas/Setup.gs` の `KURASHI_NEW_SCHEMA`。旧仕様はGit履歴で参照し、この文書に併記しない。
 
 ## 用語と役割

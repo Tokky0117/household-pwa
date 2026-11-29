@@ -1,5 +1,7 @@
 # v0.99.2 試作環境・レビュー対応
 
+> **v0.99.2時点の記録。** 現行試作の要件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) を参照。本書を新たなGAS・Sheets変更の指示として使用しない。
+
 - 試作PWA: https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/
 - 試作GAS編集: https://script.google.com/home/projects/1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci/edit
 - 試作GASは既存デプロイIDと所有関係を確認して更新。移行済みフラグがなければ公開更新を停止。
