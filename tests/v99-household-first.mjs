@@ -144,3 +144,11 @@ assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{
 assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin:2px 0 4px/);
 assert.doesNotMatch(editorCss,/\.product-registration-sheet[^\n{]* \.product-package-details\{[^}]*margin-top:auto/);
 assert.doesNotMatch(app,/prepareCapacityFocus|capacityTap|editor-keyboard-preparing/);
+
+// A save completion or scheduled notification can outlive its browsing session.
+// The renderer must exit before touching the DOM or notification queue.
+const closedSnackbarContext=vm.createContext({window:{document:undefined}});
+vm.runInContext(app.slice(app.indexOf('function renderActionSnackbar(){'),app.indexOf('function offerHouseholdSetup(')),closedSnackbarContext);
+assert.doesNotThrow(()=>closedSnackbarContext.renderActionSnackbar());
+assert.match(app,/finally\(\(\)=>\{\s*if\(!window\.document\)return;[^\n]*\n\s*recordDetailId=savedId/);
+console.log('Closed receipt session does not render a snackbar: OK');

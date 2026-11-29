@@ -1811,6 +1811,8 @@ function enqueueActionSnackbar(offer){
  actionSnackQueue.push(next);renderActionSnackbar();
 }
 function renderActionSnackbar(){
+ // A receipt save may finish after the PWA window/session has closed.
+ if(!window.document)return;
  if(activeActionSnack&&(!sameSnackbarScope(activeActionSnack.scope)||Date.now()>=activeActionSnack.expiresAt))
   dismissActionSnackbar({advance:false,animate:false});
  actionSnackQueue=actionSnackQueue.filter(x=>sameSnackbarScope(x.scope));
@@ -2901,6 +2903,7 @@ app.addEventListener('submit',e=>{e.preventDefault();const form=e.target;const d
    // per-line record.item.link pass after saving the same receipt.
    const cleared=resetScan();
    void Promise.resolve(cleared).catch(err=>console.warn('下書きを破棄できませんでした',err)).finally(()=>{
+    if(!window.document)return; // The save is complete; the closed session has no UI to update.
     recordDetailId=savedId||null;recordDetailOrigin='list';
     page=recordDetailId?'recordDetail':'list';tab='receipt';
     const hasStockPrompt=promptStockIds(stockCandidates);
