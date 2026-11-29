@@ -234,3 +234,22 @@ console.log('Retired pre-save product candidate UI and handlers absent: OK');
  assert.deepEqual(compareCalls,['initialize','render']);
  console.log('Page transition classification and comparison return: OK');
 }
+
+// Unified saved-line product registration uses the active record item as its
+// only open/closed state; the retired two-mode picker must not return.
+for(const name of ["recordProductMode","changeRecordProductMode","recordProductShowNew","recordProductShowList","recordProductNew"]){
+ assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired picker code: '+name);
+}
+assert.doesNotMatch(editorCss,/\.placeholder\b/);
+{
+ const context=vm.createContext({recordProductItemId:null,page:'recordDetail',liveMode:true,recordProductQuery:'',recordProductSaving:false,
+  allPreviewItems:()=>[{record_item_id:'line',record_id:'receipt',product_name_candidate:'候補'}],
+  allPreviewRecords:()=>[{record_id:'receipt'}],aliasNameFor:()=>'',render(){},flushDeferredRender(){}});
+ const start=app.indexOf('function openRecordProductPicker('),end=app.indexOf('function learnSavedReceiptAlias(',start);
+ assert.ok(start>=0&&end>start);
+ vm.runInContext(app.slice(start,end),context);
+ context.openRecordProductPicker('missing');assert.equal(context.recordProductItemId,null);
+ context.openRecordProductPicker('line');assert.equal(context.recordProductItemId,'line');assert.equal(context.page,'recordProduct');assert.equal(context.recordProductQuery,'候補');
+ context.closeRecordProductPicker();assert.equal(context.recordProductItemId,null);assert.equal(context.page,'recordDetail');assert.equal(context.recordProductQuery,'');assert.equal(context.recordProductSaving,false);
+ console.log('Unified saved-line picker lifecycle: OK');
+}

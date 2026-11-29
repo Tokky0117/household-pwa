@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.24';
+const APP_VERSION='0.99.25';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -206,7 +206,7 @@ function clearScanThumbnails(){for(const f of scanPhotoUrls.keys())releaseScanTh
 let scanRuntime=null,scanDraftAvailable=false,scanDraftKind='receipt',scanDraftWrites=Promise.resolve(),recordStartPending=false,chatGptError='',recordDetailId=null,scanProductRow=null;
 let scanExistingQuery='',scanGroupQuery='',scanProductGroupId='',recordDetailOrigin='list';
 let storePickerTarget=null,storePickerQuery='',storePickerNewMode=false;
-let recordProductItemId=null,recordProductMode='select',recordProductQuery='',recordProductSaving=false,recordBulkSaving=false;
+let recordProductItemId=null,recordProductQuery='',recordProductSaving=false,recordBulkSaving=false;
 function saveScanDraft(){
  if(!liveMode||!window.KurashiLive?.saveReceiptDraft)return;
  const snapshot=scanDraft?JSON.parse(JSON.stringify(scanDraft)):null;
@@ -376,19 +376,18 @@ function recordProductView(){
   candidates:candidateSection('record-product-results',recordProductChoices())});
  return productFullEditor({title:'商品を設定',subtitle:aliasNameFor(line)||'明細名なし',formId:'recordProductCreateForm',fields,submitLabel:'新規登録する',extra:current,disabled:recordProductSaving});
 }
-function openRecordProductPicker(id,mode='select'){
+function openRecordProductPicker(id){
  if(recordProductItemId||page!=='recordDetail'||!liveMode)return;
  const found=allPreviewItems().find(x=>x.record_item_id===id&&!x.deleted_at);
  if(!found||!allPreviewRecords().some(r=>r.record_id===found.record_id&&!r.deleted_at))return;
- recordProductItemId=id;recordProductMode='new';
+ recordProductItemId=id;
  recordProductQuery=found.product_name_candidate||aliasNameFor(found)||'';
  page='recordProduct';render();
 }
 function closeRecordProductPicker(){
- recordProductItemId=null;recordProductMode='select';recordProductQuery='';recordProductSaving=false;
+ recordProductItemId=null;recordProductQuery='';recordProductSaving=false;
  page='recordDetail';render();flushDeferredRender();
 }
-function changeRecordProductMode(mode){}
 function learnSavedReceiptAlias(line,productId){
  const resolvedItemId=window.KurashiLive?.resolveRecordItemId?.(line?.record_item_id)||line?.record_item_id;
  line=allPreviewItems().find(x=>x.record_item_id===resolvedItemId&&!x.deleted_at)||line;
@@ -1804,7 +1803,7 @@ function masterGroupPickerView(){
 function openMasterGroupPicker(productId=null){
  if(productId)productId=currentHouseholdProductId(productId);
  if(masterGroupPickerOpen||masterGroupChanging)return;
- const formId=page==='masterProductEdit'||page==='masterProductNew'?'masterProductForm':['scanProduct','scanExistingProduct'].includes(page)?'scanProductForm':recordProductItemId&&recordProductMode==='new'?'recordProductCreateForm':null;
+ const formId=page==='masterProductEdit'||page==='masterProductNew'?'masterProductForm':['scanProduct','scanExistingProduct'].includes(page)?'scanProductForm':recordProductItemId?'recordProductCreateForm':null;
  if(productId&&!catalogue.products.some(p=>p.id===productId))return;
  if(!productId&&!formId)return;
  householdPickerContext={formId,productId};
@@ -2710,7 +2709,7 @@ function submitScanProduct(form,d){
 
 function submitRecordProduct(form,d){
   const line=recordProductLine(),name=String(d.get('name')||'').trim();
-  if(!line||recordProductMode!=='new'||recordProductSaving)return;
+  if(!line||!recordProductItemId||recordProductSaving)return;
   if(!name||name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name)){
    fieldNotice(form,'商品名を確認してください','record-product-name');return;
   }
@@ -3377,11 +3376,9 @@ if(action==='recordBulkPreview'&&page==='recordDetail'&&!recordBulkSaving){
   pending:{bulkReceiptId:receiptId,itemIds:candidates.map(x=>x.record_item_id)}};
  renderDialogOnly();return;
 }
-if(action==='recordProductOpen'||action==='recordProductNew'){
- openRecordProductPicker(el.dataset.recordItemId,action==='recordProductNew'?'new':'select');return;
+if(action==='recordProductOpen'){
+ openRecordProductPicker(el.dataset.recordItemId);return;
 }
-if(action==='recordProductShowNew'){changeRecordProductMode('new');return;}
-if(action==='recordProductShowList'){changeRecordProductMode('select');return;}
 if(action==='recordProductChoose'){linkSavedRecordProduct(el.dataset.productId);return;}
 if(action==='recordProductUnlink'){linkSavedRecordProduct(null);return;}
 if(action==='recordDetail'){

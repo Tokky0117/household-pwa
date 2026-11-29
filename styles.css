@@ -522,35 +522,6 @@ main {
   border: 0;
 }
 
-.placeholder {
-  padding: 24px 10px;
-  text-align: center;
-}
-
-.placeholder .bubble {
-  width: 66px;
-  height: 66px;
-  border-radius: 22px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  margin: 5px auto 16px;
-  font-size: 30px;
-}
-
-.placeholder h2 {
-  font-size: 20px;
-  margin: 0 0 8px;
-}
-
-.placeholder p {
-  font-size: 14px;
-  color: var(--muted);
-  line-height: 1.75;
-  margin: 0;
-}
-
 .pill {
   border: 1px solid var(--line);
   border-radius: 30px;
