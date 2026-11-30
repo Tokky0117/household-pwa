@@ -1909,7 +1909,6 @@ html,body {
 
 
 
-.catalogue-search-title{font-size:14px;font-weight:700;display:block;margin-bottom:8px}
 .catalogue-candidate{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:var(--ui-radius-card);min-height:60px;padding:11px 13px;margin:0 0 8px}
 .catalogue-candidate:disabled{opacity:.65;cursor:default}
 .catalogue-candidate-end{flex:none;font-size:12px;color:var(--muted);white-space:nowrap}
@@ -1929,7 +1928,6 @@ html,body {
 .catalogue-row-content.catalogue-edit{border:0;background:transparent;padding:0;border-radius:8px;cursor:pointer}
 .catalogue-candidate-end{display:flex;align-items:center;justify-content:center;min-width:20px}
 .catalogue-candidate-end .ui-chevron{width:18px;height:18px;color:var(--accent)}
-.catalogue-list-heading{font-size:13px;font-weight:650;color:var(--muted);padding:2px 0 4px}
 
 
 /* Same dialog DOM for all operations: centered title, balanced left-aligned explanation. */
@@ -2640,13 +2638,7 @@ html,body{touch-action:pan-x pan-y}
 /* KS-006: group same-name household items while retaining individual IDs. */
 /* Searchable household sub-item selection on the full-page receipt product form. */
 .scan-product-page{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
-.scan-product-page .scan-product-group-field{min-width:0}
-.scan-product-page .scan-product-group-results{max-height:min(35dvh,240px)}
 .scan-product-page #scanProductForm>.formactions{margin:18px 0 0}
-.scan-product-group-results{max-height:170px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:10px}
-.scan-product-group-results .ui-choice-row{width:100%;border-bottom:1px solid var(--line)}
-.scan-product-group-results .ui-choice-row:last-child{border-bottom:0}
-.scan-group-current{font-size:12px;color:var(--muted);padding:5px 1px}
 
 /* KS-008: compact standardized minima above the existing product prices. */
 .normalized-price-summary{margin:6px 0 12px;padding:12px 13px;border:1px solid var(--line);border-radius:11px;background:var(--card)}

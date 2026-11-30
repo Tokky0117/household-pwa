@@ -371,7 +371,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 {
  const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart'",from);
  assert.ok(from>=0&&to>from);
- const cases=[["store-master-query","storeMasterQuery","store-master-results","storeMasterRows"],["store-picker-search","storePickerQuery","store-picker-results","storePickerChoices"],["search","query","item-results","listResults"],["catalogue-search","pickQuery","catalogue-results","pickerResults"],["alias-query","aliasQuery","alias-results","aliasManageRows"],["alias-product-search","aliasPickerQuery","alias-product-results","aliasProductPickerRows"],["master-group-search","masterGroupQuery","master-group-results","masterGroupPickerRows"],["master-product-query","masterQuery","master-product-results","masterProductRows"],["scan-existing-search","scanExistingQuery","scan-existing-results","scanExistingProductResults"],["scan-group-search","scanGroupQuery","scan-product-group-results","scanProductGroupChoices"],["record-product-search","recordProductQuery","record-product-results","recordProductChoices"]];
+ const cases=[["store-master-query","storeMasterQuery","store-master-results","storeMasterRows"],["store-picker-search","storePickerQuery","store-picker-results","storePickerChoices"],["search","query","item-results","listResults"],["alias-query","aliasQuery","alias-results","aliasManageRows"],["alias-product-search","aliasPickerQuery","alias-product-results","aliasProductPickerRows"],["master-group-search","masterGroupQuery","master-group-results","masterGroupPickerRows"],["master-product-query","masterQuery","master-product-results","masterProductRows"]];
  const calls=[],regions=new Map(),ctx=vm.createContext({
   document:{getElementById:id=>regions.get(id)||null},
   openSwipeId:'swiped',setOpenSwipe:id=>calls.push(['swipe',id]),aliasVisibleLimit:200
@@ -519,4 +519,33 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  ctx.saveItem('おいしい牛乳',4);assert.deepEqual(calls.pop(),['duplicate','b',false]);
  assert.equal(calls.length,0);
  console.log('Similar household warnings and exact-duplicate precedence: OK');
+}
+
+// Obsolete picker UI must not intercept the active shelf-tag package unit.
+// Test the actual delegated handler with a minimal DOM fixture.
+{
+ for(const name of ['productMatches','pickKind','pickerAll','catalogueList',
+  'scanProductGroupChoices','scanGroupQuery','scanProductGroupId','scanTaxFailureDescription',
+  'catalogue-search','scan-existing-search','scan-group-search','record-product-search','groupField'])
+  assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
+ const calls=[],hint={textContent:''},details={dataset:{},querySelector:()=>hint},
+ hidden={value:'g',dispatchEvent:e=>calls.push(e.type)},trigger={focus:()=>calls.push('focus')};
+ const label={textContent:'g'},tick={textContent:''};
+ const wrapper={dataset:{uiSelect:'scan-product-unit'},querySelector:s=>({
+  'input[type="hidden"]':hidden,'.ui-select-label':label,'.ui-select-trigger':trigger
+ }[s]||null),querySelectorAll:()=>[el]};
+ const el={dataset:{uiChoice:'mL'},hasAttribute:()=>false,
+  closest:s=>s==='.product-package-details .ui-select'?wrapper:s==='.product-package-details'?details:
+   s==='#scanProductForm'?{}:s==='.ui-select'?wrapper:null,
+  classList:{toggle:(c,v)=>calls.push([c,v])},setAttribute:(k,v)=>calls.push([k,v]),
+  querySelector:s=>s==='.ui-menu-label'?{textContent:'mL'}:s==='.ui-menu-selected'?tick:null};
+ const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
+  closeAllDropdowns:()=>calls.push('close')});
+ vm.runInContext(app.slice(app.indexOf('function updateDropdownSelection('),app.indexOf('function refreshAutoPackage(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function handlePickerClick('),app.indexOf('function handleListClick(')),ctx);
+ ctx.handlePickerClick(el);
+ assert.equal(details.dataset.packageMode,'manual');assert.equal(hidden.value,'mL');
+ assert.equal(label.textContent,'mL');assert.equal(tick.textContent,'✓');
+ assert.deepEqual(calls,['change',['selected',true],['aria-pressed','true'],'close','focus']);
+ console.log('Retired picker routes absent; shelf-tag package unit selection: OK');
 }
