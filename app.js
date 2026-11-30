@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.29';
+const APP_VERSION='0.99.30';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -41,6 +41,13 @@ function reorderProducts(itemId,ids){
  if(currentProducts.length!==ids.length||new Set(ids).size!==ids.length||currentProducts.some(p=>!ids.includes(p.id)))return false;
  ids.forEach((productId,index)=>{catalogue.products.find(p=>p.id===productId).householdItemOrder=index+1});
  persistCatalogue();return true;
+}
+// Persist only the product's household assignment; callers retain their
+// own confirmation, local-preview behavior, error handling and navigation.
+function saveProductHouseholdAssignment(product,householdItemId){
+ return window.KurashiLive.save('product.update',{
+  product_id:product.id,version:product.version,household_item_id:householdItemId
+ });
 }
 function setProductGroup(p,toId){
  const from=p.householdItemId;
@@ -3041,7 +3048,7 @@ if(el.dataset.pick){
   renderDialogOnly();return;
  }
  if(liveMode){
-  window.KurashiLive.save('product.update',{product_id:p.id,version:p.version,household_item_id:selected})
+  saveProductHouseholdAssignment(p,selected)
    .then(()=>{returnToComparison()})
    .catch(err=>inlineActionNotice(el,err.message||'登録先を保存できませんでした'));
  }else{setProductGroup(p,selected);returnToComparison()}
@@ -3095,9 +3102,7 @@ if(action==='confirmMasterGroupChange'&&p&&Object.prototype.hasOwnProperty.call(
  const form=document.getElementById('masterProductForm');
  const saveButton=form?.querySelector('[type="submit"]');
  if(saveButton)saveButton.disabled=true;
- window.KurashiLive.save('product.update',{
-  product_id:product.id,version:product.version,household_item_id:p.groupId||null
- }).then(()=>{
+ saveProductHouseholdAssignment(product,p.groupId||null).then(()=>{
   if(p.receiptContext&&['recordDetail','recordProduct'].includes(page)){const line=recordProductLine()||allPreviewItems().find(x=>x.record_id===recordDetailId&&currentHouseholdProductId(x.linked_product_id)===currentHouseholdProductId(product.id)&&!x.deleted_at);if(line&&p.groupId&&originalGroup!==p.groupId)promptStockForSavedLine(line,p.groupId);render();}
   else if(p.receiptContext&&['recordScan','masterProducts'].includes(page))render();
  else if(page==='masterProductEdit'&&masterProductId===p.productId)setMasterGroupField(p.groupId);
@@ -3116,7 +3121,7 @@ if(action==='confirmProductUnlink'&&p){
  const product=catalogue.products.find(x=>x.id===p.productId);
  if(product&&product.householdItemId===selected){
   if(liveMode){
-   window.KurashiLive.save('product.update',{product_id:product.id,version:product.version,household_item_id:null})
+   saveProductHouseholdAssignment(product,null)
     .then(()=>{openSwipeId=null;render()})
     .catch(err=>inlineActionNotice(document.querySelector('.comparison-list'),err.message||'解除できませんでした'));
    return;
@@ -3130,7 +3135,7 @@ if(action==='confirmProductMove'&&p){
  const product=catalogue.products.find(x=>x.id===p.productId);
  if(product&&product.householdItemId===p.fromId){
   if(liveMode){
-   window.KurashiLive.save('product.update',{product_id:product.id,version:product.version,household_item_id:selected})
+   saveProductHouseholdAssignment(product,selected)
     .then(()=>{returnToComparison()})
     .catch(err=>inlineActionNotice(document.getElementById('productCreateForm')||document.querySelector('.comparison-list'),err.message||'登録先を変更できませんでした'));
    return;

@@ -415,3 +415,25 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  calls.length=0;ctx.refreshRegistrationCandidates({id:'unknown',value:'tea'});assert.equal(calls.length,0);
  console.log('Search bindings and result-region updates preserve existing behavior: OK');
 }
+
+// Existing assignment operations all send the same versioned partial update;
+// a failed save must be propagated to the original caller unchanged.
+{
+ const from=app.indexOf('function saveProductHouseholdAssignment('),to=app.indexOf('function setProductGroup(',from);
+ assert.ok(from>=0&&to>from);
+ const calls=[],result=Promise.resolve({product_id:'p1'});
+ const ctx=vm.createContext({window:{KurashiLive:{save:(action,payload)=>{calls.push([action,JSON.parse(JSON.stringify(payload))]);return result;}}}});
+ vm.runInContext(app.slice(from,to),ctx);
+ const product={id:'p1',version:7,name:'milk',householdItemId:'old'};
+ for(const group of ['new',null,'old']){
+  assert.equal(ctx.saveProductHouseholdAssignment(product,group),result);
+  assert.deepEqual(calls.pop(),['product.update',{product_id:'p1',version:7,household_item_id:group}]);
+ }
+ assert.equal(product.householdItemId,'old');
+ const error=Error('save failed');
+ const rejected=Promise.reject(error);
+ rejected.catch(()=>{});
+ ctx.window.KurashiLive.save=()=>rejected;
+ assert.equal(ctx.saveProductHouseholdAssignment(product,null),rejected);
+ console.log('Product household assignment payload and promise propagation: OK');
+}
