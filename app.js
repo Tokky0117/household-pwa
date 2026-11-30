@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.35';
+const APP_VERSION='0.99.36';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -123,7 +123,7 @@ const recordJoin=(records,detail)=>detail.flatMap(line=>{
  return record?[{...line,record}]:[];
 });
 const periodStart=(periodValue,today=new Date())=>{
- const monthOffset=periodValue==='3m'?3:12;
+ const monthOffset=periodValue==='3m'?3:periodValue==='3y'?36:12;
  const first=new Date(today.getFullYear(),today.getMonth()-monthOffset,1);
  const lastDay=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
  const d=new Date(first.getFullYear(),first.getMonth(),Math.min(today.getDate(),lastDay));
@@ -199,7 +199,7 @@ function load(){if(liveMode)return [];
   return Array.isArray(d)?d:(householdFirstPreview?[]:makeSeed());}
  catch{return householdFirstPreview?[]:makeSeed();}
 }
-let items=load(),tab='items',page='list',selected=null,query='',onlyOut=false,menu=false,dialog=null,toast='',period='1y',priceScope='product',periodMenu=false;
+let items=load(),tab='items',page='list',selected=null,query='',onlyOut=false,menu=false,dialog=null,toast='',period='1y',priceScope='product';
 let productCreateOrigin='productPick';
 let pendingDrag=null,activeDrag=null,suppressClick=false,dragScrollFrame=null,syncRenderDeferred=false;
 const app=document.getElementById('app');
@@ -1263,7 +1263,7 @@ const UI={
     return `<div class="ui-search">${miniIcon('search')}<input id="${esc(id)}" type="search" placeholder="${esc(placeholder)}" value="${esc(value)}" aria-label="${esc(label)}" ${extra}><button type="button" class="clear-search" data-search-clear="${esc(id)}" aria-label="検索をクリア" ${value?'':'hidden'}>${miniIcon('close')}</button></div>`;
   },
   quantityUnitFields({quantityId,unitId,quantityName='quantity',unitName='unit',quantity='',unit='mL',placeholder='',extra=''}) {
-    return `<div class="ui-quantity-unit">${UI.formField({id:quantityId,name:quantityName,label:'内容量',value:quantity,placeholder,extra})}${UI.formField({id:unitId,name:unitName,label:'単位',control:'select',value:unit,options:UNIT_OPTIONS.map(x=>({label:x,value:x}))})}</div>`;
+    return `<div class="ui-quantity-unit">${UI.formField({id:quantityId,name:quantityName,label:'内容量',value:quantity,placeholder,extra})}${UI.formField({id:unitId,name:unitName,label:'単位',control:'wheel',value:unit,options:UNIT_OPTIONS.map(x=>({label:x,value:x}))})}</div>`;
   },
   sectionHeading({title,subtitle='',trailing='',className=''}) {
     return `<div class="ui-section-heading ${esc(className)}"><div class="ui-section-heading-copy"><h2 class="sectiontitle">${esc(title)}</h2>${subtitle?`<span class="ui-section-heading-sub">${esc(subtitle)}</span>`:''}</div>${trailing}</div>`;
@@ -1306,6 +1306,11 @@ const UI={
    <span class="ui-record-row-copy"><strong>${esc(title)}</strong><span>${esc(subtitle)}</span>${amount===null?'':`<strong class="ui-record-amount">${yen(amount)}</strong>`}</span>
    ${chevron('right')}</button>`;},
   stock(item){return `<button class="stock ${item.inStock?'':'off'}" data-stock="${esc(item.id)}" aria-label="${esc(itemLabel(item))}の在庫を切り替える" aria-pressed="${item.inStock}"><span class="stock-pill" aria-hidden="true">${item.inStock?'あり':'なし'}</span></button>`},
+  wheel({id,name=null,value,options,label='',variant='unit'}){
+    const index=Math.max(0,options.findIndex(o=>String(o.value)===String(value)));
+    const active=options[index];
+    return `<div id="${esc(id)}" class="ui-wheel ui-wheel-${esc(variant)}" data-wheel="${esc(id)}" data-wheel-index="${index}" role="spinbutton" tabindex="0" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${options.length-1}" aria-valuenow="${index}" aria-valuetext="${esc(active?.label||'')}" style="--wheel-position:${-index-.5}"><div class="ui-wheel-viewport"><div class="ui-wheel-track">${options.map((o,i)=>`<button type="button" tabindex="-1" aria-hidden="true" class="ui-wheel-option${i===index?' is-current':''}" data-wheel-option="${i}" data-wheel-value="${esc(o.value)}" data-wheel-label="${esc(o.label)}">${esc(o.shortLabel||o.label)}</button>`).join('')}</div></div>${name!==null?`<input type="hidden" name="${esc(name)}" value="${esc(active?.value??'')}">`:''}</div>`;
+  },
   dropdown({id,name=null,inputId='',value,options,label='',compact=false,open=false}){
     const active=options.find(x=>String(x.value)===String(value))||options[0];
     const choices=options.map(o=>({choice:String(o.value),label:o.label,selected:String(o.value)===String(active?.value)}));
@@ -1318,6 +1323,7 @@ const UI={
     let input;
     if(control==='static') input=`<div class="ui-static-field-value ${valueVariant==='supporting'?'ui-value-supporting':''} ${esc(valueClass)}" ${extra}>${esc(value)}</div>`;
     else if(control==='select') input=UI.dropdown({id,name,inputId:hiddenInputId,value,options,label});
+    else if(control==='wheel') input=UI.wheel({id,name,value,options,label});
     else if(control==='search') input=UI.searchField({id,label,placeholder,value,extra});
     else if(control==='date') input=uiNativeDateInput(value,{id,name,label,required});
     else if(control==='picker') {
@@ -1377,6 +1383,92 @@ function updateDropdownSelection(wrapper,isSelected,{labelOption,fallback=''}={}
   if(tick)tick.textContent=selected?'✓':'';
  });
 }
+// Shared horizontal wheel: the value is committed immediately, the track
+// moves to the selected position without replacing the surrounding form.
+function setWheelIndex(wheel,index,{manual=false}={}){
+ if(!wheel)return false;
+ const options=[...wheel.querySelectorAll('[data-wheel-option]')];
+ if(!options.length||!Number.isFinite(index))return false;
+ index=Math.max(0,Math.min(options.length-1,Math.round(index)));
+ const previous=Number(wheel.dataset.wheelIndex),option=options[index];
+ const value=option.dataset.wheelValue;
+ wheel.dataset.wheelIndex=String(index);
+ wheel.style.setProperty('--wheel-position',String(-index-.5));
+ wheel.style.removeProperty('--wheel-drag');
+ wheel.setAttribute('aria-valuenow',String(index));
+ wheel.setAttribute('aria-valuetext',option.dataset.wheelLabel);
+ options.forEach((node,i)=>node.classList.toggle('is-current',i===index));
+ const hidden=wheel.querySelector('input[type="hidden"]');
+ if(hidden)hidden.value=value;
+ if(manual){
+  const details=wheel.closest('.product-package-details');
+  if(details){
+   details.dataset.packageMode='manual';
+   details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
+  }
+  if(hidden&&index!==previous)hidden.dispatchEvent(new Event('change',{bubbles:true}));
+  if(wheel.dataset.wheel==='price-period'&&period!==value){period=value;updateComparisonPrices();}
+  if(wheel.dataset.wheel==='compare-unit'&&compareUnit!==value){compareUnit=value;updateComparisonPrices();}
+ }
+ return true;
+}
+function wheelDragIndex(index,dx,step,count){
+ if(!Number.isFinite(step)||step<=0||Math.abs(dx)<10)return index;
+ const delta=Math.max(1,Math.round(Math.abs(dx)/step))*Math.sign(-dx);
+ return Math.max(0,Math.min(count-1,index+delta));
+}
+let wheelGesture=null,wheelClickGuard=null;
+app.addEventListener('pointerdown',e=>{
+ const wheel=e.target.closest?.('[data-wheel]');
+ if(!wheel||e.button!==0||e.isPrimary===false)return;
+ wheelClickGuard=null;
+ const option=wheel.querySelector('[data-wheel-option]');
+ const step=option?.getBoundingClientRect().width||0;
+ if(!step)return;
+ wheelGesture={wheel,id:e.pointerId,x:e.clientX,y:e.clientY,index:Number(wheel.dataset.wheelIndex),step,count:wheel.querySelectorAll('[data-wheel-option]').length,axis:null};
+});
+app.addEventListener('pointermove',e=>{
+ const g=wheelGesture;if(!g||g.id!==e.pointerId)return;
+ const dx=e.clientX-g.x,dy=e.clientY-g.y;
+ if(!g.axis&&Math.hypot(dx,dy)>=7){
+  g.axis=Math.abs(dx)>Math.abs(dy)*1.2?'horizontal':'vertical';
+  if(g.axis==='horizontal'){
+   g.wheel.classList.add('is-dragging');
+   try{g.wheel.setPointerCapture(e.pointerId)}catch{}
+  }
+ }
+ if(g.axis!=='horizontal')return;
+ if(e.cancelable)e.preventDefault();
+ const offset=Math.max(-(g.count-1-g.index)*g.step,Math.min(g.index*g.step,dx));
+ g.wheel.style.setProperty('--wheel-drag',offset+'px');
+});
+function finishWheelGesture(e,cancelled=false){
+ const g=wheelGesture;if(!g||g.id!==e.pointerId)return;
+ wheelGesture=null;
+ if(g.axis!=='horizontal')return;
+ g.wheel.classList.remove('is-dragging');
+ const next=cancelled?g.index:wheelDragIndex(g.index,e.clientX-g.x,g.step,g.count);
+ setWheelIndex(g.wheel,next,{manual:!cancelled&&next!==g.index});
+ wheelClickGuard=g.wheel;
+ if(g.wheel.hasPointerCapture?.(e.pointerId))g.wheel.releasePointerCapture(e.pointerId);
+}
+app.addEventListener('pointerup',e=>finishWheelGesture(e));
+app.addEventListener('pointercancel',e=>finishWheelGesture(e,true));
+app.addEventListener('lostpointercapture',e=>finishWheelGesture(e,true));
+app.addEventListener('click',e=>{
+ const wheel=e.target.closest?.('[data-wheel]');if(!wheel)return;
+ e.stopImmediatePropagation();
+ if(wheelClickGuard===wheel){wheelClickGuard=null;return;}
+ const option=e.target.closest('[data-wheel-option]');
+ if(option)setWheelIndex(wheel,Number(option.dataset.wheelOption),{manual:true});
+},{capture:true});
+app.addEventListener('keydown',e=>{
+ const wheel=e.target.closest?.('[data-wheel]');if(!wheel)return;
+ const index=Number(wheel.dataset.wheelIndex),last=wheel.querySelectorAll('[data-wheel-option]').length-1;
+ const next={ArrowLeft:index-1,ArrowDown:index-1,ArrowRight:index+1,ArrowUp:index+1,Home:0,End:last}[e.key];
+ if(next===undefined)return;
+ e.preventDefault();setWheelIndex(wheel,next,{manual:true});
+});
 function refreshAutoPackage(nameInput){
  const form=nameInput.closest('form');
  const wrapper=form?.querySelector('.product-package-details');
@@ -1387,11 +1479,9 @@ function refreshAutoPackage(nameInput){
  if(!qty||!unit)return;
  qty.value=guess?.quantity??'';
  if(guess){
-  unit.value=guess.unit;
-  const select=unit.closest('.ui-select');
-  const option=[...(select?.querySelectorAll('[data-ui-choice]')||[])]
-   .find(x=>x.dataset.uiChoice===guess.unit);
-  updateDropdownSelection(select,x=>x.dataset.uiChoice===guess.unit,{labelOption:option,fallback:guess.unit});
+  const wheel=unit.closest('.ui-wheel');
+  const index=[...(wheel?.querySelectorAll('[data-wheel-option]')||[])].findIndex(x=>x.dataset.wheelValue===guess.unit);
+  if(index>=0)setWheelIndex(wheel,index);
   wrapper.open=true;
  }
  wrapper.dataset.packageMode=guess?'auto':'empty';
@@ -1626,7 +1716,7 @@ function priceCompareView(){
 <button type="button" class="shop-compare-toggle" data-act="shopToggle" aria-expanded="${shopExpanded}" aria-controls="shop-compare-fields">
 <span class="shop-compare-heading"><strong>店頭の商品と比較</strong></span>${chevron(shopExpanded?'down':'up')}</button>
 <div id="shop-compare-fields" ${shopExpanded?'':'hidden'}>${UI.quantityUnitFields({quantityId:"compare-quantity",unitId:"compare-unit",quantity:compareQuantity??"",unit:compareUnit||UNIT_OPTIONS[0],placeholder:"例：1100",extra:'inputmode="decimal"'})}</div></section>`;
- return `${head('価格情報',itemLabel(i),true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.dropdown({id:"price-period",value:period,label:"期間",compact:true,open:periodMenu,options:[{value:"3m",label:"直近3か月"},{value:"1y",label:"直近1年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
+ return `${head('価格情報',itemLabel(i),true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.wheel({id:"price-period",value:period,label:"集計期間",variant:"period",options:[{value:"3m",label:"直近3か月",shortLabel:"3か月"},{value:"1y",label:"直近1年",shortLabel:"1年"},{value:"3y",label:"直近3年",shortLabel:"3年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
  `:emptyProducts}${registrationNote}${registerAction}</main>${canCompare?unitControls:''}`;
 }
 function formView(){
@@ -3014,15 +3104,10 @@ function handleFormSubmit(e){
 app.addEventListener('submit',handleFormSubmit);
 // Delegated clicks: input controls, list rows, dialogs, and named actions.
 function handlePickerClick(el){
-if(el.dataset.uiChoice!==undefined&&el.closest('.product-package-details .ui-select')){
- const details=el.closest('.product-package-details');
- details.dataset.packageMode='manual';
- details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
-}
 if(el.hasAttribute('data-ui-toggle')){
  const wrapper=el.closest('.ui-select'),open=el.getAttribute('aria-expanded')==='true';
  closeAllDropdowns();
- if(!open&&wrapper){const popup=wrapper.querySelector('.ui-menu');if(popup)popup.hidden=false;el.setAttribute('aria-expanded','true');if(wrapper.dataset.uiSelect==='price-period')periodMenu=true}
+ if(!open&&wrapper){const popup=wrapper.querySelector('.ui-menu');if(popup)popup.hidden=false;el.setAttribute('aria-expanded','true')}
  return;
 }
 if(el.dataset.uiChoice!==undefined&&el.closest('.alias-product-picker-overlay')){
@@ -3037,9 +3122,7 @@ if(el.dataset.uiChoice!==undefined&&el.closest('.store-picker-overlay')){
 if(el.dataset.uiChoice!==undefined){
  const wrapper=el.closest('.ui-select');if(!wrapper)return;
  const choice=el.dataset.uiChoice;
- if(wrapper.dataset.uiSelect==='price-period'){period=choice;periodMenu=false;render();return}
  const hidden=wrapper.querySelector('input[type="hidden"]');if(hidden){hidden.value=choice;hidden.dispatchEvent(new Event('change',{bubbles:true}))}
- if(wrapper.dataset.uiSelect==='compare-unit'){compareUnit=choice;updateDropdownSelection(wrapper,b=>b===el,{labelOption:el,fallback:choice});updateComparisonPrices();closeAllDropdowns();return}
  updateDropdownSelection(wrapper,b=>b===el,{labelOption:el});
  closeAllDropdowns();
  wrapper.querySelector('.ui-select-trigger')?.focus();return;
@@ -3056,7 +3139,7 @@ if(el.dataset.tab){tab=el.dataset.tab;page='list';openSwipeId=null;menu=false;re
       : err.message||'在庫を保存できませんでした';
     inlineActionNotice(document.querySelector('[data-stock="'+i.id+'"]')||el,cause);
    });return}
-  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;selected=el.dataset.open;page='compare';period='1y';priceScope='product';initializeCompare();periodMenu=false;menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
+  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;selected=el.dataset.open;page='compare';period='1y';priceScope='product';initializeCompare();menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
 if(el.dataset.premove){openSwipeId=null;
  const p=catalogue.products.find(x=>x.id===el.dataset.premove);
  if(p&&p.householdItemId===selected){dialog={title:'商品の登録解除',message:`「${productTitle(p)}」の登録を解除します。過去の最安値集計対象からも外れます。`,buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmProductUnlink',label:'解除する',critical:true}],pending:{productId:p.id}};renderDialogOnly()}return;
@@ -3614,7 +3697,6 @@ function closeAllDropdowns(){
   const menuNode=wrapper.querySelector('.ui-menu');if(menuNode)menuNode.hidden=true;
   wrapper.querySelector('.ui-select-trigger')?.setAttribute('aria-expanded','false');
  });
- periodMenu=false;
 }
 app.addEventListener('keydown',e=>{
  if(e.key==='Escape'){

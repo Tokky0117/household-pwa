@@ -2244,7 +2244,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 @media(max-height:530px){.shop-compare-dock{bottom:env(safe-area-inset-bottom)}}
 
 /* Shared functional UI contracts: composition, not per-screen copies. */
-.ui-quantity-unit{display:grid;grid-template-columns:minmax(0,1fr) minmax(95px,110px);gap:10px;align-items:end}
+.ui-quantity-unit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,132px);gap:10px;align-items:end}
 .ui-quantity-unit .formfield{min-width:0;margin-bottom:0}
 .ui-section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .ui-section-heading-copy{min-width:0;display:flex;flex-direction:column;gap:3px}
@@ -2256,7 +2256,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 .half-sheet>.sheet-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-inline:2px}
 .half-sheet.product-picker-modal>.sheet-body{display:flex;flex-direction:column;overflow:hidden}
 .half-sheet.product-picker-modal>.sheet-body>.product-picker-sheet{flex:1 1 auto;min-height:0}
-#shop-compare-fields .ui-quantity-unit{grid-template-columns:minmax(0,1fr) minmax(95px,110px);gap:10px}
+#shop-compare-fields .ui-quantity-unit{grid-template-columns:minmax(0,1fr) minmax(0,132px);gap:10px}
 
 /* Common list row and text-only trailing action; shared by compact history screens. */
 .ui-text-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:var(--ui-touch-size);min-height:var(--ui-touch-size);padding:4px 8px;border:0;background:transparent;color:var(--accent);font-weight:var(--ui-action-font-weight);font-size:var(--ui-action-font-size);white-space:nowrap}
@@ -2878,7 +2878,6 @@ html,body{touch-action:pan-x pan-y}
 .product-registration-sheet .registration-candidates:empty{display:none;}
 .product-registration-sheet .product-package-details{flex:0 0 auto;margin:2px 0 4px;}
 .product-registration-sheet .formactions{flex:0 0 auto;}
-.product-registration-sheet .product-package-details .ui-select>.ui-menu{top:auto;bottom:calc(100% + var(--ui-popup-gap));max-height:240px;overflow-y:auto;}
 /* v99.18: preserve form spacing and capacity help with or without the keyboard.
    The candidate viewport alone flexes to fit the available sheet height. */
 .product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}
@@ -2891,3 +2890,16 @@ html,body{touch-action:pan-x pan-y}
  .product-registration-sheet .product-registration-page:not(:has(.product-name-field:focus-within))>form{flex:0 0 auto;}
  .product-registration-sheet .product-registration-page:not(:has(.product-name-field:focus-within)) .registration-candidates{max-height:none;overflow:visible;flex:0 0 auto;}
 }
+
+/* Shared compact horizontal wheel (unit and price period). */
+.ui-wheel{--wheel-step:29px;--wheel-drag:0px;position:relative;min-width:0;width:100%;height:46px;border:1px solid #e4e6e9;border-radius:10px;background:var(--card);color:var(--ink);box-sizing:border-box;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab;}
+.ui-wheel-period{--wheel-step:49px;width:152px;max-width:100%;height:40px;flex:none;}
+.ui-wheel-viewport{position:absolute;inset:0;overflow:hidden;border-radius:inherit;-webkit-mask-image:linear-gradient(to right,transparent,#000 15%,#000 85%,transparent);mask-image:linear-gradient(to right,transparent,#000 15%,#000 85%,transparent);}
+.ui-wheel-track{position:absolute;left:50%;top:0;height:100%;display:flex;width:max-content;align-items:stretch;transform:translateX(calc(var(--wheel-position) * var(--wheel-step) + var(--wheel-drag)));transition:transform 230ms cubic-bezier(.22,.65,.3,1);}
+.ui-wheel-option{display:flex;align-items:center;justify-content:center;flex:0 0 var(--wheel-step);width:var(--wheel-step);min-width:0;padding:0;border:0;background:transparent;color:var(--muted);font-size:11px;font-weight:400;line-height:1;white-space:nowrap;cursor:pointer;transition:font-size 200ms ease,color 200ms ease,font-weight 200ms ease;}
+.ui-wheel-option.is-current{color:var(--ink);font-size:20px;font-weight:650;}
+.ui-wheel-period .ui-wheel-option.is-current{font-size:17px;}
+.ui-wheel.is-dragging{cursor:grabbing;}
+.ui-wheel.is-dragging .ui-wheel-track{transition:none;}
+.ui-wheel:focus-visible{outline:var(--ui-focus-outline);outline-offset:0;}
+@media(prefers-reduced-motion:reduce){.ui-wheel-track,.ui-wheel-option{transition:none;}}

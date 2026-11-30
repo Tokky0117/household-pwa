@@ -295,7 +295,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 // selection by value and manual selection by element, including missing labels.
 {
  const from=app.indexOf('function updateDropdownSelection(');
- const to=app.indexOf('function refreshAutoPackage(',from);
+ const to=app.indexOf('function setWheelIndex(',from);
  assert.ok(from>=0&&to>from);
  const ctx=vm.createContext({});
  vm.runInContext(app.slice(from,to),ctx);
@@ -522,33 +522,46 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  console.log('Similar household warnings and exact-duplicate precedence: OK');
 }
 
-// Obsolete picker UI must not intercept the active shelf-tag package unit.
-// Test the actual delegated handler with a minimal DOM fixture.
+// Retired picker routes remain absent; wheel selection commits hidden
+// values without a form rebuild and uses the same callback for comparison.
 {
  for(const name of ['productMatches','pickKind','pickerAll','catalogueList',
   'scanProductGroupChoices','scanGroupQuery','scanProductGroupId','scanTaxFailureDescription',
   'catalogue-search','scan-existing-search','scan-group-search','record-product-search','groupField'])
   assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
- const calls=[],hint={textContent:''},details={dataset:{},querySelector:()=>hint},
- hidden={value:'g',dispatchEvent:e=>calls.push(e.type)},trigger={focus:()=>calls.push('focus')};
- const label={textContent:'g'},tick={textContent:''};
- const wrapper={dataset:{uiSelect:'scan-product-unit'},querySelector:s=>({
-  'input[type="hidden"]':hidden,'.ui-select-label':label,'.ui-select-trigger':trigger
- }[s]||null),querySelectorAll:()=>[el]};
- const el={dataset:{uiChoice:'mL'},hasAttribute:()=>false,
-  closest:s=>s==='.product-package-details .ui-select'?wrapper:s==='.product-package-details'?details:
-   s==='#scanProductForm'?{}:s==='.ui-select'?wrapper:null,
-  classList:{toggle:(c,v)=>calls.push([c,v])},setAttribute:(k,v)=>calls.push([k,v]),
-  querySelector:s=>s==='.ui-menu-label'?{textContent:'mL'}:s==='.ui-menu-selected'?tick:null};
+ const calls=[],listeners={},hint={textContent:''},details={dataset:{},querySelector:()=>hint};
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
-  closeAllDropdowns:()=>calls.push('close')});
- vm.runInContext(app.slice(app.indexOf('function updateDropdownSelection('),app.indexOf('function refreshAutoPackage(')),ctx);
- vm.runInContext(app.slice(app.indexOf('function handlePickerClick('),app.indexOf('function handleListClick(')),ctx);
- ctx.handlePickerClick(el);
- assert.equal(details.dataset.packageMode,'manual');assert.equal(hidden.value,'mL');
- assert.equal(label.textContent,'mL');assert.equal(tick.textContent,'✓');
- assert.deepEqual(calls,['change',['selected',true],['aria-pressed','true'],'close','focus']);
- console.log('Retired picker routes absent; shelf-tag package unit selection: OK');
+  app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
+  updateComparisonPrices:()=>calls.push('prices')});
+ vm.runInContext(app.slice(app.indexOf('function setWheelIndex('),app.indexOf('function refreshAutoPackage(')),ctx);
+ function fixture(id,values,index,packageForm=false){
+  const hidden={value:values[index],dispatchEvent:e=>calls.push(e.type)},attrs={},styles={};
+  const wheel={dataset:{wheel:id,wheelIndex:String(index)},style:{setProperty:(k,v)=>styles[k]=v,removeProperty:k=>delete styles[k]},
+   setAttribute:(k,v)=>attrs[k]=v,querySelector:s=>s==='input[type="hidden"]'?hidden:options[0],
+   querySelectorAll:()=>options,closest:()=>packageForm?details:null,classList:{add(){},remove(){}},setPointerCapture(){},hasPointerCapture:()=>false};
+  const options=values.map((v,i)=>({dataset:{wheelValue:v,wheelLabel:v,wheelOption:String(i)},classList:{toggle:(k,on)=>{options[i].current=on;}},getBoundingClientRect:()=>({width:29}),closest:s=>s==='[data-wheel]'?wheel:options[i]}));
+  return {wheel,options,hidden,attrs,styles};
+ }
+ const w=fixture('scan-product-unit',['個','本','枚','g','kg','mL','L'],3,true);
+ ctx.setWheelIndex(w.wheel,5,{manual:true});
+ assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.styles['--wheel-position'],'-5.5');
+ assert.equal(w.options.filter(o=>o.current).length,1);assert.equal(details.dataset.packageMode,'manual');
+ assert.deepEqual(calls.splice(0),['change']);
+ assert.equal(ctx.wheelDragIndex(3,-58,29,7),5);
+ assert.equal(ctx.wheelDragIndex(3,15,29,7),2);
+ assert.equal(ctx.wheelDragIndex(0,200,29,7),0);
+ assert.equal(ctx.wheelDragIndex(6,-200,29,7),6);
+ assert.equal(ctx.wheelDragIndex(3,4,29,7),3);
+ const e=(target,x,y=0)=>({target,clientX:x,clientY:y,pointerId:1,button:0,isPrimary:true,cancelable:true,preventDefault(){},stopImmediatePropagation(){}});
+ listeners.pointerdown(e(w.options[5],100));listeners.pointermove(e(w.options[5],129));listeners.pointerup(e(w.options[5],129));
+ assert.equal(w.hidden.value,'kg');
+ listeners.click(e(w.options[5],129));assert.equal(w.hidden.value,'kg');
+ listeners.pointerdown(e(w.options[3],100));listeners.click(e(w.options[3],100));assert.equal(w.hidden.value,'g');
+ const p=fixture('price-period',['3m','1y','3y'],1);
+ ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-1),'prices');
+ const c=fixture('compare-unit',['g','kg'],0);
+ ctx.setWheelIndex(c.wheel,1,{manual:true});assert.equal(ctx.compareUnit,'kg');assert.equal(calls.at(-1),'prices');
+ console.log('Shared wheel selection, drag, tap, boundaries and price callbacks: OK');
 }
 
 // The manual ranker covers the old OCR shortlist, including a short folded

@@ -432,6 +432,7 @@ assert.equal(first[1].amount,640);
 assert.equal(ui.chainMinima('p-milk-1','3m').length,2,'Three-month period works');
 assert.equal(ui.periodStart('3m',new Date(2026,4,31)),'2026-02-28','Month-end three-month window clamps to February end');
 assert.equal(ui.periodStart('1y',new Date(2026,4,31)),'2025-05-31','One-year window preserves day when possible');
+assert.equal(ui.periodStart('3y',new Date(2024,1,29)),'2021-02-28','Three-year window clamps leap day');
 assert.ok(!source.includes('discountStatus'),'No obsolete discount bucket');
 assert.ok(!source.includes('function bestPrice('),'Obsolete sample price aggregator removed');
 ui.setSelected('demo-1');ui.setPage('compare');ui.initializeCompare();
@@ -449,7 +450,7 @@ const winners=ui.standardizedMinima(ui.catalogue().products.filter(p=>p.househol
 assert.ok(winners.some(w=>w.label==='100mL'&&w.price>0&&w.productName),
  'Normalized minima identify the winning product while retaining its original chain');
 
-assert.ok(view.includes('直近3か月')&&view.includes('直近1年')&&!view.includes('全期間'));
+assert.ok(view.includes('直近3か月')&&view.includes('直近1年')&&view.includes('直近3年')&&!view.includes('全期間'));
 assert.ok(view.includes('ライフ')&&view.includes('コノミヤ'));
 assert.ok(view.includes('298円')&&view.includes('320円'));
 assert.ok(!view.includes('product-drag-hint'),'No drag grip shown');
