@@ -365,3 +365,53 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  }
  console.log('Save button guard and restore policies: OK');
 }
+
+// Search rendering must preserve input focus, lazy rendering when the result
+// region is missing, and the per-search state and post-render behavior.
+{
+ const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart'",from);
+ assert.ok(from>=0&&to>from);
+ const cases=[["store-master-query","storeMasterQuery","store-master-results","storeMasterRows"],["store-picker-search","storePickerQuery","store-picker-results","storePickerChoices"],["search","query","item-results","listResults"],["catalogue-search","pickQuery","catalogue-results","pickerResults"],["alias-query","aliasQuery","alias-results","aliasManageRows"],["alias-product-search","aliasPickerQuery","alias-product-results","aliasProductPickerRows"],["master-group-search","masterGroupQuery","master-group-results","masterGroupPickerRows"],["master-product-query","masterQuery","master-product-results","masterProductRows"],["scan-existing-search","scanExistingQuery","scan-existing-results","scanExistingProductResults"],["scan-group-search","scanGroupQuery","scan-product-group-results","scanProductGroupChoices"],["record-product-search","recordProductQuery","record-product-results","recordProductChoices"]];
+ const calls=[],regions=new Map(),ctx=vm.createContext({
+  document:{getElementById:id=>regions.get(id)||null},
+  openSwipeId:'swiped',setOpenSwipe:id=>calls.push(['swipe',id]),aliasVisibleLimit:200
+ });
+ for(const [,state,target,renderer] of cases){
+  ctx[state]='';ctx[renderer]=()=>{calls.push(['render',renderer]);return renderer+':'+ctx[state];};
+  regions.set(target,{innerHTML:'old'});
+ }
+ ctx.page='masterProductNew';ctx.candidateRows=(v,action)=>{calls.push(['candidate',v,action]);return v;};
+ vm.runInContext(app.slice(from,to),ctx);
+ for(const [id,state,target,renderer] of cases){
+  const input={id,value:'milk',closest:()=>({querySelector:()=>({toggleAttribute:(attr,on)=>calls.push(['clear',attr,on])})})};
+  calls.length=0;
+  ctx.syncSearch(input,false);
+  assert.equal(ctx[state],'milk');
+  assert.deepEqual(calls,[['clear','hidden',false]]);
+  calls.length=0;
+  ctx.syncSearch(input);
+  assert.equal(regions.get(target).innerHTML,renderer+':milk');
+  assert.deepEqual(calls,[['clear','hidden',false],['render',renderer],...(id==='search'?[['swipe','swiped']]:[])]);
+  const region=regions.get(target);regions.delete(target);calls.length=0;
+  ctx.syncSearch(input);
+  assert.deepEqual(calls,[['clear','hidden',false]]);
+  regions.set(target,region);
+  if(id==='alias-query')assert.equal(ctx.aliasVisibleLimit,100);
+ }
+ for(const [page,id,target,state,renderer] of [
+  ['productPick','new-product-name','catalogue-results','pickQuery','pickerResults'],
+  ['recordProduct','record-product-name','record-product-results','recordProductQuery','recordProductChoices'],
+  ['scanExistingProduct','scan-product-name','scan-existing-results','scanExistingQuery','scanExistingProductResults'],
+  ['masterProductNew','master-product-name','master-registration-results',null,null]
+ ]){
+  ctx.page=page;regions.set(target,{innerHTML:'old'});calls.length=0;
+  ctx.refreshRegistrationCandidates({id,value:'tea'});
+  if(state)assert.equal(ctx[state],'tea');
+  assert.equal(regions.get(target).innerHTML,renderer?renderer+':tea':'tea');
+  regions.delete(target);calls.length=0;
+  ctx.refreshRegistrationCandidates({id,value:'tea'});
+  assert.equal(calls.length,1); // candidate generation was eager in the old form path
+ }
+ calls.length=0;ctx.refreshRegistrationCandidates({id:'unknown',value:'tea'});assert.equal(calls.length,0);
+ console.log('Search bindings and result-region updates preserve existing behavior: OK');
+}

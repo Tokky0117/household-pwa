@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.28';
+const APP_VERSION='0.99.29';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2536,10 +2536,30 @@ app.addEventListener('input',e=>{
   details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
  }
 });
-function updateSearchResults(){const target=document.getElementById('item-results');if(target){target.innerHTML=listResults();if(openSwipeId)setOpenSwipe(openSwipeId)}}
-const searchBindings={'store-master-query':{set:v=>{storeMasterQuery=v},update:()=>{const rows=document.getElementById('store-master-results');if(rows)rows.innerHTML=storeMasterRows()}},'store-picker-search':{set:v=>{storePickerQuery=v},update:()=>{
- const target=document.getElementById('store-picker-results');if(target)target.innerHTML=storePickerChoices()
-}},search:{set:v=>{query=v},update:updateSearchResults},'catalogue-search':{set:v=>{pickQuery=v},update:()=>{const target=document.getElementById('catalogue-results');if(target)target.innerHTML=pickerResults()}},'alias-query':{set:v=>{aliasQuery=v;aliasVisibleLimit=100},update:()=>{const rows=document.getElementById('alias-results');if(rows)rows.innerHTML=aliasManageRows()}},'alias-product-search':{set:v=>{aliasPickerQuery=v},update:()=>{const rows=document.getElementById('alias-product-results');if(rows)rows.innerHTML=aliasProductPickerRows()}},'master-group-search':{set:v=>{masterGroupQuery=v},update:()=>{const rows=document.getElementById('master-group-results');if(rows)rows.innerHTML=masterGroupPickerRows()}},'master-product-query':{set:v=>{masterQuery=v},update:()=>{const rows=document.getElementById('master-product-results');if(rows)rows.innerHTML=masterProductRows()}},'scan-existing-search':{set:v=>{scanExistingQuery=v},update:()=>{const target=document.getElementById('scan-existing-results');if(target)target.innerHTML=scanExistingProductResults()}},'scan-group-search':{set:v=>{scanGroupQuery=v},update:()=>{const target=document.getElementById('scan-product-group-results');if(target)target.innerHTML=scanProductGroupChoices()}},'record-product-search':{set:v=>{recordProductQuery=v},update:()=>{const target=document.getElementById('record-product-results');if(target)target.innerHTML=recordProductChoices()}}};
+// Refresh only the result region, leaving the input and its focus intact.
+// Do not call the renderer or post-render hook if the region is absent.
+function updateResultRegion(id,renderRows,afterRender){
+ const target=document.getElementById(id);
+ if(!target)return;
+ target.innerHTML=renderRows();
+ afterRender?.();
+}
+function updateSearchResults(){
+ updateResultRegion('item-results',listResults,()=>{if(openSwipeId)setOpenSwipe(openSwipeId)});
+}
+const searchBindings={
+ 'store-master-query':{set:v=>{storeMasterQuery=v},update:()=>updateResultRegion('store-master-results',storeMasterRows)},
+ 'store-picker-search':{set:v=>{storePickerQuery=v},update:()=>updateResultRegion('store-picker-results',storePickerChoices)},
+ 'search':{set:v=>{query=v},update:updateSearchResults},
+ 'catalogue-search':{set:v=>{pickQuery=v},update:()=>updateResultRegion('catalogue-results',pickerResults)},
+ 'alias-query':{set:v=>{aliasQuery=v;aliasVisibleLimit=100},update:()=>updateResultRegion('alias-results',aliasManageRows)},
+ 'alias-product-search':{set:v=>{aliasPickerQuery=v},update:()=>updateResultRegion('alias-product-results',aliasProductPickerRows)},
+ 'master-group-search':{set:v=>{masterGroupQuery=v},update:()=>updateResultRegion('master-group-results',masterGroupPickerRows)},
+ 'master-product-query':{set:v=>{masterQuery=v},update:()=>updateResultRegion('master-product-results',masterProductRows)},
+ 'scan-existing-search':{set:v=>{scanExistingQuery=v},update:()=>updateResultRegion('scan-existing-results',scanExistingProductResults)},
+ 'scan-group-search':{set:v=>{scanGroupQuery=v},update:()=>updateResultRegion('scan-product-group-results',scanProductGroupChoices)},
+ 'record-product-search':{set:v=>{recordProductQuery=v},update:()=>updateResultRegion('record-product-results',recordProductChoices)}
+};
 function syncSearch(input,refresh=true){const binding=searchBindings[input.id];if(!binding)return;binding.set(input.value);input.closest('.ui-search')?.querySelector('.clear-search')?.toggleAttribute('hidden',!input.value);if(refresh)binding.update()}
 function refreshRegistrationCandidates(input){
  const id=input.id,v=input.value;let target,html;
@@ -2547,7 +2567,7 @@ function refreshRegistrationCandidates(input){
  else if(page==='recordProduct'&&id==='record-product-name'){recordProductQuery=v;target='record-product-results';html=recordProductChoices();}
  else if(page==='scanExistingProduct'&&id==='scan-product-name'){scanExistingQuery=v;target='scan-existing-results';html=scanExistingProductResults();}
  else if(page==='masterProductNew'&&id==='master-product-name'){target='master-registration-results';html=candidateRows(v,'masterProductEdit');}
- if(target){const el=document.getElementById(target);if(el)el.innerHTML=html;}
+ if(target)updateResultRegion(target,()=>html);
 }
 app.addEventListener('compositionstart',e=>{if(searchBindings[e.target.id]||productNameInputs.has(e.target.id))composing=true});
 app.addEventListener('compositionend',e=>{if(searchBindings[e.target.id]){composing=false;syncSearch(e.target)}else if(productNameInputs.has(e.target.id)){composing=false;refreshAutoPackage(e.target);refreshRegistrationCandidates(e.target);}});
@@ -3270,7 +3290,7 @@ if(action==='restoreItem'||action==='showExistingItem'){
  revealItem(item);return;
 }
 if(action==='back'){if(page==='recordChatGpt'&&(aiImportBusy||dialog))return;if(masterGroupPickerOpen){closeMasterGroupPicker();return}if(recordProductItemId){closeRecordProductPicker();return}if(aliasPickerId){closeAliasProductPicker();return}if(masterGroupPickerOpen){closeMasterGroupPicker();return}if(storePickerTarget){closeStorePicker();return}back();return}
-if(action==='aliasMore'){aliasVisibleLimit+=100;const rows=document.getElementById('alias-results');if(rows)rows.innerHTML=aliasManageRows();return}
+if(action==='aliasMore'){aliasVisibleLimit+=100;updateResultRegion('alias-results',aliasManageRows);return}
 if(action==='aliasPickerOpen'){openAliasProductPicker(el.dataset.aliasId);return}
 if(action==='createHouseholdFromPicker'){
  const name=masterGroupQuery.trim();if(!name||name.length>80){inlineActionNotice(el,'日用品名を入力してください');return;}
@@ -3292,7 +3312,7 @@ if(action==='productCreate'){
  page='productCreate';openSwipeId=null;
 }
 if(action==='shopToggle'){shopExpanded=!shopExpanded;priceScope='product';if(!shopExpanded)compareQuantity=null;render();return}
-if(action==='catalogueList'){pickerAll=!pickerAll;const heading=document.querySelector('.catalogue-list-heading');if(heading)heading.textContent=pickerAll?'登録一覧':'候補（最大3件）';const target=document.getElementById('catalogue-results');if(target)target.innerHTML=pickerResults();el.textContent=pickerAll?'候補に戻る':'登録一覧から選ぶ';return}if(action==='hide'){menu=false;dialog={title:'日用品を削除',message:'日用品リストから削除します',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',primary:true}]}}if(action==='receiptScan'){
+if(action==='catalogueList'){pickerAll=!pickerAll;const heading=document.querySelector('.catalogue-list-heading');if(heading)heading.textContent=pickerAll?'登録一覧':'候補（最大3件）';updateResultRegion('catalogue-results',pickerResults);el.textContent=pickerAll?'候補に戻る':'登録一覧から選ぶ';return}if(action==='hide'){menu=false;dialog={title:'日用品を削除',message:'日用品リストから削除します',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',primary:true}]}}if(action==='receiptScan'){
  beginRecordEntry('photo');return;
 }
  return false; // No terminal action in this group.
