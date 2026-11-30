@@ -488,3 +488,35 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.match(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),/japanese-reading\.js/);
  console.log('Japanese reading search, score boundaries and numeric guards: OK');
 }
+
+// Similar household names: warn but do not block; exact matches retain their
+// previous handling and a confirmation cannot silently bypass an exact match.
+{
+ const calls=[],ctx=vm.createContext({
+  items:[{id:'a',name:'牛乳'},{id:'b',name:'おいしい牛乳'},{id:'c',name:'ぎゅうにゅう'},{id:'d',name:'牛乳2',hidden:true},{id:'e',name:'別物'}],
+  norm:v=>String(v).trim(),itemLabel:i=>i.name,
+  nameSearchRank:(a,b)=>a===b?0:a.includes(b)?1:
+   (a==='牛乳'&&b==='ぎゅうにゅう'||a==='ぎゅうにゅう'&&b==='牛乳')?3:Infinity,
+  page:'add',selected:null,dialog:null,duplicateItemId:null,
+  document:{getElementById:()=>null},fieldNotice:()=>calls.push('invalid'),
+  duplicateItemNotice:(i,hidden)=>calls.push(['duplicate',i.id,hidden]),
+  renderDialogOnly:()=>calls.push('dialog'),
+  commitItem:(...args)=>calls.push(['commit',...args])
+ });
+ const from=app.indexOf('function similarHouseholdNames('),to=app.indexOf('let scrollToId=',from);
+ vm.runInContext(app.slice(from,to),ctx);
+ const plain=x=>JSON.parse(JSON.stringify(x));
+ assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'牛乳','b')),['ぎゅうにゅう']);
+ assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'特選牛乳')),['牛乳']);
+ ctx.saveItem('牛乳',4);assert.deepEqual(calls.pop(),['duplicate','a',false]);
+ ctx.saveItem('牛乳2',4);assert.deepEqual(calls.pop(),['duplicate','d',true]);
+ ctx.saveItem('特選牛乳',4);assert.equal(calls.pop(),'dialog');assert.match(ctx.dialog.message,/牛乳/);
+ ctx.saveItem('特選牛乳',4,'',true);assert.deepEqual(calls.pop(),['commit','特選牛乳',4,'']);
+ ctx.items.push({id:'f',name:'特選牛乳'});
+ ctx.saveItem('特選牛乳',4,'',true);assert.deepEqual(calls.pop(),['duplicate','f',false]);
+ ctx.page='edit';ctx.selected='e';ctx.dialog=null;
+ ctx.saveItem('別物',4);assert.deepEqual(calls.pop(),['commit','別物',4,'']);assert.equal(ctx.dialog,null);
+ ctx.saveItem('おいしい牛乳',4);assert.deepEqual(calls.pop(),['duplicate','b',false]);
+ assert.equal(calls.length,0);
+ console.log('Similar household warnings and exact-duplicate precedence: OK');
+}

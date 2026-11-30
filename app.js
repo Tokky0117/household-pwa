@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.32';
+const APP_VERSION='0.99.33';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2509,7 +2509,34 @@ function revealItem(item){
  row?.scrollIntoView({behavior:'smooth',block:'center'});
  row?.classList.add('just-added');
 }
-function saveItem(name,category,subName=''){
+// A duplicate warning is not an automatic identity decision. Check both
+// directions because either name may be the shorter one.
+function similarHouseholdNames(rows,name,excludeId=null){
+ return rows.filter(i=>!i.hidden&&i.id!==excludeId)
+  .map(i=>({name:itemLabel(i),rank:Math.min(nameSearchRank(itemLabel(i),name),nameSearchRank(name,itemLabel(i)))}))
+  .filter(x=>x.rank>0&&x.rank<=3)
+  .sort((a,b)=>a.rank-b.rank||a.name.localeCompare(b.name,'ja'))
+  .map(x=>x.name);
+}
+function createHouseholdFromPicker(el,confirmed=false){
+ if(!el||el.disabled||!masterGroupPickerOpen||!householdPickerContext)return;
+ const name=masterGroupQuery.trim();if(!name||name.length>80){inlineActionNotice(el,'日用品名を入力してください');return;}
+ const existing=items.find(i=>norm(itemLabel(i))===norm(name));
+ if(existing&&!existing.hidden){chooseMasterGroup(existing.id);return;}
+ if(!existing&&!confirmed&&warnSimilarHousehold(similarHouseholdNames(items,name),
+  {origin:'picker',context:householdPickerContext,name,page}))return;
+ const work=existing?window.KurashiLive.save('item.update',{household_item_id:existing.id,version:existing.version,is_hidden:false}):window.KurashiLive.save('item.create',{name,sub_name:'',category_id:4});
+ el.disabled=true;work.then(entity=>{const id=entity?.household_item_id||existing?.id;if(!id)throw Error('日用品を登録できませんでした');chooseMasterGroup(id);}).catch(err=>{el.disabled=false;inlineActionNotice(el,err.message||'日用品を登録できませんでした')});
+}
+function warnSimilarHousehold(names,pending){
+ if(!names.length)return false;
+ dialog={title:'似た日用品がすでに登録されていますが、よろしいですか？',
+  message:names.map(name=>'・'+name).join('\n'),
+  buttons:[{id:'cancel',label:'戻る'},{id:'confirmSimilarHousehold',label:'保存する',primary:true}],
+  pending:{similarHousehold:pending}};
+ renderDialogOnly();return true;
+}
+function saveItem(name,category,subName='',confirmed=false){
  if(!name||name.length>80||subName.length>80){fieldNotice(document.getElementById('itemForm'),'日用品名を確認してください','name');return}
  const normalized=norm(name+(subName?' ／ '+subName:''));
  const same=i=>norm(itemLabel(i))===normalized;
@@ -2518,6 +2545,8 @@ function saveItem(name,category,subName=''){
  const hidden=items.find(i=>same(i)&&i.hidden);
  if(page==='add'&&hidden){duplicateItemNotice(hidden,true);return}
  duplicateItemId=null;
+ if(!confirmed&&warnSimilarHousehold(similarHouseholdNames(items,name+(subName?' ／ '+subName:''),page==='edit'?selected:null),
+  {origin:'form',page,selected,name,category,subName}))return;
  commitItem(name,category,subName);
 }
 let scrollToId=null;
@@ -3093,7 +3122,25 @@ if(el.dataset.pick){
  return false; // No terminal action in this group.
 }
 
+function confirmSimilarHousehold(p){
+ if(!p||page!==p.page)return;
+ if(p.origin==='form'){
+  if(selected!==p.selected||!['add','edit'].includes(page))return;
+  const typed=document.getElementById('itemForm')?.querySelector('#name')?.value;
+  if(typeof typed!=='string'||typed.trim()!==p.name)return;
+  saveItem(p.name,p.category,p.subName,true);
+ }else if(p.origin==='picker'){
+  if(!masterGroupPickerOpen||householdPickerContext!==p.context||masterGroupQuery.trim()!==p.name)return;
+  createHouseholdFromPicker(app.querySelector('.master-group-picker-overlay [data-act="createHouseholdFromPicker"]'),true);
+ }
+}
 function handleDialogClick(el){
+ if(dialog?.pending?.similarHousehold&&['cancel','confirmSimilarHousehold'].includes(el.dataset.dialog)){
+  const pending=dialog.pending.similarHousehold,confirmed=el.dataset.dialog==='confirmSimilarHousehold';
+  dialog=null;renderDialogOnly();
+  if(confirmed)confirmSimilarHousehold(pending);
+  return;
+ }
 if(el.dataset.dialog==='cancel'&&dialog?.pending?.pendingOpsSignature){
   window.KurashiLive.endPendingOperationReview();dialog=null;renderDialogOnly();return;
  }if(el.dataset.dialog==='cancel'&&(dialog?.title==='店舗を削除'||dialog?.title==='商品の登録先変更'||dialog?.title==='変更を破棄しますか？'||dialog?.title==='比較単位について'||dialog?.title==='日用品への設定を変更しますか？'||dialog?.title==='日用品への設定を解除しますか？'||dialog?.title==='読み取り名の紐付けを変更しますか？'||dialog?.title==='読み取り名の紐付けを解除しますか？'||dialog?.title==='下書きに保存しますか？'||dialog?.title==='下書きがあります'||dialog?.title==='読み取り途中の内容を破棄しますか？'||dialog?.title==='読み取り結果を写真解析の結果に置き換えますか？')){dialog=null;renderDialogOnly();return}const action=el.dataset.dialog,p=dialog?.pending;dialog=null;
@@ -3333,13 +3380,7 @@ if(action==='restoreItem'||action==='showExistingItem'){
 if(action==='back'){if(page==='recordChatGpt'&&(aiImportBusy||dialog))return;if(masterGroupPickerOpen){closeMasterGroupPicker();return}if(recordProductItemId){closeRecordProductPicker();return}if(aliasPickerId){closeAliasProductPicker();return}if(masterGroupPickerOpen){closeMasterGroupPicker();return}if(storePickerTarget){closeStorePicker();return}back();return}
 if(action==='aliasMore'){aliasVisibleLimit+=100;updateResultRegion('alias-results',aliasManageRows);return}
 if(action==='aliasPickerOpen'){openAliasProductPicker(el.dataset.aliasId);return}
-if(action==='createHouseholdFromPicker'){
- const name=masterGroupQuery.trim();if(!name||name.length>80){inlineActionNotice(el,'日用品名を入力してください');return;}
- const existing=items.find(i=>norm(itemLabel(i))===norm(name));
- if(existing&&!existing.hidden){chooseMasterGroup(existing.id);return;}
- const work=existing?window.KurashiLive.save('item.update',{household_item_id:existing.id,version:existing.version,is_hidden:false}):window.KurashiLive.save('item.create',{name,sub_name:'',category_id:4});
- el.disabled=true;work.then(entity=>{const id=entity?.household_item_id||existing?.id;if(!id)throw Error('日用品を登録できませんでした');chooseMasterGroup(id);}).catch(err=>{el.disabled=false;inlineActionNotice(el,err.message||'日用品を登録できませんでした')});return;
-}
+if(action==='createHouseholdFromPicker'){createHouseholdFromPicker(el);return;}
 if(action==='masterGroupPickerOpen'){openMasterGroupPicker();return}
 if(action==='confirmReceiptStock'){confirmReceiptStock();return;}
  if(action==='receiptHouseholdLink'){if(activeActionSnack?.kind==='household')dismissActionSnackbar({advance:false});openMasterGroupPicker(el.dataset.productId);return}
