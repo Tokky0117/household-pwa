@@ -97,7 +97,7 @@ vm.runInContext(app.slice(app.indexOf('function nameSearchRank('),app.indexOf('f
 assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ','トイレクイックル詰替用 20')));
 assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ2','トイレクイックル詰替用 20')));
 assert.equal(rankContext.nameSearchRank('キッチン2','トイレクイックル詰替用 20'),Infinity);
-assert.match(app,/function registrationCandidates\(raw,limit=Infinity\)/);
+assert.match(app,/function registrationCandidates\(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct\)/);
 assert.match(app,/setTimeout\(\(\)=>dismissActionSnackbar\(\),10000\)/);
 assert.match(app,/const stableTop=productRegistration\?top:tall\?top\+offset:/);
 assert.doesNotMatch(app,/packageInputEdit|startPackageInputEdit/);
@@ -467,4 +467,24 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   assert.deepEqual(calls,['reset',...after]);ctx.app.querySelector=query;
  }
  console.log('Picker overlay lifecycle order and missing-overlay handling: OK');
+}
+
+ // Japanese dictionary and manual-only score boundaries.
+{
+ const dictionary=readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8');
+ const ctx=vm.createContext({window:{},norm:v=>String(v).normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja')});
+ vm.runInContext(dictionary,ctx);
+ const keyStart=app.indexOf('const scanVariantKey='),keyEnd=app.indexOf('function scanNameEvidence()',keyStart);
+ vm.runInContext(app.slice(keyStart,keyEnd),ctx);
+ vm.runInContext(app.slice(app.indexOf('function scanNearVariant('),app.indexOf('function scanSimilarProducts(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
+ const rank=ctx.nameSearchRank;
+ for(const [name,q,expected] of [["牛乳","牛乳",0],["おいしい牛乳","牛乳",1],["ティッシュ","てぃっしゅ",2],["牛乳","ぎゅうにゅう",3],["洗濯洗剤","せんたく",3],["トイレ2","トイレクイックル20",4],["トイレ","トイレクイックル",4],["ティッシュ","ティッシユ",5],["テスト印字名119","テスト印字名120",Infinity],["牛乳119","ぎゅうにゅう120",Infinity],["無関係","ティッシュ",Infinity]])
+  assert.equal(rank(name,q),expected,name+' / '+q);
+ assert.equal(ctx.searchName('ティッシュ','ティッシユ',4),false);
+ assert.equal(ctx.searchName('ティッシュ','ティッシユ',5),true);
+ assert.equal(ctx.searchName('牛乳','',4),true);
+ assert.match(html,/japanese-reading\.js/);
+ assert.match(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),/japanese-reading\.js/);
+ console.log('Japanese reading search, score boundaries and numeric guards: OK');
 }

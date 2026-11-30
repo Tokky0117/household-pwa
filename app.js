@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.31';
+const APP_VERSION='0.99.32';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -381,7 +381,7 @@ function recordProductLine(){
 }
 function recordProductChoices(){
  const line=recordProductLine();if(!line)return '';
- return candidateRows(recordProductQuery,'recordProductChoose',{all:true});
+ return candidateRows(recordProductQuery,'recordProductChoose',{all:true,maxScore:SEARCH_LIMITS.recordProduct});
 }
 function recordProductView(){
  const line=recordProductLine();if(!line)return '';
@@ -495,8 +495,8 @@ if(typeof document.addEventListener==='function'){
 }
 
 function scanProductGroupChoices(){
- const queryText=norm(scanGroupQuery),hits=new Set(registrationCandidates(queryText).map(p=>p.householdItemId));
- const available=items.filter(i=>!i.hidden&&householdMatches(i,queryText,hits));
+ const queryText=norm(scanGroupQuery),hits=new Set(registrationCandidates(queryText,Infinity,SEARCH_LIMITS.householdPicker).map(p=>p.householdItemId));
+ const available=items.filter(i=>!i.hidden&&householdMatches(i,queryText,hits,SEARCH_LIMITS.householdPicker));
  const noLink=UI.choiceRow({title:'設定しない',choice:'',selected:scanProductGroupId==='',className:'scan-group-choice'});
  return noLink+available.map(i=>UI.choiceRow({
   title:itemLabel(i),subtitle:'',
@@ -520,7 +520,7 @@ function scanProductView(){
  ].join('');
  return productFullEditor({title:'新しい商品を登録',subtitle:item.inputOrigin==='photo'?item.name:item.ocrRawName||item.name||'読み取り不可',formId:'scanProductForm',fields:fields+scanModalPhotoLinks(),submitLabel:'商品を登録'});
 }
-function scanExistingProductResults(){return candidateRows(scanExistingQuery,'scanChooseExisting',{all:true,choice:true});}
+function scanExistingProductResults(){return candidateRows(scanExistingQuery,'scanChooseExisting',{all:true,choice:true,maxScore:SEARCH_LIMITS.priceTagProduct});}
 function scanExistingProductView(){
  const item=scanDraft?.items[scanProductRow];
  if(!item)return head('商品を設定','',true);
@@ -536,7 +536,7 @@ function storePickerChoices(){
  const form=document.getElementById('scanConfirmForm');
  const selected=String(form?new FormData(form).get('chain')||'':'');
  const q=norm(storePickerQuery);
- const matches=catalogue.chains.filter(c=>(!c.deletedAt||c.id===selected)&&(!q||[c.name,storeDisplayName(c.name),...(c.aliases||[])].some(name=>searchName(name,q)))).sort((a,b)=>storeDisplayName(a.name).localeCompare(storeDisplayName(b.name),'ja'));
+ const matches=catalogue.chains.filter(c=>(!c.deletedAt||c.id===selected)&&(!q||[c.name,storeDisplayName(c.name),...(c.aliases||[])].some(name=>searchName(name,q,SEARCH_LIMITS.storePicker)))).sort((a,b)=>storeDisplayName(a.name).localeCompare(storeDisplayName(b.name),'ja'));
  if(!matches.length)return '<p class="hint">該当する店舗はありません。</p>';
  return matches.map(c=>UI.choiceRow({
   title:storeDisplayName(c.name),choice:c.id,selected:c.id===selected
@@ -1484,7 +1484,13 @@ function promptStockForSavedLine(line,groupId){
  const recordId=window.KurashiLive.resolveRecordId(line.record_id);
  if(groupId&&allPreviewRecords().some(r=>window.KurashiLive.resolveRecordId(r.record_id)===recordId&&r.record_type==='receipt'&&!r.deleted_at))promptStockIds([groupId]);
 }
-// Search tolerates kana/width/punctuation variants and small errors, without changing automatic receipt matching.
+// Manual search only: smaller scores are stronger. Exact automatic matching
+// and exact duplicate prevention remain independent.
+const SEARCH_LIMITS=Object.freeze({
+ householdList:5,householdPicker:5,householdProduct:5,recordProduct:5,
+ priceTagProduct:5,masterRegistration:5,masterProduct:5,storeMaster:4,
+ storePicker:4,aliasManage:5,aliasProduct:5
+});
 function nameSearchRank(raw,queryValue){
  const q=norm(queryValue),name=norm(raw);
  if(!q||!name)return Infinity;
@@ -1493,21 +1499,38 @@ function nameSearchRank(raw,queryValue){
  const key=scanVariantKey(name),needle=scanVariantKey(q);
  if(!key||!needle)return Infinity;
  if(key===needle||key.includes(needle))return 2;
+ const sameDigits=scanNumericTokens(key)===scanNumericTokens(needle);
+ const dictionary=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
+ if(dictionary&&/[\p{Script=Han}]/u.test(name+q)){
+  const reads=v=>dictionary.variants(v).map(scanVariantKey).filter(Boolean);
+  for(const a of reads(name))for(const b of reads(q))
+   if((a!==key||b!==needle)&&(a===b||b.length>=2&&a.includes(b))&&
+      (!scanNumericTokens(needle)||sameDigits))return 3;
+ }
  if(key.length>=3&&needle.includes(key))return 4;
+ // Number-stripped prefix matching is a partial match, not fuzzy OCR.
  const stem=key.replace(/\d+$/u,''),queryStem=needle.replace(/\d+$/u,'');
- if(stem.length>=3&&queryStem.length>=3&&stem!==queryStem&&(queryStem.startsWith(stem)||stem.startsWith(queryStem)))return 5;
- if(needle.length>=3&&scanNumericTokens(key)===scanNumericTokens(needle)){
+ if(stem.length>=3&&queryStem.length>=3&&stem!==queryStem&&
+    (queryStem.startsWith(stem)||stem.startsWith(queryStem)))return 4;
+ const stripCapacity=v=>v.replace(/\d+(?:[.,]\d+)?(?:ml|kg|mg|g|l|個|本|枚|袋|箱|錠|包)$/u,'');
+ const base=stripCapacity(key),queryBase=stripCapacity(needle);
+ if(base.length>=3&&queryBase.length>=3&&(base!==key||queryBase!==needle)&&
+    (base===key||queryBase===needle)&&
+    (base.includes(queryBase)||queryBase.includes(base)))return 4;
+ if(needle.length>=3&&sameDigits){
   const k=scanVoicingKey(name),n=scanVoicingKey(q);
-  if(k.includes(n)||scanOcrCandidateKey(name).includes(scanOcrCandidateKey(q)))return 3;
-  if(needle.length>=4&&scanNearVariant(key,needle))return 4;
+  if(k.includes(n)||scanOcrCandidateKey(name).includes(scanOcrCandidateKey(q)))return 5;
+  if(needle.length>=4&&scanNearVariant(key,needle))return 5;
  }
  return Infinity;
 }
-function searchName(name,q){return !norm(q)||Number.isFinite(nameSearchRank(name??'',q));}
-function householdMatches(item,q,productHits=null){return searchName(itemLabel(item),q)||(productHits||new Set(registrationCandidates(q).map(p=>p.householdItemId))).has(item.id);}
+function searchName(name,q,maxScore=5){return !norm(q)||nameSearchRank(name??'',q)<=maxScore;}
+function householdMatches(item,q,productHits=null,maxScore=SEARCH_LIMITS.householdList){
+ return searchName(itemLabel(item),q,maxScore)||(productHits||new Set(registrationCandidates(q,Infinity,maxScore).map(p=>p.householdItemId))).has(item.id);
+}
 function listResults(){
- const q=norm(query),productHits=new Set(q?registrationCandidates(q,Infinity).map(p=>p.householdItemId):[]);
- const matches=i=>householdMatches(i,q,productHits)&&(!onlyOut||!i.inStock);
+ const q=norm(query),productHits=new Set(q?registrationCandidates(q,Infinity,SEARCH_LIMITS.householdList).map(p=>p.householdItemId):[]);
+ const matches=i=>householdMatches(i,q,productHits,SEARCH_LIMITS.householdList)&&(!onlyOut||!i.inStock);
  const all=visible().filter(matches).sort((a,b)=>a.order-b.order||String(a.id).localeCompare(String(b.id)));
  return all.length?`<section class="household-list">${all.map(itemCardHtml).join('')}</section>`:'<div class="empty">一致する日用品はありません</div>';
 }
@@ -1660,22 +1683,22 @@ function productsView(){
 }
 
 
-function registrationCandidates(raw,limit=Infinity){
+function registrationCandidates(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct){
  const q=norm(raw);
  if(!q)return [];
  const scores=new Map(),put=(id,rank)=>{if(!scores.has(id)||rank<scores.get(id))scores.set(id,rank);};
  const evidence=scanNameEvidence();
  for(const [name,entries] of evidence.exact){
   const rank=nameSearchRank(name,q);
-  if(Number.isFinite(rank))for(const e of entries)put(e.productId,rank);
+  if(rank<=maxScore)for(const e of entries)put(e.productId,rank);
  }
- for(const p of catalogue.products){const rank=Math.min(...[p.name,p.packageQuantity?p.packageQuantity+p.packageUnit:'',...(p.aliases||[])].map(n=>nameSearchRank(n,q)));if(Number.isFinite(rank))put(p.id,rank);}
- for(const p of scanSimilarProducts(raw))put(p.id,4);
+ for(const p of catalogue.products){const rank=Math.min(...[p.name,p.packageQuantity?p.packageQuantity+p.packageUnit:'',...(p.aliases||[])].map(n=>nameSearchRank(n,q)));if(rank<=maxScore)put(p.id,rank);}
+ if(maxScore>=5)for(const p of scanSimilarProducts(raw))put(p.id,5);
  return catalogue.products.filter(p=>scores.has(p.id)).sort((a,b)=>scores.get(a.id)-scores.get(b.id)||
   Number(!!a.householdItemId)-Number(!!b.householdItemId)||a.name.localeCompare(b.name,'ja')).slice(0,limit);
 }
 function pickerResults(){
- const pool=registrationCandidates(pickQuery);
+ const pool=registrationCandidates(pickQuery,Infinity,SEARCH_LIMITS.householdProduct);
  if(!pool.length)return '';
  return '<h3 class="registration-candidate-heading">登録済みの商品候補</h3>'+pool.map(p=>{
   const existing=p.householdItemId===selected;
@@ -1689,8 +1712,8 @@ function productRegistrationFields({name='',nameId,quantityId,unitId,product=nul
  return UI.formField({id:nameId,name:'name',label:'商品名',value:name,required:true,maxlength:80,placeholder:'商品名を入力',hint:true,fieldClass:'product-name-field'})+
  candidates+productPackageFields({name,quantityId,unitId,quantity:product?.packageQuantity??null,unit:product?.packageUnit||null,editing:!!product,suggestion})+groupField;
 }
-function candidateRows(raw,action,{all=false,exclude=null,choice=false}={}){
- const pool=norm(raw)?registrationCandidates(raw):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[];
+function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=SEARCH_LIMITS.masterRegistration}={}){
+ const pool=norm(raw)?registrationCandidates(raw,Infinity,maxScore):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[];
  const rows=pool.filter(p=>p.id!==exclude).map(p=>UI.choiceRow({title:productTitle(p),subtitle:productHouseholdStatus(p),action,productId:p.id,className:choice?'scan-existing-option':''})).join('');
  return rows?'<h3 class="registration-candidate-heading">登録済みの商品候補</h3>'+rows:'';
 }
@@ -1713,8 +1736,8 @@ function productCreateView(registering=false){
 let masterQuery='',masterProductId=null,masterGroupPickerOpen=false,masterGroupQuery='',masterGroupChanging=false,householdPickerContext=null;
 function masterProductRows(){
  const q=norm(masterQuery);
- const hits=new Set(registrationCandidates(q).map(p=>p.id));
- const found=catalogue.products.filter(p=>!q||hits.has(p.id)||searchName(linkedItemName(p),q)).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
+ const hits=new Set(registrationCandidates(q,Infinity,SEARCH_LIMITS.masterProduct).map(p=>p.id));
+ const found=catalogue.products.filter(p=>!q||hits.has(p.id)||searchName(linkedItemName(p),q,SEARCH_LIMITS.masterProduct)).sort((a,b)=>a.name.localeCompare(b.name,'ja'));
  return found.map(p=>'<div class="master-product-entry">'+UI.catalogueRow({title:productTitle(p),lines:[productHouseholdStatus(p)],action:'masterProductEdit',data:{'data-product-id':p.id},className:'panel'})+UI.button({label:p.householdItemId?'日用品を変更':'日用品に設定',variant:'tertiary',action:'receiptHouseholdLink',data:{'data-product-id':p.id}})+'</div>').join('')||'<div class="panel empty">該当する商品はありません</div>';
 }
 function masterGroupLabel(groupId){
@@ -1819,8 +1842,8 @@ function householdPickerForm(){return document.getElementById(householdPickerCon
 function masterGroupPickerRows(){
  const selected=String(householdPickerContext?.productId?catalogue.products.find(p=>p.id===currentHouseholdProductId(householdPickerContext.productId))?.householdItemId||'':householdPickerForm()?.elements.namedItem('group')?.value||'');
  const q=norm(masterGroupQuery);
- const hits=new Set(registrationCandidates(q).map(p=>p.householdItemId));
- const choices=items.filter(item=>!item.hidden&&householdMatches(item,q,hits));
+ const hits=new Set(registrationCandidates(q,Infinity,SEARCH_LIMITS.householdPicker).map(p=>p.householdItemId));
+ const choices=items.filter(item=>!item.hidden&&householdMatches(item,q,hits,SEARCH_LIMITS.householdPicker));
  const noLink=!q||norm('設定しない').includes(q)?
   UI.choiceRow({title:'設定しない',choice:'',selected:selected===''}):'';
  return noLink+choices.map(item=>UI.choiceRow({
@@ -1886,8 +1909,8 @@ let aliasQuery='',aliasVisibleLimit=100,aliasPickerId=null,aliasPickerQuery='',a
 function filteredAliases(){
  const q=norm(aliasQuery);
  return (catalogue.receiptNameMappings||[]).filter(a=>
-  !q||searchName(a.ocrName||a.normalizedReceiptName,q)||
-  searchName(catalogue.products.find(p=>p.id===a.productId)?.name||'',q))
+  !q||searchName(a.ocrName||a.normalizedReceiptName,q,SEARCH_LIMITS.aliasManage)||
+  searchName(catalogue.products.find(p=>p.id===a.productId)?.name||'',q,SEARCH_LIMITS.aliasManage))
   .sort((a,b)=>Number(!a.productId)-Number(!b.productId)||
    (a.ocrName||a.normalizedReceiptName).localeCompare(b.ocrName||b.normalizedReceiptName,'ja')||
    a.chainId.localeCompare(b.chainId,'ja')||a.receiptNameId.localeCompare(b.receiptNameId,'ja'));
@@ -1922,8 +1945,8 @@ function aliasProductPickerRows(){
  const q=norm(aliasPickerQuery),current=a.productId||'';
  const noLink=!q||norm('商品未設定').includes(q)?
   UI.choiceRow({title:'商品未設定',choice:'',selected:!current}):'';
- const hits=new Set(registrationCandidates(q).map(p=>p.id));
- const choices=catalogue.products.filter(p=>!q||hits.has(p.id)||searchName(productTitle(p),q)||searchName(linkedItemName(p),q))
+ const hits=new Set(registrationCandidates(q,Infinity,SEARCH_LIMITS.aliasProduct).map(p=>p.id));
+ const choices=catalogue.products.filter(p=>!q||hits.has(p.id)||searchName(productTitle(p),q,SEARCH_LIMITS.aliasProduct)||searchName(linkedItemName(p),q,SEARCH_LIMITS.aliasProduct))
   .sort((a,b)=>a.name.localeCompare(b.name,'ja'));
  return noLink+choices.map(p=>UI.choiceRow({
   title:productTitle(p),subtitle:productHouseholdStatus(p),
@@ -2118,7 +2141,7 @@ function mainTabView(){
 let storeMasterQuery='',storeMasterId=null,storeMasterOriginalName='';
 function storeMasterRows(){
  const q=norm(storeMasterQuery);
- return catalogue.chains.filter(c=>!c.deletedAt&&(!q||[c.name,...(c.aliases||[])].some(n=>searchName(n,q)))).sort((a,b)=>a.name.localeCompare(b.name,'ja')).map(c=>
+ return catalogue.chains.filter(c=>!c.deletedAt&&(!q||[c.name,...(c.aliases||[])].some(n=>searchName(n,q,SEARCH_LIMITS.storeMaster)))).sort((a,b)=>a.name.localeCompare(b.name,'ja')).map(c=>
   UI.catalogueRow({title:c.name,action:'storeMasterEdit',data:{'data-chain-id':c.id},className:'panel'})).join('')||'<p class="hint">該当する店舗はありません。</p>';
 }
 function storeMastersView(){
