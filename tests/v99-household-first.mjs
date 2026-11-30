@@ -141,7 +141,7 @@ assert.deepEqual(keyboardRules,[
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
 assert.doesNotMatch(editorCss,/\.editor-keyboard-open\.product-registration-sheet \.sheet-body\{overflow-y:auto/);
 assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto/);
-assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin:2px 0 4px/);
+assert.match(editorCss,/\.product-registration-sheet \.product-package-details\{flex:0 0 auto;margin:12px 0 0/);
 assert.doesNotMatch(editorCss,/\.product-registration-sheet[^\n{]* \.product-package-details\{[^}]*margin-top:auto/);
 assert.doesNotMatch(app,/prepareCapacityFocus|capacityTap|editor-keyboard-preparing/);
 
@@ -529,7 +529,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   'scanProductGroupChoices','scanGroupQuery','scanProductGroupId','scanTaxFailureDescription',
   'catalogue-search','scan-existing-search','scan-group-search','record-product-search','groupField'])
   assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
- const calls=[],listeners={},hint={textContent:''},details={dataset:{},querySelector:()=>hint};
+ const calls=[],listeners={},hint={textContent:'固定説明'},details={dataset:{},querySelector:()=>hint};
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
   app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
   updateComparisonPrices:()=>calls.push('prices')});
@@ -545,7 +545,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const w=fixture('scan-product-unit',['個','本','枚','g','kg','mL','L'],3,true);
  ctx.setWheelIndex(w.wheel,5,{manual:true});
  assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.styles['--wheel-position'],'-5.5');
- assert.equal(w.options.filter(o=>o.current).length,1);assert.equal(details.dataset.packageMode,'manual');
+ assert.equal(w.options.filter(o=>o.current).length,1);assert.equal(details.dataset.packageMode,'manual');assert.equal(hint.textContent,'固定説明');
  assert.deepEqual(calls.splice(0),['change']);
  assert.equal(ctx.wheelDragIndex(3,-58,29,7),5);
  assert.equal(ctx.wheelDragIndex(3,15,29,7),2);
@@ -557,6 +557,17 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(w.hidden.value,'kg');
  listeners.click(e(w.options[5],129));assert.equal(w.hidden.value,'kg');
  listeners.pointerdown(e(w.options[3],100));listeners.click(e(w.options[3],100));assert.equal(w.hidden.value,'g');
+ // Finger drags use TouchEvents, independently of pointer cancellation.
+ const touch=(target,x,y=0)=>({target,touches:[{identifier:42,clientX:x,clientY:y}],changedTouches:[{identifier:42,clientX:x,clientY:y}],cancelable:true,preventDefault(){calls.push('prevent');}});
+ listeners.touchstart(touch(w.options[3],100));listeners.touchmove(touch(w.options[3],42));
+ assert.equal(w.styles['--wheel-drag'],'-58px');listeners.touchend(touch(w.options[3],42));
+ assert.equal(w.hidden.value,'mL');assert.equal(hint.textContent,'固定説明');
+ listeners.touchstart(touch(w.options[5],100));listeners.touchmove(touch(w.options[5],98,40));listeners.touchend(touch(w.options[5],98,40));
+ assert.equal(w.hidden.value,'mL');
+ listeners.touchstart(touch(w.options[5],100));listeners.touchmove(touch(w.options[5],129));listeners.touchcancel(touch(w.options[5],129));
+ assert.equal(w.hidden.value,'mL');
+ listeners.wheel({target:w.options[5],deltaX:-29,deltaY:0,deltaMode:0,timeStamp:1,cancelable:true,preventDefault(){}});
+ assert.equal(w.hidden.value,'kg');
  const p=fixture('price-period',['3m','1y','3y'],1);
  ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-1),'prices');
  const c=fixture('compare-unit',['g','kg'],0);

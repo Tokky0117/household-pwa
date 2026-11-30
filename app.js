@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.36';
+const APP_VERSION='0.99.37';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -1360,9 +1360,7 @@ function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
  const value=quantity??suggested?.quantity??'';
  const unitValue=unit||suggested?.unit||'g';
  const origin=suggested?'auto':editing||quantity!==null?'manual':'empty';
- const hint=suggested?.source==='ai'?'生成AIによる内容量候補です。正しいか確認してください。':
-  suggested?'商品名から内容量を自動入力しました。違う場合は変更できます。':
-  '内容量を登録すると、異なる容量の商品も同じ単位で価格比較できます。';
+ const hint='内容量を登録すると、異なる容量の商品も同じ単位で価格比較できます。';
  return `<details class="product-package-details" data-package-mode="${origin}" ${value!==''?'open':''}>
   <summary>内容量（任意）</summary>
   <p class="hint product-package-hint">${esc(hint)}</p>
@@ -1404,7 +1402,6 @@ function setWheelIndex(wheel,index,{manual=false}={}){
   const details=wheel.closest('.product-package-details');
   if(details){
    details.dataset.packageMode='manual';
-   details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
   }
   if(hidden&&index!==previous)hidden.dispatchEvent(new Event('change',{bubbles:true}));
   if(wheel.dataset.wheel==='price-period'&&period!==value){period=value;updateComparisonPrices();}
@@ -1417,44 +1414,84 @@ function wheelDragIndex(index,dx,step,count){
  const delta=Math.max(1,Math.round(Math.abs(dx)/step))*Math.sign(-dx);
  return Math.max(0,Math.min(count-1,index+delta));
 }
-let wheelGesture=null,wheelClickGuard=null;
-app.addEventListener('pointerdown',e=>{
- const wheel=e.target.closest?.('[data-wheel]');
- if(!wheel||e.button!==0||e.isPrimary===false)return;
+let wheelGesture=null,wheelClickGuard=null,wheelScroll=null;
+function startWheelGesture(wheel,id,x,y,kind){
+ if(!wheel)return;
  wheelClickGuard=null;
- const option=wheel.querySelector('[data-wheel-option]');
- const step=option?.getBoundingClientRect().width||0;
+ const step=wheel.querySelector('[data-wheel-option]')?.getBoundingClientRect().width||0;
  if(!step)return;
- wheelGesture={wheel,id:e.pointerId,x:e.clientX,y:e.clientY,index:Number(wheel.dataset.wheelIndex),step,count:wheel.querySelectorAll('[data-wheel-option]').length,axis:null};
-});
-app.addEventListener('pointermove',e=>{
- const g=wheelGesture;if(!g||g.id!==e.pointerId)return;
- const dx=e.clientX-g.x,dy=e.clientY-g.y;
+ wheelGesture={wheel,id,x,y,kind,index:Number(wheel.dataset.wheelIndex),step,count:wheel.querySelectorAll('[data-wheel-option]').length,axis:null};
+}
+function moveWheelGesture(id,x,y,kind,event){
+ const g=wheelGesture;if(!g||g.id!==id||g.kind!==kind)return;
+ const dx=x-g.x,dy=y-g.y;
  if(!g.axis&&Math.hypot(dx,dy)>=7){
   g.axis=Math.abs(dx)>Math.abs(dy)*1.2?'horizontal':'vertical';
   if(g.axis==='horizontal'){
    g.wheel.classList.add('is-dragging');
-   try{g.wheel.setPointerCapture(e.pointerId)}catch{}
+   if(kind==='pointer')try{g.wheel.setPointerCapture(id)}catch{}
   }
  }
  if(g.axis!=='horizontal')return;
- if(e.cancelable)e.preventDefault();
+ if(event.cancelable)event.preventDefault();
  const offset=Math.max(-(g.count-1-g.index)*g.step,Math.min(g.index*g.step,dx));
  g.wheel.style.setProperty('--wheel-drag',offset+'px');
-});
-function finishWheelGesture(e,cancelled=false){
- const g=wheelGesture;if(!g||g.id!==e.pointerId)return;
+}
+function finishWheelGesture(id,x,kind,cancelled=false){
+ const g=wheelGesture;if(!g||g.id!==id||g.kind!==kind)return;
  wheelGesture=null;
  if(g.axis!=='horizontal')return;
  g.wheel.classList.remove('is-dragging');
- const next=cancelled?g.index:wheelDragIndex(g.index,e.clientX-g.x,g.step,g.count);
+ const next=cancelled?g.index:wheelDragIndex(g.index,x-g.x,g.step,g.count);
  setWheelIndex(g.wheel,next,{manual:!cancelled&&next!==g.index});
  wheelClickGuard=g.wheel;
- if(g.wheel.hasPointerCapture?.(e.pointerId))g.wheel.releasePointerCapture(e.pointerId);
+ if(kind==='pointer'&&g.wheel.hasPointerCapture?.(id))g.wheel.releasePointerCapture(id);
 }
-app.addEventListener('pointerup',e=>finishWheelGesture(e));
-app.addEventListener('pointercancel',e=>finishWheelGesture(e,true));
-app.addEventListener('lostpointercapture',e=>finishWheelGesture(e,true));
+// iOS Safari can cancel touch PointerEvents when the scroll gesture begins.
+// Use TouchEvents directly for fingers, and PointerEvents for mouse/pen.
+app.addEventListener('pointerdown',e=>{
+ if(e.pointerType==='touch'||e.button!==0||e.isPrimary===false)return;
+ startWheelGesture(e.target.closest?.('[data-wheel]'),e.pointerId,e.clientX,e.clientY,'pointer');
+});
+app.addEventListener('pointermove',e=>moveWheelGesture(e.pointerId,e.clientX,e.clientY,'pointer',e));
+app.addEventListener('pointerup',e=>finishWheelGesture(e.pointerId,e.clientX,'pointer'));
+app.addEventListener('pointercancel',e=>finishWheelGesture(e.pointerId,e.clientX,'pointer',true));
+app.addEventListener('lostpointercapture',e=>finishWheelGesture(e.pointerId,e.clientX,'pointer',true));
+app.addEventListener('touchstart',e=>{
+ if(e.touches.length!==1)return;
+ const t=e.touches[0];
+ startWheelGesture(e.target.closest?.('[data-wheel]'),t.identifier,t.clientX,t.clientY,'touch');
+},{passive:true});
+app.addEventListener('touchmove',e=>{
+ const g=wheelGesture;if(!g||g.kind!=='touch')return;
+ const t=[...e.changedTouches].find(t=>t.identifier===g.id);
+ if(t)moveWheelGesture(t.identifier,t.clientX,t.clientY,'touch',e);
+},{passive:false});
+app.addEventListener('touchend',e=>{
+ const g=wheelGesture;if(!g||g.kind!=='touch')return;
+ const t=[...e.changedTouches].find(t=>t.identifier===g.id);
+ if(t)finishWheelGesture(t.identifier,t.clientX,'touch');
+},{passive:true});
+app.addEventListener('touchcancel',e=>{
+ const g=wheelGesture;if(g?.kind==='touch')finishWheelGesture(g.id,g.x,'touch',true);
+},{passive:true});
+// Trackpad horizontal scrolling (or Shift+wheel) also moves the selector.
+app.addEventListener('wheel',e=>{
+ const wheel=e.target.closest?.('[data-wheel]');if(!wheel)return;
+ const dx=e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX;
+ if(!dx||(!e.shiftKey&&Math.abs(dx)<=Math.abs(e.deltaY)))return;
+ if(e.cancelable)e.preventDefault();
+ const now=e.timeStamp,step=wheel.querySelector('[data-wheel-option]')?.getBoundingClientRect().width||0;
+ if(!step)return;
+ const scale=e.deltaMode===1?16:e.deltaMode===2?step:1;
+ if(!wheelScroll||wheelScroll.wheel!==wheel||now-wheelScroll.time>200)wheelScroll={wheel,time:now,dx:0};
+ wheelScroll.time=now;wheelScroll.dx+=dx*scale;
+ const delta=Math.trunc(wheelScroll.dx/step);
+ if(delta){
+  wheelScroll.dx-=delta*step;
+  setWheelIndex(wheel,Number(wheel.dataset.wheelIndex)+delta,{manual:true});
+ }
+},{passive:false});
 app.addEventListener('click',e=>{
  const wheel=e.target.closest?.('[data-wheel]');if(!wheel)return;
  e.stopImmediatePropagation();
@@ -1485,10 +1522,6 @@ function refreshAutoPackage(nameInput){
   wrapper.open=true;
  }
  wrapper.dataset.packageMode=guess?'auto':'empty';
- wrapper.querySelector('.product-package-hint').textContent=
-  guess?.source==='ai'?'生成AIによる内容量候補です。正しいか確認してください。':
-  guess?'商品名から内容量を自動入力しました。違う場合は変更できます。':
-  '内容量を登録すると、異なる容量の商品も同じ単位で価格比較できます。';
 }
 function productPackageValues(data){
  const raw=String(data.get('quantity')??'').trim(),unit=String(data.get('unit')||'');
@@ -2671,7 +2704,6 @@ app.addEventListener('input',e=>{
  if(e.target.matches?.('.product-package-details input[name="quantity"]')){
   const details=e.target.closest('.product-package-details');
   details.dataset.packageMode='manual';
-  details.querySelector('.product-package-hint').textContent='入力した内容量で登録します。';
  }
 });
 // Refresh only the result region, leaving the input and its focus intact.
@@ -4021,7 +4053,7 @@ app.addEventListener('touchcancel',()=>{if(listTouchSwipe){listTouchSwipe.row.qu
 let detailSwipe=null;
 app.addEventListener('touchstart',e=>{
   if(page!=='compare'||menu||dialog||e.touches.length!==1)return;
-  if(!e.target.closest('.detail-main')||e.target.closest('.swipe-item,button,input,textarea,select,a'))return;
+  if(!e.target.closest('.detail-main')||e.target.closest('.swipe-item,button,input,textarea,select,a,[data-wheel]'))return;
   const t=e.touches[0];
   detailSwipe={identifier:t.identifier,startX:t.clientX,startY:t.clientY,
     lastX:t.clientX,lastY:t.clientY,direction:null};
