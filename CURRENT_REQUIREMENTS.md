@@ -1,7 +1,7 @@
 # くらしストック｜現行要件・試作仕様
 
 - 整理日：2026-11-30
-- 試作：`preview-v99-household-first` v0.99.30（v0.99.25の機能仕様を維持し、商品登録・プルダウン表示・保存ボタン・検索結果描画・日用品設定保存を共通化）
+- 試作：`preview-v99-household-first` v0.99.31（v0.99.25の機能仕様を維持し、商品登録・プルダウン表示・保存ボタン・検索結果描画・日用品設定保存・選択モーダル開閉を共通化）
 - 本番：`main` のコードは v0.94.5（確認時コミット `d97b961046a050cb42de41cad54dc1fcfd0b0951`）。本書の試作仕様を本番適用済みとは扱わない。
 - 試作URL：https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/
 - 本番URL：https://tokky0117.github.io/household-pwa/

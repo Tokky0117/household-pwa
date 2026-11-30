@@ -437,3 +437,34 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(ctx.saveProductHouseholdAssignment(product,null),rejected);
  console.log('Product household assignment payload and promise propagation: OK');
 }
+
+// Picker lifecycle: preserve the original ordered DOM, reset, scroll lock,
+// viewport, deferred rendering and snackbar operations for all three pickers.
+{
+ const from=app.indexOf('function openPickerOverlay('),to=app.indexOf('function openStorePicker(',from);
+ assert.ok(from>=0&&to>from);
+ const calls=[],ctx=vm.createContext({
+  app:{insertAdjacentHTML:(where,html)=>calls.push(['insert',where,html]),querySelector:s=>({remove:()=>calls.push(['remove',s])})},
+  syncSheetScrollLock:()=>calls.push('scroll'),
+  syncEditorViewport:()=>calls.push('viewport'),
+  flushDeferredRender:()=>calls.push('flush'),
+  renderActionSnackbar:()=>calls.push('snackbar')
+ });
+ vm.runInContext(app.slice(from,to),ctx);
+ for(const [name,opts,after] of [
+  ['store',{},['scroll']],
+  ['master',{viewport:true,flush:true,snackbar:true},['scroll','viewport','flush','snackbar']],
+  ['alias',{flush:true},['scroll','flush']]
+ ]){
+  calls.length=0;
+  ctx.openPickerOverlay(()=>{calls.push('view');return name;},opts);
+  assert.deepEqual(calls,['view',['insert','beforeend',name],'scroll',...(opts.viewport?['viewport']:[])]);
+  calls.length=0;
+  ctx.closePickerOverlay('.'+name,()=>calls.push('reset'),opts);
+  assert.deepEqual(calls,[['remove','.'+name],'reset',...after]);
+  const query=ctx.app.querySelector;ctx.app.querySelector=()=>null;
+  calls.length=0;ctx.closePickerOverlay('.'+name,()=>calls.push('reset'),opts);
+  assert.deepEqual(calls,['reset',...after]);ctx.app.querySelector=query;
+ }
+ console.log('Picker overlay lifecycle order and missing-overlay handling: OK');
+}

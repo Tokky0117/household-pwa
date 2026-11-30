@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.30';
+const APP_VERSION='0.99.31';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -564,19 +564,33 @@ function storePickerView(){
   variant:'store-picker-modal',backdropClass:'store-picker-overlay',
   body:storePickerBody()});
 }
+// Shared overlay lifecycle for pickers inserted into the existing screen.
+ // Keep state reset before scroll/viewport sync and preserve each close policy.
+function openPickerOverlay(renderPicker,{viewport=false}={}){
+ app.insertAdjacentHTML('beforeend',renderPicker());
+ syncSheetScrollLock();
+ if(viewport)syncEditorViewport();
+}
+function closePickerOverlay(selector,reset,{viewport=false,flush=false,snackbar=false}={}){
+ app.querySelector(selector)?.remove();
+ reset();
+ syncSheetScrollLock();
+ if(viewport)syncEditorViewport();
+ if(flush)flushDeferredRender();
+ if(snackbar)renderActionSnackbar();
+}
 function openStorePicker(){
  if(storePickerTarget)return;
  storePickerTarget=page==='recordScan'?'scan':null;
  if(!storePickerTarget)return;
  if(storePickerTarget==='scan')syncScanReview();
  storePickerQuery='';storePickerNewMode=false;
- app.insertAdjacentHTML('beforeend',storePickerView());
- syncSheetScrollLock();
+ openPickerOverlay(storePickerView);
 }
 function closeStorePicker(){
- app.querySelector('.store-picker-overlay')?.remove();
- storePickerTarget=null;storePickerQuery='';storePickerNewMode=false;
- syncSheetScrollLock();
+ closePickerOverlay('.store-picker-overlay',()=>{
+  storePickerTarget=null;storePickerQuery='';storePickerNewMode=false;
+ });
 }
 function showStorePickerMode(newMode){
  if(!storePickerTarget)return;
@@ -1831,13 +1845,12 @@ function openMasterGroupPicker(productId=null){
  if(!productId&&!formId)return;
  householdPickerContext={formId,productId};
  masterGroupQuery='';masterGroupPickerOpen=true;
- app.insertAdjacentHTML('beforeend',masterGroupPickerView());
- syncSheetScrollLock();syncEditorViewport();
+ openPickerOverlay(masterGroupPickerView,{viewport:true});
 }
 function closeMasterGroupPicker(){
- app.querySelector('.master-group-picker-overlay')?.remove();
- masterGroupPickerOpen=false;masterGroupQuery='';householdPickerContext=null;
- syncSheetScrollLock();syncEditorViewport();flushDeferredRender();renderActionSnackbar();
+ closePickerOverlay('.master-group-picker-overlay',()=>{
+  masterGroupPickerOpen=false;masterGroupQuery='';householdPickerContext=null;
+ },{viewport:true,flush:true,snackbar:true});
 }
 function setMasterGroupField(groupId,formId='masterProductForm'){
  const field=document.getElementById(formId)?.querySelector('[name="group"]')?.closest('.formfield');
@@ -1937,12 +1950,12 @@ function openAliasProductPicker(receiptNameId){
  const a=(catalogue.receiptNameMappings||[]).find(x=>x.receiptNameId===receiptNameId);
  if(!a||String(a.receiptNameId).startsWith('local-'))return;
  aliasPickerId=a.receiptNameId;aliasPickerQuery='';
- app.insertAdjacentHTML('beforeend',aliasProductPickerView());
- syncSheetScrollLock();
+ openPickerOverlay(aliasProductPickerView);
 }
 function closeAliasProductPicker(){
- app.querySelector('.alias-product-picker-overlay')?.remove();
- aliasPickerId=null;aliasPickerQuery='';syncSheetScrollLock();flushDeferredRender();
+ closePickerOverlay('.alias-product-picker-overlay',()=>{
+  aliasPickerId=null;aliasPickerQuery='';
+ },{flush:true});
 }
 function chooseAliasProduct(productId){
  const a=(catalogue.receiptNameMappings||[]).find(x=>x.receiptNameId===aliasPickerId);
