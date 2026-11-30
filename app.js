@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.26';
+const APP_VERSION='0.99.27';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -1372,6 +1372,19 @@ function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
     extra:'inputmode="decimal"'})}
  </details>`;
 }
+// Update a shared dropdown's presentation only. Callers own hidden values,
+// change events, focus, closing, and any dependent calculations.
+function updateDropdownSelection(wrapper,isSelected,{labelOption,fallback=''}={}){
+ const label=wrapper?.querySelector('.ui-select-label');
+ if(label&&labelOption)label.textContent=labelOption.querySelector('.ui-menu-label')?.textContent||fallback;
+ wrapper?.querySelectorAll('[data-ui-choice]').forEach(button=>{
+  const selected=isSelected(button);
+  button.classList.toggle('selected',selected);
+  button.setAttribute('aria-pressed',String(selected));
+  const tick=button.querySelector('.ui-menu-selected');
+  if(tick)tick.textContent=selected?'✓':'';
+ });
+}
 function refreshAutoPackage(nameInput){
  const form=nameInput.closest('form');
  const wrapper=form?.querySelector('.product-package-details');
@@ -1386,13 +1399,7 @@ function refreshAutoPackage(nameInput){
   const select=unit.closest('.ui-select');
   const option=[...(select?.querySelectorAll('[data-ui-choice]')||[])]
    .find(x=>x.dataset.uiChoice===guess.unit);
-  const label=select?.querySelector('.ui-select-label');
-  if(label&&option)label.textContent=option.querySelector('.ui-menu-label')?.textContent||guess.unit;
-  select?.querySelectorAll('[data-ui-choice]').forEach(x=>{
-   const active=x.dataset.uiChoice===guess.unit;
-   x.classList.toggle('selected',active);x.setAttribute('aria-pressed',String(active));
-   const tick=x.querySelector('.ui-menu-selected');if(tick)tick.textContent=active?'✓':'';
-  });
+  updateDropdownSelection(select,x=>x.dataset.uiChoice===guess.unit,{labelOption:option,fallback:guess.unit});
   wrapper.open=true;
  }
  wrapper.dataset.packageMode=guess?'auto':'empty';
@@ -2978,9 +2985,8 @@ if(el.dataset.uiChoice!==undefined){
  const choice=el.dataset.uiChoice;
  if(wrapper.dataset.uiSelect==='price-period'){period=choice;periodMenu=false;render();return}
  const hidden=wrapper.querySelector('input[type="hidden"]');if(hidden){hidden.value=choice;hidden.dispatchEvent(new Event('change',{bubbles:true}))}
- if(wrapper.dataset.uiSelect==='compare-unit'){compareUnit=choice;const label=wrapper.querySelector('.ui-select-label');if(label)label.textContent=el.querySelector('.ui-menu-label')?.textContent||choice;wrapper.querySelectorAll('[data-ui-choice]').forEach(b=>{const chosen=b===el;b.classList.toggle('selected',chosen);b.setAttribute('aria-pressed',String(chosen));const tick=b.querySelector('.ui-menu-selected');if(tick)tick.textContent=chosen?'✓':''});updateComparisonPrices();closeAllDropdowns();return}
- const label=wrapper.querySelector('.ui-select-label');if(label)label.textContent=el.querySelector('.ui-menu-label')?.textContent||'';
- wrapper.querySelectorAll('[data-ui-choice]').forEach(b=>{const selected=b===el;b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected));const tick=b.querySelector('.ui-menu-selected');if(tick)tick.textContent=selected?'✓':''});
+ if(wrapper.dataset.uiSelect==='compare-unit'){compareUnit=choice;updateDropdownSelection(wrapper,b=>b===el,{labelOption:el,fallback:choice});updateComparisonPrices();closeAllDropdowns();return}
+ updateDropdownSelection(wrapper,b=>b===el,{labelOption:el});
  closeAllDropdowns();
  wrapper.querySelector('.ui-select-trigger')?.focus();return;
 }

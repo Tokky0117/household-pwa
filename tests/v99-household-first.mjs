@@ -290,3 +290,52 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3},'h1')),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
  console.log('Product registration helpers preserve validation, duplicate and payload policies: OK');
 }
+
+// Shared dropdown selection must preserve the differences between automatic
+// selection by value and manual selection by element, including missing labels.
+{
+ const from=app.indexOf('function updateDropdownSelection(');
+ const to=app.indexOf('function refreshAutoPackage(',from);
+ assert.ok(from>=0&&to>from);
+ const ctx=vm.createContext({});
+ vm.runInContext(app.slice(from,to),ctx);
+ function fixture(){
+  const label={textContent:'previous'};
+  const options=[['g','グラム'],['mL',''],['mL',null]].map(([value,text])=>{
+   const option={dataset:{uiChoice:value},selected:false,pressed:'false',tick:{textContent:''}};
+   option.classList={toggle(name,on){assert.equal(name,'selected');option.selected=on;}};
+   option.setAttribute=(name,value)=>{assert.equal(name,'aria-pressed');option.pressed=value;};
+   option.querySelector=selector=>selector==='.ui-menu-label'?(text===null?null:{textContent:text}):selector==='.ui-menu-selected'?option.tick:null;
+   return option;
+  });
+  const wrapper={querySelector:s=>s==='.ui-select-label'?label:null,querySelectorAll:s=>{assert.equal(s,'[data-ui-choice]');return options;}};
+  return {label,options,wrapper};
+ }
+ for(const mode of ['auto','manual','compare','unmatched','missing-label','no-wrapper','no-tick']){
+  const {label,options,wrapper}=fixture();
+  const choice=options[1];
+  if(mode==='missing-label')wrapper.querySelector=()=>null;
+  if(mode==='no-tick')options[0].tick=null;
+  if(mode==='no-wrapper'){assert.doesNotThrow(()=>ctx.updateDropdownSelection(null,()=>false));continue;}
+  const auto=mode==='auto'||mode==='unmatched';
+  const match=mode==='unmatched'?'unknown':'mL';
+  const predicate=auto?b=>b.dataset.uiChoice===match:b=>b===choice;
+  const labelOption=mode==='unmatched'?undefined:choice;
+  const fallback=auto||mode==='compare'?match:'';
+  ctx.updateDropdownSelection(wrapper,predicate,{labelOption,fallback});
+  for(const b of options){
+   assert.equal(b.selected,predicate(b));
+   assert.equal(b.pressed,String(predicate(b)));
+   if(b.tick)assert.equal(b.tick.textContent,predicate(b)?'✓':'');
+  }
+  assert.equal(label.textContent,mode==='unmatched'||mode==='missing-label'?'previous':fallback);
+ }
+ const {label,options,wrapper}=fixture();
+ ctx.updateDropdownSelection(wrapper,b=>b===options[0],{labelOption:options[0]});
+ assert.equal(label.textContent,'グラム');
+ ctx.updateDropdownSelection(wrapper,b=>b===options[2],{labelOption:options[2],fallback:'mL'});
+ assert.equal(label.textContent,'mL');
+ assert.equal(options[0].tick.textContent,'');
+ assert.equal(options[2].tick.textContent,'✓');
+ console.log('Dropdown presentation preserves automatic/manual selection and label fallbacks: OK');
+}
