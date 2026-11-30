@@ -28,7 +28,7 @@ const ctx={document:doc,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k
 vm.runInNewContext(packageScript,ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
 const ui=vm.runInNewContext(source+`
-({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,scanSimilarProducts,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
+({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
  setProductGroup,reorderProducts,registeredProducts,convertQuantity,setOpenSwipe,storePickerChoices,scrollNewItemIfOffscreen,
  getItems(){return items},setItems(v){items=v},orderedItemIds,
  chainMinima,priceCandidates,standardizedMinima,savePreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
@@ -1411,15 +1411,15 @@ ui.catalogue().products=[...beforeOcrCandidates,
 const doubleOcrError='金ちやん鍋焼肉うとん';
 assert.equal(ui.scanMatchProduct(doubleOcrError,'c-a'),'',
  'OCR-shape similarity must never automatically bind to a product');
-const wordCandidates=ui.scanSimilarProducts(doubleOcrError,'c-a').map(p=>p.id);
+const wordCandidates=ui.registrationCandidates(doubleOcrError).map(p=>p.id);
 assert.ok(wordCandidates.includes('ocr-candidate-real'),
  'small-kana confusion plus another glyph misread yields a selectable candidate');
-assert.ok(ui.scanSimilarProducts('チャルメラ バリカ夕豚骨','c-a')
+assert.ok(ui.registrationCandidates('チャルメラ バリカ夕豚骨')
  .some(p=>p.id==='ocr-candidate-shape'),
  'visually confused kanji 夕 is normalized only for candidate lookup');
 assert.equal(ui.scanMatchProduct('チャルメラ バリカ夕豚骨','c-a'),'',
  'lookalike kana/kanji never become exact auto-link evidence');
-assert.ok(!ui.scanSimilarProducts('記号テスト11袋','c-a')
+assert.ok(!ui.registrationCandidates('記号テスト11袋')
  .some(p=>p.id==='ocr-candidate-num10'),
  'a different number of units or package size is not a fuzzy-match suggestion');
 ui.setScanDraft({source:'ocr',chainId:'c-a',total:116,

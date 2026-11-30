@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.34';
+const APP_VERSION='0.99.35';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -768,7 +768,7 @@ const scanNumericTokens=value=>(value.match(/\d+/g)||[]).join('|');
 function scanNameEvidence(){
  if(scanMatchCache?.products===catalogue.products&&
     scanMatchCache?.aliases===catalogue.receiptNameMappings)return scanMatchCache;
- const exact=new Map(),variants=new Map(),voiced=new Map(),visual=new Map();
+ const exact=new Map();
  const active=new Set(catalogue.products.map(p=>p.id));
  const add=(raw,productId,chainId='')=>{
   const name=norm(raw);
@@ -777,17 +777,13 @@ function scanNameEvidence(){
   const entries=exact.get(name);
   if(!entries.some(e=>e.productId===productId&&e.chainId===chainId))
    entries.push({productId,chainId});
-  const v=scanVariantKey(raw),w=scanVoicingKey(raw),u=scanOcrCandidateKey(raw);
-  for(const [map,key] of [[variants,v],[voiced,w],[visual,u]]){
-   if(key){if(!map.has(key))map.set(key,new Set());map.get(key).add(productId)}
-  }
  };
  for(const p of catalogue.products)add(p.name,p.id);
  for(const a of catalogue.receiptNameMappings||[])
   if(a.productId)add(a.ocrName||a.normalizedReceiptName,a.productId,a.chainId||'');
  if(!liveMode)for(const p of catalogue.products)
   for(const alias of p.aliases||[])add(alias,p.id);
- return scanMatchCache={exact,variants,voiced,visual,products:catalogue.products,
+ return scanMatchCache={exact,products:catalogue.products,
   aliases:catalogue.receiptNameMappings};
 }
 function scanMatchProduct(raw,chainId=null){
@@ -808,29 +804,6 @@ function scanNearVariant(a,b){
  }
  return n+Number(i<a.length||j<b.length)<=1;
 }
-function scanSimilarProducts(raw,chainId=null){
- const key=scanVariantKey(raw);if(!key)return [];
- const {exact,variants,voiced,visual}=scanNameEvidence(),ranks=new Map();
- const matched=scanMatchProduct(raw,chainId),visualKey=scanOcrCandidateKey(raw);
- const put=(id,rank)=>{if(!ranks.has(id)||rank<ranks.get(id))ranks.set(id,rank);};
- for(const e of exact.get(norm(raw))||[])put(e.productId,0);
- for(const id of variants.get(key)||[])put(id,1);
- for(const id of voiced.get(scanVoicingKey(raw))||[])put(id,2);
- for(const id of visual.get(visualKey)||[])put(id,3);
- const sameDigits=v=>scanNumericTokens(v)===scanNumericTokens(key);
- // One further OCR difference is offered only as an explicit user choice.
- // Different package-size digits are never made fuzzy suggestions.
- if(ranks.size<4&&key.length>=5)for(const [v,found] of variants)
-  if(v!==key&&sameDigits(v)&&scanNearVariant(key,v))
-   for(const id of found)put(id,4);
- if(ranks.size<4&&visualKey.length>=7)for(const [v,found] of visual)
-  if(v!==visualKey&&sameDigits(v)&&scanNearVariant(visualKey,v))
-   for(const id of found)put(id,5);
- return catalogue.products.filter(p=>ranks.has(p.id)&&p.id!==matched)
-  .sort((a,b)=>ranks.get(a.id)-ranks.get(b.id)||
-   a.name.localeCompare(b.name,'ja')).slice(0,4);
-}
-
 const scanDate=text=>{
  // Only explicit printed dates are evidence; no current-date fallback.
  const source=String(text||'').normalize('NFKC');
@@ -1506,10 +1479,15 @@ function nameSearchRank(raw,queryValue){
  if(base.length>=3&&queryBase.length>=3&&(base!==key||queryBase!==needle)&&
     (base===key||queryBase===needle)&&
     (base.includes(queryBase)||queryBase.includes(base)))return 4;
- if(needle.length>=3&&sameDigits){
+ if(sameDigits){
   const k=scanVoicingKey(name),n=scanVoicingKey(q);
-  if(k.includes(n)||scanOcrCandidateKey(name).includes(scanOcrCandidateKey(q)))return 5;
+  const visual=scanOcrCandidateKey(name),visualNeedle=scanOcrCandidateKey(q);
+  // Preserve the old exact folded-key match even for short names, and its
+  // one additional character difference after OCR-shape folding (>=7).
+  if(n&&k===n||visualNeedle&&visual===visualNeedle)return 5;
+  if(needle.length>=3&&(n&&k.includes(n)||visualNeedle&&visual.includes(visualNeedle)))return 5;
   if(needle.length>=4&&scanNearVariant(key,needle))return 5;
+  if(visualNeedle.length>=7&&scanNearVariant(visual,visualNeedle))return 5;
  }
  return Infinity;
 }
@@ -1676,13 +1654,22 @@ function registrationCandidates(raw,limit=Infinity,maxScore=SEARCH_LIMITS.househ
  const q=norm(raw);
  if(!q)return [];
  const scores=new Map(),put=(id,rank)=>{if(!scores.has(id)||rank<scores.get(id))scores.set(id,rank);};
- const evidence=scanNameEvidence();
+ const evidence=scanNameEvidence(),nameRanks=new Map();
+ // Product names occur in both the exact evidence and the product catalogue.
+ // Compute each normalized name's score once per query.
+ const rankOf=rawName=>{
+  const name=norm(rawName);
+  if(!nameRanks.has(name))nameRanks.set(name,nameSearchRank(name,q));
+  return nameRanks.get(name);
+ };
  for(const [name,entries] of evidence.exact){
-  const rank=nameSearchRank(name,q);
+  const rank=rankOf(name);
   if(rank<=maxScore)for(const e of entries)put(e.productId,rank);
  }
- for(const p of catalogue.products){const rank=Math.min(...[p.name,p.packageQuantity?p.packageQuantity+p.packageUnit:'',...(p.aliases||[])].map(n=>nameSearchRank(n,q)));if(rank<=maxScore)put(p.id,rank);}
- if(maxScore>=5)for(const p of scanSimilarProducts(raw))put(p.id,5);
+ for(const p of catalogue.products){
+  const rank=Math.min(...[p.name,p.packageQuantity?p.packageQuantity+p.packageUnit:'',...(p.aliases||[])].map(rankOf));
+  if(rank<=maxScore)put(p.id,rank);
+ }
  return catalogue.products.filter(p=>scores.has(p.id)).sort((a,b)=>scores.get(a.id)-scores.get(b.id)||
   Number(!!a.householdItemId)-Number(!!b.householdItemId)||a.name.localeCompare(b.name,'ja')).slice(0,limit);
 }

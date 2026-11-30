@@ -404,6 +404,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   ['scanExistingProduct','scan-product-name','scan-existing-results','scanExistingQuery','scanExistingProductResults'],
   ['masterProductNew','master-product-name','master-registration-results',null,null]
  ]){
+  if(state){ctx[state]='';ctx[renderer]=()=>{calls.push(['render',renderer]);return renderer+':'+ctx[state];};}
   ctx.page=page;regions.set(target,{innerHTML:'old'});calls.length=0;
   ctx.refreshRegistrationCandidates({id,value:'tea'});
   if(state)assert.equal(ctx[state],'tea');
@@ -476,7 +477,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  vm.runInContext(dictionary,ctx);
  const keyStart=app.indexOf('const scanVariantKey='),keyEnd=app.indexOf('function scanNameEvidence()',keyStart);
  vm.runInContext(app.slice(keyStart,keyEnd),ctx);
- vm.runInContext(app.slice(app.indexOf('function scanNearVariant('),app.indexOf('function scanSimilarProducts(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function scanNearVariant('),app.indexOf('const scanDate=')),ctx);
  vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
  const rank=ctx.nameSearchRank;
  for(const [name,q,expected] of [["牛乳","牛乳",0],["おいしい牛乳","牛乳",1],["ティッシュ","てぃっしゅ",2],["牛乳","ぎゅうにゅう",3],["洗濯洗剤","せんたく",3],["トイレ2","トイレクイックル20",4],["トイレ","トイレクイックル",4],["ティッシュ","ティッシユ",5],["テスト印字名119","テスト印字名120",Infinity],["牛乳119","ぎゅうにゅう120",Infinity],["無関係","ティッシュ",Infinity]])
@@ -548,4 +549,31 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(label.textContent,'mL');assert.equal(tick.textContent,'✓');
  assert.deepEqual(calls,['change',['selected',true],['aria-pressed','true'],'close','focus']);
  console.log('Retired picker routes absent; shelf-tag package unit selection: OK');
+}
+
+// The manual ranker covers the old OCR shortlist, including a short folded
+// exact match and one additional character after visual folding.
+{
+ const ctx=vm.createContext({window:{},norm:v=>String(v).normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja'),
+  catalogue:{products:[
+   {id:'bread',name:'パン',aliases:[]},
+   {id:'noodle',name:'金ちゃん鍋焼肉うどん',aliases:[]},
+   {id:'shape',name:'チャルメラ バリカタ豚骨',aliases:[]},
+   {id:'size',name:'記号テスト10袋',aliases:[]},
+   {id:'alias',name:'登録商品',aliases:[]}
+  ],receiptNameMappings:[{productId:'alias',ocrName:'テスト読み取り名',chainId:'store'}]},liveMode:true});
+ vm.runInContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
+ vm.runInContext('let scanMatchCache=null;'+app.slice(app.indexOf('const scanVariantKey='),app.indexOf('const scanDate=')),ctx);
+ vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function registrationCandidates('),app.indexOf('function pickerResults(')),ctx);
+ for(const [query,id] of [['はん','bread'],['金ちやん鍋焼肉うどむ','noodle'],['チャルメラ バリカ夕豚骨','shape']]){
+  assert.ok(ctx.registrationCandidates(query).some(p=>p.id===id),query);
+  assert.ok(!ctx.registrationCandidates(query,Infinity,4).some(p=>p.id===id),query);
+  assert.equal(ctx.scanMatchProduct(query,'store'),'');
+ }
+ assert.ok(!ctx.registrationCandidates('記号テスト11袋').some(p=>p.id==='size'));
+ assert.equal(ctx.scanMatchProduct('テスト読み取り名','store'),'alias');
+ assert.ok(ctx.registrationCandidates('テスト読み取り名').some(p=>p.id==='alias'));
+ assert.doesNotMatch(app,/\bscanSimilarProducts\b/);
+ console.log('Unified candidate ranking preserves folded matches and exact-only automatic matching: OK');
 }

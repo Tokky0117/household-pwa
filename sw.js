@@ -1,4 +1,4 @@
-const CACHE='household-ui-v99-retired-picker-cleanup-34';
+const CACHE='household-ui-v99-unified-search-35';
 const ASSETS=['./','./index.html','./styles.css','./app.js','./live-client.js','./receipt-validation.js','./receipt-review-model.js','./receipt-chatgpt-import.js','./product-package.js','./japanese-reading.js','./THIRD_PARTY_NOTICES.md','./manifest.webmanifest','./icon.svg'];
 // CacheStorage is shared by all Pages paths on the same origin.
 // Never let a production SW update delete preview caches, or vice versa.
