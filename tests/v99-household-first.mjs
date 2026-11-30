@@ -295,7 +295,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 // selection by value and manual selection by element, including missing labels.
 {
  const from=app.indexOf('function updateDropdownSelection(');
- const to=app.indexOf('function setWheelIndex(',from);
+ const to=app.indexOf('function wheelVisual(',from);
  assert.ok(from>=0&&to>from);
  const ctx=vm.createContext({});
  vm.runInContext(app.slice(from,to),ctx);
@@ -533,21 +533,24 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
   app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
   updateComparisonPrices:()=>calls.push('prices')});
- vm.runInContext(app.slice(app.indexOf('function setWheelIndex('),app.indexOf('function refreshAutoPackage(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function wheelVisual('),app.indexOf('function refreshAutoPackage(')),ctx);
  function fixture(id,values,index,packageForm=false){
   const hidden={value:values[index],dispatchEvent:e=>calls.push(e.type)},attrs={},styles={};
   const wheel={dataset:{wheel:id,wheelIndex:String(index)},style:{setProperty:(k,v)=>styles[k]=v,removeProperty:k=>delete styles[k]},
    setAttribute:(k,v)=>attrs[k]=v,querySelector:s=>s==='input[type="hidden"]'?hidden:options[0],
    querySelectorAll:()=>options,closest:()=>packageForm?details:null,classList:{add(){},remove(){}},setPointerCapture(){},hasPointerCapture:()=>false};
-  const options=values.map((v,i)=>({dataset:{wheelValue:v,wheelLabel:v,wheelOption:String(i)},classList:{toggle:(k,on)=>{options[i].current=on;}},getBoundingClientRect:()=>({width:29}),closest:s=>s==='[data-wheel]'?wheel:options[i]}));
+  const options=values.map((v,i)=>({dataset:{wheelValue:v,wheelLabel:v,wheelOption:String(i)},classList:{toggle:(k,on)=>{options[i].current=on;}},style:{setProperty:(k,v)=>{options[i].visual??={};options[i].visual[k]=v;}},offsetWidth:29,closest:s=>s==='[data-wheel]'?wheel:options[i]}));
   return {wheel,options,hidden,attrs,styles};
  }
  const w=fixture('scan-product-unit',['個','本','枚','g','kg','mL','L'],3,true);
  ctx.setWheelIndex(w.wheel,5,{manual:true});
- assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.styles['--wheel-position'],'-5.5');
+ assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.options[5].visual['--wheel-offset'],'0.0000');assert.equal(w.options[5].visual['--wheel-font'],'16.00px');assert.equal(w.options[4].visual['--wheel-font'],'12.00px');assert.equal(w.options[3].visual['--wheel-font'],'8.00px');assert.equal(w.options[3].visual['--wheel-offset'],'-1.5800');
  assert.equal(w.options.filter(o=>o.current).length,1);assert.equal(details.dataset.packageMode,'manual');assert.equal(hint.textContent,'固定説明');
  assert.deepEqual(calls.splice(0),['change']);
  assert.equal(ctx.wheelDragIndex(3,-58,29,7),5);
+ assert.equal(ctx.wheelVisual(3,3.5)['--wheel-font'],'14.00px');
+ assert.equal(ctx.wheelVisual(4,3.5)['--wheel-font'],'14.00px');
+ assert.equal(ctx.wheelVisual(0,3)['--wheel-visible'],'none');
  assert.equal(ctx.wheelDragIndex(3,15,29,7),2);
  assert.equal(ctx.wheelDragIndex(0,200,29,7),0);
  assert.equal(ctx.wheelDragIndex(6,-200,29,7),6);
@@ -560,7 +563,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  // Finger drags use TouchEvents, independently of pointer cancellation.
  const touch=(target,x,y=0)=>({target,touches:[{identifier:42,clientX:x,clientY:y}],changedTouches:[{identifier:42,clientX:x,clientY:y}],cancelable:true,preventDefault(){calls.push('prevent');}});
  listeners.touchstart(touch(w.options[3],100));listeners.touchmove(touch(w.options[3],42));
- assert.equal(w.styles['--wheel-drag'],'-58px');listeners.touchend(touch(w.options[3],42));
+ assert.equal(w.options[5].visual['--wheel-font'],'16.00px');assert.equal(w.options[5].visual['--wheel-offset'],'0.0000');listeners.touchend(touch(w.options[3],42));
  assert.equal(w.hidden.value,'mL');assert.equal(hint.textContent,'固定説明');
  listeners.touchstart(touch(w.options[5],100));listeners.touchmove(touch(w.options[5],98,40));listeners.touchend(touch(w.options[5],98,40));
  assert.equal(w.hidden.value,'mL');

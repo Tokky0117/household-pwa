@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.37';
+const APP_VERSION='0.99.38';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -436,14 +436,14 @@ function recordDetailView(){
  const resolved=window.KurashiLive?.resolveRecordId?.(recordDetailId)||recordDetailId;
  if(resolved!==recordDetailId)recordDetailId=resolved;
  const record=allPreviewRecords().find(r=>r.record_id===recordDetailId);
- if(!record)return `${head('保存済み明細','見つかりません',true)}<main></main>${nav()}`;
+ if(!record)return `${head('保存済み明細','',true)}<main><p class="hint">明細が見つかりません。</p></main>${nav()}`;
  const isShelf=record.record_type==='price_tag';
  const detail=allPreviewItems().filter(x=>x.record_id===recordDetailId&&!x.deleted_at)
   .sort((a,b)=>Number(a.line_order)-Number(b.line_order));
  const total=detail.reduce((sum,x)=>sum+Number(x.line_total_tax_included||0),0);
  const bulkCandidates=!isShelf&&liveMode?
   window.KurashiLive.previewBulkReceiptProducts?.(record.record_id)||[]:[];
- return `${head(isShelf?'値札詳細':'レシート詳細','くらしストック',true)}
+ return `${head(isShelf?'値札詳細':'レシート詳細','',true)}
  <main class="preview-record-page detail-record-page">
   <section class="detail-record-info" aria-label="${isShelf?'値札情報':'購入情報'}">
    ${UI.sectionHeading({title:isShelf?'値札情報':'購入情報'})}
@@ -501,7 +501,7 @@ function scanModalPhotoLinks(){
 }
 function scanProductView(){
  const item=scanDraft?.items[scanProductRow];
- if(!item)return `${head('新しい商品を登録','レシートの明細',true)}<main class="manage-main scan-product-page"><p>対象の明細が見つかりません。</p></main>`;
+ if(!item)return `${head('新しい商品を登録','',true)}<main class="manage-main scan-product-page"><p>対象の明細が見つかりません。</p></main>`;
  const fields=[
   UI.formField({id:'scan-product-name',name:'name',label:'登録商品名',value:item.canonicalName||item.productSuggestion?.newName||item.inferredName||item.nameCandidate||item.name,maxlength:80,required:true,placeholder:'商品名を入力',fieldClass:'product-name-field'}),
   productPackageFields({name:item.canonicalName||item.productSuggestion?.newName||item.inferredName||item.nameCandidate||item.name,
@@ -1035,7 +1035,7 @@ function receiptScanView(){
  const shelfEdit=reviewing&&scanDraft.recordType==='price_tag';
  const editTitle=reviewing&&scanDraft.source==='edit'?(shelfEdit?'値札を編集':'レシートを編集'):
   reviewing&&scanDraft.source==='manual'?(shelfEdit?'値札入力':'レシート入力'):'レシート読取';
- return `${head(editTitle,'くらしストック',true)}<main class="preview-record-page receipt-scan-page">
+ return `${head(editTitle,'',true)}<main class="preview-record-page receipt-scan-page">
  ${reviewing?'':scanPhotoSection()}
  ${!reviewing&&scanPhotos.length?'<p class="hint scan-photo-ready">写真を確認したら、下のボタンから読み取ってください。</p>':''}
  ${!reviewing&&scanBusy&&scanStatus?UI.statusMessage({text:scanStatus,id:'scan-status',className:'scan-status-progress'}):''}
@@ -1262,8 +1262,8 @@ const UI={
   searchField({id,label,placeholder=label,value='',extra=''}) {
     return `<div class="ui-search">${miniIcon('search')}<input id="${esc(id)}" type="search" placeholder="${esc(placeholder)}" value="${esc(value)}" aria-label="${esc(label)}" ${extra}><button type="button" class="clear-search" data-search-clear="${esc(id)}" aria-label="検索をクリア" ${value?'':'hidden'}>${miniIcon('close')}</button></div>`;
   },
-  quantityUnitFields({quantityId,unitId,quantityName='quantity',unitName='unit',quantity='',unit='mL',placeholder='',extra=''}) {
-    return `<div class="ui-quantity-unit">${UI.formField({id:quantityId,name:quantityName,label:'内容量',value:quantity,placeholder,extra})}${UI.formField({id:unitId,name:unitName,label:'単位',control:'wheel',value:unit,options:UNIT_OPTIONS.map(x=>({label:x,value:x}))})}</div>`;
+  quantityUnitFields({quantityId,unitId,quantityName='quantity',unitName='unit',quantity='',unit='mL',quantityLabel='内容量',placeholder='',extra=''}) {
+    return `<div class="ui-quantity-unit">${UI.formField({id:quantityId,name:quantityName,label:quantityLabel,value:quantity,placeholder,extra})}${UI.wheel({id:unitId,name:unitName,label:'単位',value:unit,options:UNIT_OPTIONS.map(x=>({label:x,value:x}))})}</div>`;
   },
   sectionHeading({title,subtitle='',trailing='',className=''}) {
     return `<div class="ui-section-heading ${esc(className)}"><div class="ui-section-heading-copy"><h2 class="sectiontitle">${esc(title)}</h2>${subtitle?`<span class="ui-section-heading-sub">${esc(subtitle)}</span>`:''}</div>${trailing}</div>`;
@@ -1309,7 +1309,7 @@ const UI={
   wheel({id,name=null,value,options,label='',variant='unit'}){
     const index=Math.max(0,options.findIndex(o=>String(o.value)===String(value)));
     const active=options[index];
-    return `<div id="${esc(id)}" class="ui-wheel ui-wheel-${esc(variant)}" data-wheel="${esc(id)}" data-wheel-index="${index}" role="spinbutton" tabindex="0" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${options.length-1}" aria-valuenow="${index}" aria-valuetext="${esc(active?.label||'')}" style="--wheel-position:${-index-.5}"><div class="ui-wheel-viewport"><div class="ui-wheel-track">${options.map((o,i)=>`<button type="button" tabindex="-1" aria-hidden="true" class="ui-wheel-option${i===index?' is-current':''}" data-wheel-option="${i}" data-wheel-value="${esc(o.value)}" data-wheel-label="${esc(o.label)}">${esc(o.shortLabel||o.label)}</button>`).join('')}</div></div>${name!==null?`<input type="hidden" name="${esc(name)}" value="${esc(active?.value??'')}">`:''}</div>`;
+    return `<div id="${esc(id)}" class="ui-wheel ui-wheel-${esc(variant)}" data-wheel="${esc(id)}" data-wheel-index="${index}" role="spinbutton" tabindex="0" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${options.length-1}" aria-valuenow="${index}" aria-valuetext="${esc(active?.label||'')}"><div class="ui-wheel-viewport"><div class="ui-wheel-track">${options.map((o,i)=>`<button type="button" tabindex="-1" aria-hidden="true" class="ui-wheel-option${i===index?' is-current':''}" style="${wheelVisualStyle(i,index)}" data-wheel-option="${i}" data-wheel-value="${esc(o.value)}" data-wheel-label="${esc(o.label)}">${esc(o.shortLabel||o.label)}</button>`).join('')}</div></div>${name!==null?`<input type="hidden" name="${esc(name)}" value="${esc(active?.value??'')}">`:''}</div>`;
   },
   dropdown({id,name=null,inputId='',value,options,label='',compact=false,open=false}){
     const active=options.find(x=>String(x.value)===String(value))||options[0];
@@ -1323,7 +1323,6 @@ const UI={
     let input;
     if(control==='static') input=`<div class="ui-static-field-value ${valueVariant==='supporting'?'ui-value-supporting':''} ${esc(valueClass)}" ${extra}>${esc(value)}</div>`;
     else if(control==='select') input=UI.dropdown({id,name,inputId:hiddenInputId,value,options,label});
-    else if(control==='wheel') input=UI.wheel({id,name,value,options,label});
     else if(control==='search') input=UI.searchField({id,label,placeholder,value,extra});
     else if(control==='date') input=uiNativeDateInput(value,{id,name,label,required});
     else if(control==='picker') {
@@ -1360,13 +1359,11 @@ function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
  const value=quantity??suggested?.quantity??'';
  const unitValue=unit||suggested?.unit||'g';
  const origin=suggested?'auto':editing||quantity!==null?'manual':'empty';
- const hint='内容量を登録すると、異なる容量の商品も同じ単位で価格比較できます。';
- return `<details class="product-package-details" data-package-mode="${origin}" ${value!==''?'open':''}>
-  <summary>内容量（任意）</summary>
-  <p class="hint product-package-hint">${esc(hint)}</p>
-  ${UI.quantityUnitFields({quantityId,unitId,quantity:value,unit:unitValue,
-    extra:'inputmode="decimal"'})}
- </details>`;
+ return `<div class="product-package-details" data-package-mode="${origin}">
+  ${UI.quantityUnitFields({quantityId,unitId,quantity:value,unit:unitValue,quantityLabel:'内容量（任意）',
+    placeholder:'例：100',extra:'inputmode="decimal"'})}
+  <p class="hint product-package-hint">内容量を登録すると容量あたりの価格を比較できます。</p>
+ </div>`;
 }
 // Update a shared dropdown's presentation only. Callers own hidden values,
 // change events, focus, closing, and any dependent calculations.
@@ -1383,6 +1380,25 @@ function updateDropdownSelection(wrapper,isSelected,{labelOption,fallback=''}={}
 }
 // Shared horizontal wheel: the value is committed immediately, the track
 // moves to the selected position without replacing the surrounding form.
+// Continuous cylinder-like geometry shared by the two wheels.
+function wheelVisual(optionIndex,position){
+ const d=optionIndex-position,a=Math.abs(d);
+ const offset=Math.sign(d)*(Math.min(a,1)+Math.min(Math.max(a-1,0),1)*.58+Math.max(a-2,0)*.37);
+ const size=Math.max(8,16-4*a);
+ const opacity=a<=1?1-.35*a:a<=2?.65-.20*(a-1):Math.max(0,.45*(3-a));
+ const compression=Math.max(.58,1-.18*a);
+ return {'--wheel-offset':offset.toFixed(4),'--wheel-font':size.toFixed(2)+'px',
+  '--wheel-opacity':opacity.toFixed(3),'--wheel-compress':compression.toFixed(3),
+  '--wheel-visible':a<2.5?'auto':'none'};
+}
+function wheelVisualStyle(optionIndex,position){
+ return Object.entries(wheelVisual(optionIndex,position)).map(([key,value])=>key+':'+value).join(';');
+}
+function applyWheelVisual(wheel,position,options=[...wheel.querySelectorAll('[data-wheel-option]')]){
+ options.forEach((node,i)=>{
+  Object.entries(wheelVisual(i,position)).forEach(([key,value])=>node.style.setProperty(key,value));
+ });
+}
 function setWheelIndex(wheel,index,{manual=false}={}){
  if(!wheel)return false;
  const options=[...wheel.querySelectorAll('[data-wheel-option]')];
@@ -1391,8 +1407,7 @@ function setWheelIndex(wheel,index,{manual=false}={}){
  const previous=Number(wheel.dataset.wheelIndex),option=options[index];
  const value=option.dataset.wheelValue;
  wheel.dataset.wheelIndex=String(index);
- wheel.style.setProperty('--wheel-position',String(-index-.5));
- wheel.style.removeProperty('--wheel-drag');
+ applyWheelVisual(wheel,index,options);
  wheel.setAttribute('aria-valuenow',String(index));
  wheel.setAttribute('aria-valuetext',option.dataset.wheelLabel);
  options.forEach((node,i)=>node.classList.toggle('is-current',i===index));
@@ -1418,7 +1433,7 @@ let wheelGesture=null,wheelClickGuard=null,wheelScroll=null;
 function startWheelGesture(wheel,id,x,y,kind){
  if(!wheel)return;
  wheelClickGuard=null;
- const step=wheel.querySelector('[data-wheel-option]')?.getBoundingClientRect().width||0;
+ const step=wheel.querySelector('[data-wheel-option]')?.offsetWidth||0;
  if(!step)return;
  wheelGesture={wheel,id,x,y,kind,index:Number(wheel.dataset.wheelIndex),step,count:wheel.querySelectorAll('[data-wheel-option]').length,axis:null};
 }
@@ -1435,7 +1450,7 @@ function moveWheelGesture(id,x,y,kind,event){
  if(g.axis!=='horizontal')return;
  if(event.cancelable)event.preventDefault();
  const offset=Math.max(-(g.count-1-g.index)*g.step,Math.min(g.index*g.step,dx));
- g.wheel.style.setProperty('--wheel-drag',offset+'px');
+ applyWheelVisual(g.wheel,g.index-offset/g.step);
 }
 function finishWheelGesture(id,x,kind,cancelled=false){
  const g=wheelGesture;if(!g||g.id!==id||g.kind!==kind)return;
@@ -1481,7 +1496,7 @@ app.addEventListener('wheel',e=>{
  const dx=e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX;
  if(!dx||(!e.shiftKey&&Math.abs(dx)<=Math.abs(e.deltaY)))return;
  if(e.cancelable)e.preventDefault();
- const now=e.timeStamp,step=wheel.querySelector('[data-wheel-option]')?.getBoundingClientRect().width||0;
+ const now=e.timeStamp,step=wheel.querySelector('[data-wheel-option]')?.offsetWidth||0;
  if(!step)return;
  const scale=e.deltaMode===1?16:e.deltaMode===2?step:1;
  if(!wheelScroll||wheelScroll.wheel!==wheel||now-wheelScroll.time>200)wheelScroll={wheel,time:now,dx:0};
@@ -1519,7 +1534,6 @@ function refreshAutoPackage(nameInput){
   const wheel=unit.closest('.ui-wheel');
   const index=[...(wheel?.querySelectorAll('[data-wheel-option]')||[])].findIndex(x=>x.dataset.wheelValue===guess.unit);
   if(index>=0)setWheelIndex(wheel,index);
-  wrapper.open=true;
  }
  wrapper.dataset.packageMode=guess?'auto':'empty';
 }
@@ -1658,7 +1672,7 @@ function listView(){
   <p>在庫のあり・なしを確認でき、普段買う商品を登録すると購入価格も比較できます。</p>
   ${UI.button({label:'日用品を追加する',variant:'primary',action:'add'})}
  </section>`:'';
- return `${head('日用品','くらしストック',false,add)}<main>
+ return `${head('日用品','',false,add)}<main>
  ${isEmpty?emptyView:`
   ${UI.searchField({id:'search',label:'日用品を検索',placeholder:'日用品・商品名を検索',value:query,extra:'autocomplete="off"'})}
   <div class="filterrow"><label class="switchlabel"><input type="checkbox" id="onlyOut" ${onlyOut?'checked':''}>在庫なしのみ表示</label></div>
@@ -1730,7 +1744,7 @@ function priceCompareView(){
  const active=activeComparison(),unitLabel=active?`${compareQuantity}${compareUnit}あたり`:'';
  const canCompare=products.some(p=>standardBasis(p));
  const productRows=products.map(p=>{
-  const sub=p.packageQuantity&&p.packageUnit?'<small>'+esc(p.packageQuantity+p.packageUnit)+'</small>':'<button type="button" class="capacity-setting" data-pedit="'+esc(p.id)+'">内容量を設定</button>';
+  const sub='<small class="comparison-capacity">'+(p.packageQuantity&&p.packageUnit?esc(p.packageQuantity+p.packageUnit):'<button type="button" class="capacity-setting" data-pedit="'+esc(p.id)+'">内容量を設定</button>')+'</small>';
   const chains=chainMinima(p.id,period);
   const priceRows=chains.map(r=>{
    const display=comparisonPriceDisplay(p,r);
@@ -1749,7 +1763,7 @@ function priceCompareView(){
 <button type="button" class="shop-compare-toggle" data-act="shopToggle" aria-expanded="${shopExpanded}" aria-controls="shop-compare-fields">
 <span class="shop-compare-heading"><strong>店頭の商品と比較</strong></span>${chevron(shopExpanded?'down':'up')}</button>
 <div id="shop-compare-fields" ${shopExpanded?'':'hidden'}>${UI.quantityUnitFields({quantityId:"compare-quantity",unitId:"compare-unit",quantity:compareQuantity??"",unit:compareUnit||UNIT_OPTIONS[0],placeholder:"例：1100",extra:'inputmode="decimal"'})}</div></section>`;
- return `${head('価格情報',itemLabel(i),true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.wheel({id:"price-period",value:period,label:"集計期間",variant:"period",options:[{value:"3m",label:"直近3か月",shortLabel:"3か月"},{value:"1y",label:"直近1年",shortLabel:"1年"},{value:"3y",label:"直近3年",shortLabel:"3年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
+ return `${head(itemLabel(i),'',true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.wheel({id:"price-period",value:period,label:"集計期間",variant:"period",options:[{value:"3m",label:"直近3か月",shortLabel:"3か月"},{value:"1y",label:"直近1年",shortLabel:"1年"},{value:"3y",label:"直近3年",shortLabel:"3年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
  `:emptyProducts}${registrationNote}${registerAction}</main>${canCompare?unitControls:''}`;
 }
 function formView(){
@@ -2032,7 +2046,7 @@ function aliasManageRows(){
  return rows+more||'<div class="empty">該当する読み取り名はありません</div>';
 }
 function aliasManageView(){
- return head('読み取り名の管理','商品との紐付け管理',true)+
+ return head('読み取り名の管理','',true)+
   '<main class="manage-main">'+
   UI.searchField({id:'alias-query',label:'読み取り名・登録商品で検索',
    placeholder:'読み取り名を検索',value:aliasQuery,extra:'autocomplete="off"'})+
@@ -2097,7 +2111,7 @@ function chooseAliasProduct(productId){
 }
 
 function masterProductsView(){
- return head('商品マスタ','登録商品の管理',true)+
+ return head('商品マスタ','',true)+
   '<main class="manage-main">'+
   UI.searchField({id:'master-product-query',label:'商品名・日用品名で検索',placeholder:'商品を検索',value:masterQuery,extra:'autocomplete="off"'})+
   UI.button({label:'商品マスタを追加',icon:'plus',variant:'tertiary',action:'masterProductNew',className:'master-product-add-action'})+
@@ -2130,7 +2144,7 @@ function detailHomeView(){
   {label:'値札読取',subject:'tag',method:'camera',disabled:true},
   {label:'値札入力',subject:'tag',method:'pencil',action:'newShelf'}
  ];
- return `${head('明細','くらしストック')}<main class="preview-record-page detail-home">
+ return `${head('明細')}<main class="preview-record-page detail-home">
  ${UI.sectionHeading({title:'明細を登録'})}
  <div class="record-entry-actions">${registration.map(x=>UI.recordEntryButton(x)).join('')}</div>
  ${UI.sectionHeading({title:'明細一覧',trailing:UI.textAction({label:'すべて表示',action:'detailAll'}),className:'detail-list-heading'})}
@@ -2170,7 +2184,7 @@ function settingsView(){
   const sync=settingsSyncSummary(s),lastSync=settingsLastSyncText(s.lastSync);
   const conflict=window.KurashiLive.blockedReceiptChange?.();
   const missingProduct=window.KurashiLive.blockedProductChange?.();
-  return `${head('設定','くらしストック')}<main class="settings-main settings-overview">
+  return `${head('設定')}<main class="settings-main settings-overview">
    <section class="settings-overview-section" aria-label="データと同期">
     ${UI.sectionHeading({title:'データと同期'})}
     <dl class="settings-data-list">
@@ -2221,7 +2235,7 @@ function settingsView(){
    <div class="settings-version-row"><span>アプリバージョン</span><span>試作 v${esc(APP_VERSION)}</span></div>
   </main>${nav()}`;
  }
- return `${head('設定','くらしストック')}<main><div class="panel"><h2>データと同期</h2><div class="info-row row"><div><strong>同期状態</strong><div class="hint">Google Sheets 接続前</div></div><span class="tag">未設定</span></div><button class="tertiary" data-act="sync" style="width:100%">手動同期</button></div><div class="panel"><h2>試作版の操作</h2><p class="hint">変更内容はこの端末の localStorage のみに保存され、夫婦間では共有されません。</p><button class="tertiary" data-act="reset">仮データを初期状態に戻す</button></div><div class="panel"><h2>今後の実装</h2><p class="hint">レシート／値札のチェーン照合、Google Apps Script 接続、認証、オフライン差分同期を追加予定です。</p></div></main>${nav()}`
+ return `${head('設定')}<main><div class="panel"><h2>データと同期</h2><div class="info-row row"><div><strong>同期状態</strong><div class="hint">Google Sheets 接続前</div></div><span class="tag">未設定</span></div><button class="tertiary" data-act="sync" style="width:100%">手動同期</button></div><div class="panel"><h2>試作版の操作</h2><p class="hint">変更内容はこの端末の localStorage のみに保存され、夫婦間では共有されません。</p><button class="tertiary" data-act="reset">仮データを初期状態に戻す</button></div><div class="panel"><h2>今後の実装</h2><p class="hint">レシート／値札のチェーン照合、Google Apps Script 接続、認証、オフライン差分同期を追加予定です。</p></div></main>${nav()}`
 }
 // All confirmation dialogs share one DOM and CSS. A Japanese full stop ends a paragraph line.
 function dialogView(){
@@ -2249,7 +2263,7 @@ function storeMastersView(){
 function storeMasterEditorView(){
  const c=catalogue.chains.find(x=>x.id===storeMasterId);
  if(!c)return storeMastersView();
- return head('店舗名を編集','店舗マスタ',true)+'<main class="manage-main"><form id="storeMasterForm">'+UI.formField({id:'store-master-name',name:'name',label:'登録店舗名',value:storeMasterOriginalName||c.name,required:true,maxlength:80})+
+ return head('店舗名を編集','',true)+'<main class="manage-main"><form id="storeMasterForm">'+UI.formField({id:'store-master-name',name:'name',label:'登録店舗名',value:storeMasterOriginalName||c.name,required:true,maxlength:80})+
   '<p class="hint">変更前の店舗名は読み取り時の照合に引き続き使用されます。</p><div class="formactions">'+UI.button({label:'変更を保存',variant:'primary',type:'submit'})+'</div></form>'+UI.button({label:'削除',variant:'tertiary',icon:'trash',action:'storeMasterDelete'})+'</main>';
 }
 function pageView(){

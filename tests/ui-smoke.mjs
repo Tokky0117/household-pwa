@@ -589,7 +589,7 @@ assert.ok(ui.detailHomeView().includes('レシート入力'));
 assert.ok(ui.detailHomeView().includes('値札入力'));
 assert.ok(ui.detailHomeView().includes('ui-section-heading')&&ui.detailHomeView().includes('ui-text-action'),'Receipt home reuses section heading and backgroundless link');
 assert.ok(ui.detailHomeView().includes('ui-record-row')&&!ui.detailHomeView().includes('ほか'),'Receipt rows omit product summaries');
-assert.ok(ui.detailHomeView().includes('くらしストック'),'Receipt header uses the daily-item subtitle');
+assert.ok(!ui.detailHomeView().includes('class="eyebrow"'),'Receipt header omits redundant app name');
 
 assert.ok(source.includes('function detailHomeView(')&&
  source.includes('function detailAllView(')&&
@@ -2189,13 +2189,17 @@ assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame
  'unknown-capacity 80-yen product cannot be the normalized-price winner');
 ui.setSelected('demo-wakame');ui.setPage('compare');ui.setMode('product');ui.setDock(false);
 const wakameView=ui.priceCompareView();
-assert.ok(wakameView.includes('内容量を設定')&&
+assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="capacity-setting"')&&
  wakameView.includes('商品間の最安値')&&
  wakameView.includes('80円')&&wakameView.includes('300円')&&
  wakameView.includes('data-pedit="test-wakame-unknown"')&&
  wakameView.includes('class="swipe-unlink"')&&
  !wakameView.includes('class="swipe-delete" data-premove="test-wakame-unknown"'),
  'unknown capacity remains in price comparison, without redundant button or a delete-style unlink icon');
+assert.ok(!wakameView.includes('class="eyebrow"')&&!wakameView.includes('<h1>価格情報</h1>'),'Price header is the selected household item');
+assert.ok(!picker.includes('<summary>内容量（任意）</summary>')&&picker.includes('内容量（任意）')&&picker.includes('内容量を登録すると容量あたりの価格を比較できます。'),'Package fields are always visible with short fixed help');
+assert.ok(!picker.includes('>単位</label>')&&picker.includes('aria-label="単位"'),'Unit wheel has an accessible name without a visual heading');
+assert.ok(css.includes('-webkit-line-clamp: 2')&&css.includes('.ui-wheel::before'),'Shared header wraps and wheel has fixed selection area');
 
 assert.equal(ui.storeDisplayName('COSTCO WHOLESALE'),'COSTCO WHOLESALE');
 assert.equal(ui.storeDisplayName('未知の店舗'),'未知の店舗');
