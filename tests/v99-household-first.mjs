@@ -339,3 +339,29 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(options[2].tick.textContent,'✓');
  console.log('Dropdown presentation preserves automatic/manual selection and label fallbacks: OK');
 }
+
+// Shared save-button guard: do not alter the missing-button policy or the
+// caller's explicit connected-only restore policy.
+{
+ const from=app.indexOf('function beginSaveButton('),to=app.indexOf('async function leaveScanAsDraft(',from);
+ assert.ok(from>=0&&to>from);
+ const ctx=vm.createContext({});
+ vm.runInContext(app.slice(from,to),ctx);
+ for(const button of [null,undefined,{disabled:false,isConnected:true},{disabled:true,isConnected:true},{disabled:false,isConnected:false}]){
+  const initiallyDisabled=!!button?.disabled;
+  assert.equal(ctx.beginSaveButton(button),!initiallyDisabled);
+  if(button){
+   assert.equal(button.disabled,true);
+   assert.equal(ctx.beginSaveButton(button),false);
+   ctx.restoreSaveButton(button,{connectedOnly:true});
+   assert.equal(button.disabled,!button.isConnected);
+   ctx.restoreSaveButton(button);
+   assert.equal(button.disabled,false);
+   assert.equal(ctx.beginSaveButton(button),true);
+  }else{
+   assert.doesNotThrow(()=>ctx.restoreSaveButton(button));
+   assert.doesNotThrow(()=>ctx.restoreSaveButton(button,{connectedOnly:true}));
+  }
+ }
+ console.log('Save button guard and restore policies: OK');
+}
