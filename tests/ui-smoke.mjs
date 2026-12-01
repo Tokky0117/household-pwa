@@ -497,7 +497,8 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  const sync=ui.syncEditorViewport;
  const props=new Map();
  const classes=new Set(['editor-sheet','product-registration-sheet']);
- const sheet={classList:{contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(k,v)=>props.set(k,v)}};
+ let focused='name';
+  const sheet={classList:{contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(k,v)=>props.set(k,v)},matches:s=>focused==='name'?s.includes('.product-name-field'):focused==='capacity'?s.includes('.product-package-details'):false};
  const oldQuery=app.querySelector,oldQueryAll=app.querySelectorAll;
  app.querySelector=()=>({getBoundingClientRect:()=>({height:100})});
  app.querySelectorAll=()=>[sheet];
@@ -511,6 +512,9 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  assert.equal(props.get('--editor-sheet-top'),'24px','Keyboard does not move the sheet top');
  assert.equal(props.get('--editor-sheet-height'),'396px');
  assert.ok(classes.has('editor-keyboard-open'));
+  assert.ok(classes.has('editor-name-keyboard'),'Name keyboard expands candidates and hides capacity');
+  focused=null;sync();
+  assert.ok(classes.has('editor-name-keyboard'),'Blur before candidate or submit click must not reflow');
  ctx.window.visualViewport.offsetTop=64;
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Native iOS pan is not compensated by moving the product sheet');
@@ -520,6 +524,10 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  sync();
  assert.equal(props.get('--editor-sheet-height'),'773px');
  assert.ok(!classes.has('editor-keyboard-open'));
+  assert.ok(!classes.has('editor-name-keyboard'),'Closing keyboard restores the form');
+  focused='capacity';sync();ctx.window.visualViewport.height=420;sync();
+  assert.ok(classes.has('editor-keyboard-open'));
+  assert.ok(!classes.has('editor-name-keyboard'),'Capacity entry preserves the existing layout');
  app.querySelectorAll=()=>[];sync();
  app.querySelector=oldQuery;app.querySelectorAll=oldQueryAll;
  delete ctx.window.innerHeight;delete ctx.window.visualViewport;
@@ -1105,7 +1113,8 @@ assert.ok(newProductHtml.includes('scan-product-name')&&
 assert.ok(!newProductHtml.includes('id="scan-group-search"')&&!newProductHtml.includes('name="group"')&&!newProductHtml.includes('name="package_quantity"')&&!newProductHtml.includes('name="package_unit"'),'Household setup follows product registration');
 assert.ok(newProductHtml.includes('product-registration-sheet'),'Manual fallback uses the common product sheet');
 assert.match(newProductHtml,/<form id="scanProductForm"><div class="formfield product-name-field">/,'Manual registration also starts with the name field');
-assert.ok(css.includes('.product-name-field>label')&&css.includes('clip-path:inset(50%)'),'Accessible label remains while redundant visual label is compacted');
+assert.match(newProductHtml,/<label[^>]*>登録商品名<\/label>/,'Product name retains a visible form label');
+assert.doesNotMatch(css,/\.product-registration-sheet\s+\.product-name-field>label\s*\{/,'Name label uses the common form style');
 assert.ok(!css.includes('max-height:132px;flex:0 0 auto'),'Keyboard candidate height is no longer fixed');
 
 // Receipt entry now records the purchase first. Product selection and

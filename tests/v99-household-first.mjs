@@ -131,13 +131,19 @@ for(const variant of ['product-registration-sheet','master-group-picker-modal','
 console.log('v99.17 product registration and shared editor geometry: OK');
 
 const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
-// Keyboard state may hide ancillary unlink actions, but must not change
-// name, candidates, capacity, button spacing, help, or sheet padding.
+// General keyboard state only hides ancillary actions; name entry
+// additionally hides capacity and expands the candidate viewport.
 const keyboardRules=editorCss.match(/\.product-registration-sheet\.editor-keyboard-open[^{}]*\{[^{}]*\}/g)||[];
 assert.deepEqual(keyboardRules,[
  '.product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}',
  '.product-registration-sheet.editor-keyboard-open .product-registration-page>button.ui-text-action{display:none;}'
- ],'Product form geometry uses the same CSS with and without keyboard');
+ ],'General keyboard state preserves capacity entry layout');
+assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-package-details\{display:none;\}/);
+assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-registration-page>form\{flex:1 1 auto;\}/);
+assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.registration-candidates\{flex:1 1 auto;max-height:none;\}/);
+assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.formactions\{margin-top:auto;padding-top:14px;\}/);
+assert.doesNotMatch(editorCss,/--wheel-compress/);
+assert.doesNotMatch(app,/--wheel-compress/);
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
 assert.doesNotMatch(editorCss,/\.editor-keyboard-open\.product-registration-sheet \.sheet-body\{overflow-y:auto/);
 assert.match(editorCss,/\.product-registration-sheet \.registration-candidates\{flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto/);

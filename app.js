@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.38';
+const APP_VERSION='0.99.39';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -1386,9 +1386,8 @@ function wheelVisual(optionIndex,position){
  const offset=Math.sign(d)*(Math.min(a,1)+Math.min(Math.max(a-1,0),1)*.58+Math.max(a-2,0)*.37);
  const size=Math.max(8,16-4*a);
  const opacity=a<=1?1-.35*a:a<=2?.65-.20*(a-1):Math.max(0,.45*(3-a));
- const compression=Math.max(.58,1-.18*a);
  return {'--wheel-offset':offset.toFixed(4),'--wheel-font':size.toFixed(2)+'px',
-  '--wheel-opacity':opacity.toFixed(3),'--wheel-compress':compression.toFixed(3),
+  '--wheel-opacity':opacity.toFixed(3),
   '--wheel-visible':a<2.5?'auto':'none'};
 }
 function wheelVisualStyle(optionIndex,position){
@@ -2323,9 +2322,18 @@ function syncEditorViewport(){
  sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
  sheet.style.setProperty('--editor-sheet-height',available+'px');
  sheet.classList.toggle('editor-keyboard-open',keyboard);
+ // Remember input kind until the keyboard closes; a blur on a candidate
+ // or submit control must not reflow the form before its click.
+ if(productRegistration){
+  if(sheet.matches?.(':has(.product-name-field input:focus)'))editorSheetGeometry.inputMode='name';
+  else if(sheet.matches?.(':has(.product-package-details input:focus)'))editorSheetGeometry.inputMode='capacity';
+  else if(!keyboard)editorSheetGeometry.inputMode=null;
+  sheet.classList.toggle('editor-name-keyboard',keyboard&&editorSheetGeometry.inputMode==='name');
+ }
 }
 window.visualViewport?.addEventListener('resize',syncEditorViewport);
 window.visualViewport?.addEventListener('scroll',syncEditorViewport);
+document.addEventListener('focusin',syncEditorViewport);
 function syncSheetScrollLock(){
  const active=!!app.querySelector('.sheet-back');
  if(active&&sheetScrollLock===null){
