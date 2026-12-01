@@ -1118,15 +1118,16 @@ assert.equal(interruptedRecord.db.records.length,2);
 assert.equal(interruptedRecord.db.record_items.length,3);
 assert.equal(interruptedRecord.call('bootstrap').ok,true);
 
-// Receipt input and shelf input share the OCR confirmation editor, including
-// multiple lines, optional master product, the original queue and Sheets schema.
+// Unified manual entry: durable product and record creation, plus legacy shelf draft compatibility.
 let recordUI=appSession();
 await waitFor(()=>recordUI.window.KurashiLive.state().loaded,'record UI bootstrap');
 recordUI.window.document.querySelector('[data-tab="receipt"]').click();
 recordUI.window.document.querySelector('[data-act="newReceipt"]').click();
 await waitFor(()=>!!recordUI.window.document.getElementById('scanConfirmForm'),'manual receipt editor');
 let recordForm=recordUI.window.document.getElementById('scanConfirmForm');
-assert.match(recordUI.window.document.body.textContent,/レシート入力/);
+assert.match(recordUI.window.document.body.textContent,/明細入力/);
+assert.equal(recordForm.querySelector('[name="qty-0"]').value,'1');
+assert.equal(recordForm.querySelector('[name="name-0"]').closest('.formfield').querySelector('label').textContent,'商品名');
 assert.ok(recordForm.querySelector('[data-act="scanAddItem"]'),
  'Manual receipt can add lines using the existing review form');
 assert.equal(recordForm.querySelector('[name="chain"]').value,'');
@@ -1148,18 +1149,19 @@ assert.equal(recordUI.window.document.body.style.position,'',
 recordForm=recordUI.window.document.getElementById('scanConfirmForm');
 recordForm.querySelector('[name="qty-0"]').value='2';
 recordForm.querySelector('[name="amount-0"]').value='340';
-recordForm.querySelector('[name="name-0"]').value='未照合商品';
+recordForm.querySelector('[name="name-0"]').value='手入力統合試験100g';
 recordForm.querySelector('[data-act="scanAddItem"]').click();
 recordForm=recordUI.window.document.getElementById('scanConfirmForm');
 assert.equal(recordForm.querySelectorAll('.scan-review-item').length,2,
  'New manual receipt supports two lines without entering the store again');
 recordForm.querySelector('[name="amount-1"]').value='110';
-recordForm.querySelector('[name="qty-1"]').value='1';
+recordForm.querySelector('[name="name-1"]').value='手入力統合試験100g';
+assert.equal(recordForm.querySelector('[name="qty-1"]').value,'1');
 assert.equal(recordForm.querySelector('[name="category"]'),null,'budget category is retired');
 online=false;
 recordForm.dispatchEvent(new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>recordUI.window.KurashiLive.state().queued===2,
- 'store and multi-line receipt queued atomically while offline');
+await waitFor(()=>recordUI.window.KurashiLive.state().queued===3,
+ 'store, one deduplicated product and multi-line receipt queued atomically while offline');
 await waitFor(()=>!!recordUI.window.document.querySelector('.detail-record-line'),
  'New manual receipt opens saved detail immediately even while offline');
 await pause(70);
@@ -1176,12 +1178,24 @@ assert.equal(storedDetails.length,2,'both manual receipt lines saved under one r
 assert.equal(Number(storedDetails[0].line_total_tax_included),340);
 assert.equal(Number(storedDetails[0].quantity),2);
 assert.equal(Number(storedDetails[1].line_total_tax_included),110);
+const directProduct=temp.call('bootstrap').data.products.find(p=>p.name==='手入力統合試験100g');
+assert.ok(directProduct,'manual entry creates a product');
+assert.equal(Number(directProduct.package_quantity),100);
+assert.equal(directProduct.package_unit,'g');
+assert.ok(storedDetails.every(i=>i.linked_product_id===directProduct.product_id&&!i.non_ocr_name&&!i.receipt_name_id),'both details reference one master and do not duplicate the product name');
 assert.equal(Object.hasOwn(storedDetails[0],'category_id'),false,'budget category column is retired');
 assert.equal(recordReopened.window.document.querySelector('[data-tab="budget"]'),null,
  'budget tab has been removed');
 recordReopened.window.document.querySelector('[data-tab="receipt"]').click();
 assert.ok(recordReopened.window.document.body.textContent.includes('アプリ実機試験用チェーン'));
-recordReopened.window.document.querySelector('[data-act="newShelf"]').click();
+assert.equal(recordReopened.window.document.querySelector('[data-act="newShelf"]'),null,'old shelf entry removed');
+await recordReopened.window.KurashiLive.saveReceiptDraft({recordType:'price_tag',source:'manual',date:storedReceipt.record_date,chainId:storedReceipt.chain_id,chainName:'',total:null,printedCount:null,items:[{name:'',inputOrigin:'manual',quantity:1,amount:'',productId:'',issues:[]}]});
+recordReopened.window.close();
+recordReopened=appSession();
+await waitFor(()=>recordReopened.window.KurashiLive.state().loaded,'legacy shelf draft session');
+recordReopened.window.document.querySelector('[data-tab="receipt"]').click();
+await waitFor(()=>!!recordReopened.window.document.querySelector('[data-act="resumeScanDraft"]'),'legacy shelf draft retained');
+recordReopened.window.document.querySelector('[data-act="resumeScanDraft"]').click();
 await waitFor(()=>!!recordReopened.window.document.getElementById('scanConfirmForm'),
  'shelf uses shared full-page editor');
 recordForm=recordReopened.window.document.getElementById('scanConfirmForm');
@@ -1247,9 +1261,9 @@ await waitFor(()=>draftUI.window.KurashiLive.state().loaded,'draft conflict sess
 draftUI.window.document.querySelector('[data-tab="receipt"]').click();
 await waitFor(()=>!!draftUI.window.document.querySelector('[data-act="resumeScanDraft"]'),
  'existing local draft detected in receipt tab');
-draftUI.window.document.querySelector('[data-act="newShelf"]').click();
+draftUI.window.document.querySelector('[data-act="newReceipt"]').click();
 await waitFor(()=>!!draftUI.window.document.querySelector('[data-dialog="confirmReplaceDraft"]'),
- 'new shelf input protects previous draft');
+ 'unified input protects previous draft');
 assert.equal(draftUI.window.document.querySelector('.dialog-description').textContent.trim(),
  '以前の下書きは破棄されます。');
 draftUI.window.document.querySelector('[data-dialog="cancel"]').click();
