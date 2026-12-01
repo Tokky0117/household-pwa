@@ -450,7 +450,7 @@ const winners=ui.standardizedMinima(ui.catalogue().products.filter(p=>p.househol
 assert.ok(winners.some(w=>w.label==='100mL'&&w.price>0&&w.productName),
  'Normalized minima identify the winning product while retaining its original chain');
 
-assert.ok(view.includes('直近3か月')&&view.includes('直近1年')&&view.includes('直近3年')&&!view.includes('全期間'));
+assert.ok(view.includes('直近3ヶ月')&&view.includes('直近1年')&&view.includes('直近3年')&&!view.includes('全期間'));
 assert.ok(view.includes('ライフ')&&view.includes('コノミヤ'));
 assert.ok(view.includes('298円')&&view.includes('320円'));
 assert.ok(!view.includes('product-drag-hint'),'No drag grip shown');
@@ -498,7 +498,9 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  const props=new Map();
  const classes=new Set(['editor-sheet','product-registration-sheet']);
  let focused='name';
-  const sheet={classList:{contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(k,v)=>props.set(k,v)},matches:s=>focused==='name'?s.includes('.product-name-field'):focused==='capacity'?s.includes('.product-package-details'):false};
+  const candidateStyle=new Map();
+  const sheet={classList:{contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)},style:{setProperty:(k,v)=>props.set(k,v)},matches:s=>focused==='name'?s.includes('.product-name-field'):focused==='capacity'?s.includes('.product-package-details'):false,
+   querySelector:s=>s.includes('formactions')?{getBoundingClientRect:()=>({top:500,bottom:548})}:{scrollHeight:400,getBoundingClientRect:()=>({top:170}),style:{setProperty:(k,v)=>candidateStyle.set(k,v)}}};
  const oldQuery=app.querySelector,oldQueryAll=app.querySelectorAll;
  app.querySelector=()=>({getBoundingClientRect:()=>({height:100})});
  app.querySelectorAll=()=>[sheet];
@@ -510,24 +512,32 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  ctx.window.visualViewport.height=420;
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Keyboard does not move the sheet top');
- assert.equal(props.get('--editor-sheet-height'),'396px');
+ assert.equal(props.get('--editor-sheet-height'),'773px','Name keyboard overlays the full sheet');
+ assert.equal(props.get('--editor-submit-shift'),'-140px');
+ assert.equal(props.get('--editor-submit-duration'),'250ms');
+ assert.equal(candidateStyle.get('--editor-candidate-natural'),'254px');
+ assert.equal(candidateStyle.get('--editor-candidate-visible'),'182px');
  assert.ok(classes.has('editor-keyboard-open'));
-  assert.ok(classes.has('editor-name-keyboard'),'Name keyboard expands candidates and hides capacity');
+  assert.ok(classes.has('editor-name-keyboard'),'Name keyboard overlays the preserved capacity form');
   focused=null;sync();
   assert.ok(classes.has('editor-name-keyboard'),'Blur before candidate or submit click must not reflow');
  ctx.window.visualViewport.offsetTop=64;
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Native iOS pan is not compensated by moving the product sheet');
- assert.equal(props.get('--editor-sheet-height'),'460px');
+ assert.equal(props.get('--editor-sheet-height'),'773px');
+ assert.equal(props.get('--editor-submit-shift'),'-76px');
+ assert.equal(props.get('--editor-submit-duration'),'80ms');
  ctx.window.visualViewport.height=797;
  ctx.window.visualViewport.offsetTop=0;
  sync();
  assert.equal(props.get('--editor-sheet-height'),'773px');
  assert.ok(!classes.has('editor-keyboard-open'));
+ assert.equal(props.get('--editor-submit-shift'),'0px');
   assert.ok(!classes.has('editor-name-keyboard'),'Closing keyboard restores the form');
   focused='capacity';sync();ctx.window.visualViewport.height=420;sync();
   assert.ok(classes.has('editor-keyboard-open'));
   assert.ok(!classes.has('editor-name-keyboard'),'Capacity entry preserves the existing layout');
+ assert.equal(props.get('--editor-sheet-height'),'396px');
  app.querySelectorAll=()=>[];sync();
  app.querySelector=oldQuery;app.querySelectorAll=oldQueryAll;
  delete ctx.window.innerHeight;delete ctx.window.visualViewport;

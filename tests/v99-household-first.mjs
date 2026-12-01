@@ -131,17 +131,17 @@ for(const variant of ['product-registration-sheet','master-group-picker-modal','
 console.log('v99.17 product registration and shared editor geometry: OK');
 
 const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
-// General keyboard state only hides ancillary actions; name entry
-// additionally hides capacity and expands the candidate viewport.
+// Capacity keyboard retains its original layout; name keyboard overlays
+// a full-size form and only moves the submit button.
 const keyboardRules=editorCss.match(/\.product-registration-sheet\.editor-keyboard-open[^{}]*\{[^{}]*\}/g)||[];
 assert.deepEqual(keyboardRules,[
- '.product-registration-sheet.editor-keyboard-open .current-product-setting{display:none;}',
- '.product-registration-sheet.editor-keyboard-open .product-registration-page>button.ui-text-action{display:none;}'
+ '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .current-product-setting{display:none;}',
+ '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .product-registration-page>button.ui-text-action{display:none;}'
  ],'General keyboard state preserves capacity entry layout');
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-package-details\{display:none;\}/);
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-registration-page>form\{flex:1 1 auto;\}/);
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.registration-candidates\{flex:1 1 auto;max-height:none;\}/);
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.formactions\{margin-top:auto;padding-top:14px;\}/);
+assert.doesNotMatch(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-package-details\{[^}]*display:none/);
+assert.match(editorCss,/\.product-registration-sheet \.formactions>button\{[^}]*transform:translateY\(var\(--editor-submit-shift,0px\)\)/);
+assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.registration-candidates:not\(:empty\)\{max-height:var\(--editor-candidate-visible,254px\);margin-bottom:max/);
+assert.match(app,/delta>=80\?'250ms':'80ms'/);
 assert.doesNotMatch(editorCss,/--wheel-compress/);
 assert.doesNotMatch(app,/--wheel-compress/);
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
@@ -550,7 +550,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  }
  const w=fixture('scan-product-unit',['個','本','枚','g','kg','mL','L'],3,true);
  ctx.setWheelIndex(w.wheel,5,{manual:true});
- assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.options[5].visual['--wheel-offset'],'0.0000');assert.equal(w.options[5].visual['--wheel-font'],'16.00px');assert.equal(w.options[4].visual['--wheel-font'],'12.00px');assert.equal(w.options[3].visual['--wheel-font'],'8.00px');assert.equal(w.options[3].visual['--wheel-offset'],'-1.5800');
+ assert.equal(w.hidden.value,'mL');assert.equal(w.attrs['aria-valuetext'],'mL');assert.equal(w.options[5].visual['--wheel-offset'],'0.0000');assert.equal(w.options[5].visual['--wheel-font'],'16.00px');assert.equal(w.options[4].visual['--wheel-font'],'12.00px');assert.equal(w.options[3].visual['--wheel-font'],'8.00px');assert.ok(Math.abs(Number(w.options[3].visual['--wheel-offset']))<1.58,'Outer labels have a smaller edge gap');
  assert.equal(w.options.filter(o=>o.current).length,1);assert.equal(details.dataset.packageMode,'manual');assert.equal(hint.textContent,'固定説明');
  assert.deepEqual(calls.splice(0),['change']);
  assert.equal(ctx.wheelDragIndex(3,-58,29,7),5);

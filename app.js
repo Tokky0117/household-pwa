@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.39';
+const APP_VERSION='0.99.40';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -1308,8 +1308,8 @@ const UI={
   stock(item){return `<button class="stock ${item.inStock?'':'off'}" data-stock="${esc(item.id)}" aria-label="${esc(itemLabel(item))}の在庫を切り替える" aria-pressed="${item.inStock}"><span class="stock-pill" aria-hidden="true">${item.inStock?'あり':'なし'}</span></button>`},
   wheel({id,name=null,value,options,label='',variant='unit'}){
     const index=Math.max(0,options.findIndex(o=>String(o.value)===String(value)));
-    const active=options[index];
-    return `<div id="${esc(id)}" class="ui-wheel ui-wheel-${esc(variant)}" data-wheel="${esc(id)}" data-wheel-index="${index}" role="spinbutton" tabindex="0" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${options.length-1}" aria-valuenow="${index}" aria-valuetext="${esc(active?.label||'')}"><div class="ui-wheel-viewport"><div class="ui-wheel-track">${options.map((o,i)=>`<button type="button" tabindex="-1" aria-hidden="true" class="ui-wheel-option${i===index?' is-current':''}" style="${wheelVisualStyle(i,index)}" data-wheel-option="${i}" data-wheel-value="${esc(o.value)}" data-wheel-label="${esc(o.label)}">${esc(o.shortLabel||o.label)}</button>`).join('')}</div></div>${name!==null?`<input type="hidden" name="${esc(name)}" value="${esc(active?.value??'')}">`:''}</div>`;
+    const active=options[index],step=variant==='period'?44:35,labels=options.map(o=>o.shortLabel||o.label);
+    return `<div id="${esc(id)}" class="ui-wheel ui-wheel-${esc(variant)}" data-wheel="${esc(id)}" data-wheel-step="${step}" data-wheel-index="${index}" role="spinbutton" tabindex="0" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${options.length-1}" aria-valuenow="${index}" aria-valuetext="${esc(active?.label||'')}"><div class="ui-wheel-viewport"><div class="ui-wheel-track">${options.map((o,i)=>`<button type="button" tabindex="-1" aria-hidden="true" class="ui-wheel-option${i===index?' is-current':''}" style="${wheelVisualStyle(i,index,labels,step)}" data-wheel-option="${i}" data-wheel-short-label="${esc(labels[i])}" data-wheel-value="${esc(o.value)}" data-wheel-label="${esc(o.label)}">${esc(o.shortLabel||o.label)}</button>`).join('')}</div></div>${name!==null?`<input type="hidden" name="${esc(name)}" value="${esc(active?.value??'')}">`:''}</div>`;
   },
   dropdown({id,name=null,inputId='',value,options,label='',compact=false,open=false}){
     const active=options.find(x=>String(x.value)===String(value))||options[0];
@@ -1381,21 +1381,31 @@ function updateDropdownSelection(wrapper,isSelected,{labelOption,fallback=''}={}
 // Shared horizontal wheel: the value is committed immediately, the track
 // moves to the selected position without replacing the surrounding form.
 // Continuous cylinder-like geometry shared by the two wheels.
-function wheelVisual(optionIndex,position){
- const d=optionIndex-position,a=Math.abs(d);
- const offset=Math.sign(d)*(Math.min(a,1)+Math.min(Math.max(a-1,0),1)*.58+Math.max(a-2,0)*.37);
+function wheelLabelWidth(label,size){
+ // Approximate the inherited system font: full-width Japanese and narrow
+ // Latin glyphs. Allow a small gap between the two outer labels.
+ return Array.from(String(label||'')).reduce((sum,c)=>sum+(/[\u0000-\u007f]/.test(c)?c==='m'?.9:c==='L'?.6:.6:1),0)*size;
+}
+function wheelVisual(optionIndex,position,labels=[],step=35){
+ const d=optionIndex-position,a=Math.abs(d),sign=Math.sign(d);
  const size=Math.max(8,16-4*a);
+ const outer=labels.length?Math.min(step,(wheelLabelWidth(labels[optionIndex],8)+wheelLabelWidth(labels[optionIndex-sign],12))/2+3):step*.36;
+ const offset=sign*(Math.min(a,1)+Math.min(Math.max(a-1,0),1)*outer/step+Math.max(a-2,0)*.24);
  const opacity=a<=1?1-.35*a:a<=2?.65-.20*(a-1):Math.max(0,.45*(3-a));
  return {'--wheel-offset':offset.toFixed(4),'--wheel-font':size.toFixed(2)+'px',
-  '--wheel-opacity':opacity.toFixed(3),
-  '--wheel-visible':a<2.5?'auto':'none'};
+  '--wheel-hit-width':Math.min(step,Math.max(12,wheelLabelWidth(labels[optionIndex],size)+6)).toFixed(2)+'px',
+  '--wheel-opacity':opacity.toFixed(3),'--wheel-visible':a<2.5?'auto':'none'};
 }
-function wheelVisualStyle(optionIndex,position){
- return Object.entries(wheelVisual(optionIndex,position)).map(([key,value])=>key+':'+value).join(';');
+function wheelVisualStyle(optionIndex,position,labels,step){
+ return Object.entries(wheelVisual(optionIndex,position,labels,step)).map(([key,value])=>key+':'+value).join(';');
+}
+function wheelStep(wheel){
+ return Number(wheel.dataset.wheelStep)||wheel.querySelector('[data-wheel-option]')?.offsetWidth||35;
 }
 function applyWheelVisual(wheel,position,options=[...wheel.querySelectorAll('[data-wheel-option]')]){
+ const labels=options.map(node=>node.dataset.wheelShortLabel||node.dataset.wheelLabel),step=wheelStep(wheel);
  options.forEach((node,i)=>{
-  Object.entries(wheelVisual(i,position)).forEach(([key,value])=>node.style.setProperty(key,value));
+  Object.entries(wheelVisual(i,position,labels,step)).forEach(([key,value])=>node.style.setProperty(key,value));
  });
 }
 function setWheelIndex(wheel,index,{manual=false}={}){
@@ -1432,7 +1442,7 @@ let wheelGesture=null,wheelClickGuard=null,wheelScroll=null;
 function startWheelGesture(wheel,id,x,y,kind){
  if(!wheel)return;
  wheelClickGuard=null;
- const step=wheel.querySelector('[data-wheel-option]')?.offsetWidth||0;
+ const step=wheelStep(wheel);
  if(!step)return;
  wheelGesture={wheel,id,x,y,kind,index:Number(wheel.dataset.wheelIndex),step,count:wheel.querySelectorAll('[data-wheel-option]').length,axis:null};
 }
@@ -1495,7 +1505,7 @@ app.addEventListener('wheel',e=>{
  const dx=e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX;
  if(!dx||(!e.shiftKey&&Math.abs(dx)<=Math.abs(e.deltaY)))return;
  if(e.cancelable)e.preventDefault();
- const now=e.timeStamp,step=wheel.querySelector('[data-wheel-option]')?.offsetWidth||0;
+ const now=e.timeStamp,step=wheelStep(wheel);
  if(!step)return;
  const scale=e.deltaMode===1?16:e.deltaMode===2?step:1;
  if(!wheelScroll||wheelScroll.wheel!==wheel||now-wheelScroll.time>200)wheelScroll={wheel,time:now,dx:0};
@@ -1762,7 +1772,7 @@ function priceCompareView(){
 <button type="button" class="shop-compare-toggle" data-act="shopToggle" aria-expanded="${shopExpanded}" aria-controls="shop-compare-fields">
 <span class="shop-compare-heading"><strong>店頭の商品と比較</strong></span>${chevron(shopExpanded?'down':'up')}</button>
 <div id="shop-compare-fields" ${shopExpanded?'':'hidden'}>${UI.quantityUnitFields({quantityId:"compare-quantity",unitId:"compare-unit",quantity:compareQuantity??"",unit:compareUnit||UNIT_OPTIONS[0],placeholder:"例：1100",extra:'inputmode="decimal"'})}</div></section>`;
- return `${head(itemLabel(i),'',true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.wheel({id:"price-period",value:period,label:"集計期間",variant:"period",options:[{value:"3m",label:"直近3か月",shortLabel:"3か月"},{value:"1y",label:"直近1年",shortLabel:"1年"},{value:"3y",label:"直近3年",shortLabel:"3年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
+ return `${head(itemLabel(i),'',true)}<main class="detail-main comparison-main">${products.length?`${UI.sectionHeading({title:"登録商品",subtitle:active?unitLabel+"の換算価格":"税込・店舗別最安値",className:"detail-section-heading price-heading",trailing:UI.wheel({id:"price-period",value:period,label:"集計期間",variant:"period",options:[{value:"3m",label:"直近3ヶ月",shortLabel:"3ヶ月"},{value:"1y",label:"直近1年",shortLabel:"1年"},{value:"3y",label:"直近3年",shortLabel:"3年"}]})})}<div class="normalized-price-slot">${normalizedPriceSummary(products,period)}</div><div class="comparison-list">${productRows}</div>
  `:emptyProducts}${registrationNote}${registerAction}</main>${canCompare?unitControls:''}`;
 }
 function formView(){
@@ -2318,17 +2328,44 @@ function syncEditorViewport(){
  // naturally for a lower capacity field; never chase that pan with the sheet.
  // Other editor sheets keep their existing viewport behavior.
  const stableTop=productRegistration?top:tall?top+offset:keyboard?offset+Math.min(24,Math.max(0,visibleHeight-240)):top;
- const available=keyboard?Math.max(0,Math.min(height,offset+visibleHeight-stableTop)):height;
- sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
- sheet.style.setProperty('--editor-sheet-height',available+'px');
- sheet.classList.toggle('editor-keyboard-open',keyboard);
- // Remember input kind until the keyboard closes; a blur on a candidate
- // or submit control must not reflow the form before its click.
+ // Name entry keeps the whole sheet in layout coordinates. The keyboard
+ // covers it, and only the real submit button gets a visual translation.
+ const reduction=Math.max(0,editorSheetGeometry.layout-visibleHeight);
  if(productRegistration){
   if(sheet.matches?.(':has(.product-name-field input:focus)'))editorSheetGeometry.inputMode='name';
   else if(sheet.matches?.(':has(.product-package-details input:focus)'))editorSheetGeometry.inputMode='capacity';
-  else if(!keyboard)editorSheetGeometry.inputMode=null;
-  sheet.classList.toggle('editor-name-keyboard',keyboard&&editorSheetGeometry.inputMode==='name');
+  else if(reduction<=8)editorSheetGeometry.inputMode=null;
+ }
+ const nameKeyboard=productRegistration&&editorSheetGeometry.inputMode==='name'&&reduction>8;
+ const available=keyboard&&!nameKeyboard?Math.max(0,Math.min(height,offset+visibleHeight-stableTop)):height;
+ sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
+ sheet.style.setProperty('--editor-sheet-height',available+'px');
+ sheet.classList.toggle('editor-keyboard-open',keyboard);
+ if(productRegistration){
+  sheet.classList.toggle('editor-name-keyboard',nameKeyboard);
+  const actions=sheet.querySelector?.('.product-registration-page form>.formactions');
+  const candidates=sheet.querySelector?.('.registration-candidates');
+  let shift=0;
+  if(nameKeyboard&&actions){
+   const rect=actions.getBoundingClientRect(),bottom=(vv?.offsetTop||0)+visibleHeight;
+   shift=Math.min(0,bottom-12-rect.bottom);
+   if(candidates&&candidates.scrollHeight>0){
+    const natural=Math.min(254,candidates.scrollHeight);
+    const visible=Math.max(0,Math.min(natural,rect.top+shift-8-candidates.getBoundingClientRect().top));
+    // Reserve the original candidate space; shrinking its scroll viewport
+    // must not pull the capacity fields or the submit anchor upward.
+    candidates.style.setProperty('--editor-candidate-natural',natural+'px');
+    candidates.style.setProperty('--editor-candidate-visible',visible+'px');
+   }
+  }
+  const delta=Math.abs(shift-(editorSheetGeometry.submitShift||0));
+  if(delta>0){
+   // Small viewport animation steps follow promptly; a single large iOS
+   // resize notification is eased rather than jumping to its final position.
+   sheet.style.setProperty('--editor-submit-duration',delta>=80?'250ms':'80ms');
+   editorSheetGeometry.submitShift=shift;
+  }
+  sheet.style.setProperty('--editor-submit-shift',shift+'px');
  }
 }
 window.visualViewport?.addEventListener('resize',syncEditorViewport);
@@ -2756,6 +2793,7 @@ function refreshRegistrationCandidates(input){
  else if(page==='scanExistingProduct'&&id==='scan-product-name'){scanExistingQuery=v;target='scan-existing-results';html=scanExistingProductResults();}
  else if(page==='masterProductNew'&&id==='master-product-name'){target='master-registration-results';html=candidateRows(v,'masterProductEdit');}
  if(target)updateResultRegion(target,()=>html);
+ if(input.closest?.('.product-registration-sheet'))syncEditorViewport();
 }
 app.addEventListener('compositionstart',e=>{if(searchBindings[e.target.id]||productNameInputs.has(e.target.id))composing=true});
 app.addEventListener('compositionend',e=>{if(searchBindings[e.target.id]){composing=false;syncSearch(e.target)}else if(productNameInputs.has(e.target.id)){composing=false;refreshAutoPackage(e.target);refreshRegistrationCandidates(e.target);}});
