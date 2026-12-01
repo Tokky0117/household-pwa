@@ -732,6 +732,31 @@
    makeProductOperation(action,payload,doc):makeOperation(action,payload,doc));
  }
  // A new chain and its record share one atomic IndexedDB transaction.
+ function prepareManualRecordProducts(input,doc){
+  if(!input.manual_products)return input;
+  if(input.record_type!=='receipt'||!Array.isArray(input.items)||!input.items.length||input.items.length>100)
+   throw Error('明細を確認してください');
+  const key=name=>String(name||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+  const lines=input.items.map(line=>{
+   let id=confirmedProductId(line.linked_product_id??null);
+   if(!id){
+    const name=String(line.product_name||'').trim();
+    if(!name||name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))
+     throw Error('商品名を確認してください');
+    const exact=project(doc).products.filter(p=>!p.deleted_at&&key(p.name)===key(name));
+    if(exact.length>1)throw Error('同じ名前の商品があります。候補から選択してください。');
+    if(exact.length===1)id=exact[0].product_id;
+    else{
+     const capacity=window.KurashiProductPackage?.infer(name);
+     const op=makeProductOperation('product.create',{name,household_item_id:null,
+      package_quantity:capacity?.quantity??null,package_unit:capacity?.unit??null},doc);
+     doc.queue.push(op);id=op.clientId;
+    }
+   }
+   return {raw_name:'',linked_product_id:id,quantity:line.quantity,line_total_tax_included:line.line_total_tax_included};
+  });
+  return {...input,items:lines};
+ }
  function makeRecordDraft(input,doc,chainId,retainedChainId=null){
   const snap=project(doc),kind=input.record_type,date=input.record_date;
   if(!['receipt','price_tag'].includes(kind)||
@@ -871,7 +896,8 @@
     throw Error('同期中の記録はまだ編集できません');
    if(input.chain_id==='__new__')
     throw Error('編集時は既存チェーンを選択してください');
-   const create=makeRecordDraft({...input,record_type:record.record_type},doc,input.chain_id,record.chain_id);
+   const prepared=prepareManualRecordProducts({...input,record_type:record.record_type},doc);
+   const create=makeRecordDraft(prepared,doc,input.chain_id,record.chain_id);
    return {...create,kind:'record-update',targetId:record.record_id};
   });
  }
@@ -1055,7 +1081,8 @@
     chainId=storeOp.clientId;
     doc.queue.push(storeOp);
    }
-   const op=makeRecordDraft(input,doc,chainId);
+   const prepared=prepareManualRecordProducts(input,doc);
+   const op=makeRecordDraft(prepared,doc,chainId);
    recordId=op.clientId;
    doc.queue.push(op);
    return doc;

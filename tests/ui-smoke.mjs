@@ -557,12 +557,14 @@ ui.setProductGroup(p,'demo-15');assert.equal(p.householdItemOrder,1,'First produ
 const exampleManual=ui.createManualRecord('receipt');
 ui.setScanDraft(exampleManual);ui.setScanPhotos([]);
 const manualReceiptPage=ui.receiptScanView();
-assert.ok(manualReceiptPage.includes('レシート入力')&&
+assert.ok(manualReceiptPage.includes('明細入力')&&
  manualReceiptPage.includes('id="scanConfirmForm"')&&
  manualReceiptPage.includes('data-act="scanAddItem"')&&
  manualReceiptPage.includes('data-act="scanSaveDraft"')&&
  manualReceiptPage.includes('name="qty-0"')&&
  manualReceiptPage.includes('name="amount-0"')&&
+ manualReceiptPage.includes('商品名')&&manualReceiptPage.includes('manual-product-results-0')&&
+ !manualReceiptPage.includes('明細名（任意）')&&!manualReceiptPage.includes('読み取り結果の確認')&&
  !manualReceiptPage.includes('読み取り状況')&&
  !manualReceiptPage.includes('data-act="scanOpenCurrentPhoto"'),
  'Manual receipt reuses OCR multi-line confirmation with no photo/OCR buttons');
@@ -603,8 +605,10 @@ assert.ok(source.includes("scanDraft.recordType==='price_tag'")&&
 assert.ok(ui.detailHomeView().includes('明細一覧'));
 assert.ok(ui.detailAllView().includes('明細一覧'),'Full record history uses the same label');
 assert.ok(ui.detailHomeView().includes('すべて表示'));
-assert.ok(ui.detailHomeView().includes('レシート入力'));
-assert.ok(ui.detailHomeView().includes('値札入力'));
+assert.ok(ui.detailHomeView().includes('明細入力'));
+assert.ok(!ui.detailHomeView().includes('レシート入力')&&!ui.detailHomeView().includes('値札入力'));
+assert.ok(ui.detailHomeView().includes('値札読取')&&css.includes('grid-row:span 2;'));
+assert.equal(exampleManual.items[0].quantity,1);
 assert.ok(ui.detailHomeView().includes('ui-section-heading')&&ui.detailHomeView().includes('ui-text-action'),'Receipt home reuses section heading and backgroundless link');
 assert.ok(ui.detailHomeView().includes('ui-record-row')&&!ui.detailHomeView().includes('ほか'),'Receipt rows omit product summaries');
 assert.ok(!ui.detailHomeView().includes('class="eyebrow"'),'Receipt header omits redundant app name');

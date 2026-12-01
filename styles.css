@@ -2099,6 +2099,10 @@ html,body {
 /* Price comparison uses one canonical horizontal chain-row layout below. */
 .preview-record-page,.preview-budget-page{padding:15px 16px 110px}
 .record-entry-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:14px 0 22px}
+.record-entry-actions>.record-entry-button:first-child{grid-row:span 2;}
+.record-entry-actions>.record-entry-button:first-child .record-entry-icons svg:first-child{width:40px;height:40px;}
+.record-entry-actions>.record-entry-button:first-child .record-entry-icons svg:last-child{width:26px;height:26px;}
+.record-entry-actions>.record-entry-button:first-child{font-size:16px;}
 .record-entry-actions button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;min-height:88px;padding:12px 4px;font-size:13px;text-align:center;line-height:1.3}
 .record-entry-actions svg{width:24px;height:24px;flex:none}
 @media(max-width:340px){.record-entry-actions{gap:6px}.record-entry-actions button{font-size:12px}}
@@ -2904,3 +2908,8 @@ html,body{touch-action:pan-x pan-y}
 .ui-wheel.is-dragging .ui-wheel-option{transition:none;}
 .ui-wheel:focus-visible{outline:var(--ui-focus-outline);outline-offset:0;border-radius:7px;}
 @media(prefers-reduced-motion:reduce){.ui-wheel-option{transition:none;}}
+
+/* Direct product entry uses the shared candidate rows and normal form flow. */
+.scan-review-item .manual-product-candidates{margin:6px 0 12px;max-height:190px;overflow-y:auto;overscroll-behavior:contain;}
+.scan-review-item .manual-product-candidates:empty{display:none;}
+.scan-review-item .manual-product-name{margin-bottom:12px;}

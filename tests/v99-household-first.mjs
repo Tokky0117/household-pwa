@@ -610,3 +610,21 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.doesNotMatch(app,/\bscanSimilarProducts\b/);
  console.log('Unified candidate ranking preserves folded matches and exact-only automatic matching: OK');
 }
+
+// Manual product registration and record creation use the same durable queue.
+{
+ const existing={product_id:'existing',name:'牛乳'},doc={queue:[]};
+ const context=vm.createContext({window:{KurashiProductPackage:{infer:()=>({quantity:100,unit:'g'})}},
+  confirmedProductId:id=>id,project:doc=>({products:[existing,...doc.queue.map(op=>({product_id:op.clientId,name:op.name}))]}),
+  makeProductOperation:(action,payload,doc)=>({kind:'product-create',clientId:'local-'+doc.queue.length,...payload})});
+ vm.runInContext(live.slice(live.indexOf('function prepareManualRecordProducts('),live.indexOf('function makeRecordDraft(')),context);
+ const input={record_type:'receipt',manual_products:true,items:[{product_name:'牛乳',quantity:1,line_total_tax_included:200},{product_name:'新商品100g',quantity:2,line_total_tax_included:300},{product_name:'新商品100g',quantity:1,line_total_tax_included:150}]};
+ const prepared=context.prepareManualRecordProducts(input,doc);
+ assert.equal(doc.queue.length,1);assert.equal(doc.queue[0].package_quantity,100);
+ assert.equal(prepared.items[0].linked_product_id,'existing');assert.equal(prepared.items[1].linked_product_id,prepared.items[2].linked_product_id);
+ assert.ok(prepared.items.every(row=>!row.raw_name&&!('non_ocr_name' in row)&&!('product_name' in row)));
+ assert.equal(context.prepareManualRecordProducts({record_type:'price_tag'},doc).record_type,'price_tag');
+ assert.throws(()=>context.prepareManualRecordProducts({record_type:'price_tag',manual_products:true,items:input.items},doc));
+ assert.match(live,/const prepared=prepareManualRecordProducts\(input,doc\);\s*const op=makeRecordDraft\(prepared,doc,chainId\);/);
+ console.log('Manual product queue preparation: OK');
+}

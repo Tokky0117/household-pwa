@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.40';
+const APP_VERSION='0.99.41';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -268,7 +268,7 @@ function resetScan({keepDraft=false}={}){
 }
 
 function createManualRecord(type){
- return {recordType:type,source:'manual',date:daysFromDate(new Date()),
+ return {recordType:type,source:'manual',productEntry:type==='receipt',date:daysFromDate(new Date()),
   chainId:catalogue.chains.find(c=>!c.deletedAt)?.id||null,chainName:'',total:null,printedCount:null,
   items:[{name:'',inputOrigin:'manual',quantity:1,amount:'',productId:'',issues:[]}]};
 }
@@ -293,6 +293,10 @@ function openRecordEntry(kind,recordId=null){
       existingName:x.candidate_match_type==='existing'?x.product_name_candidate:null,
       newName:x.candidate_match_type==='new'?x.product_name_candidate:null
      }}:{})}))};
+   if(r.record_type==='receipt'&&scanDraft.items.length&&scanDraft.items.every(it=>it.productId&&!it.name&&!it.ocrRawName&&!it.productSuggestion&&!it.savedUnknownSuggestion)){
+    scanDraft.productEntry=true;
+    scanDraft.items.forEach(it=>{it.name=manualProductInputValue(it)});
+   }
  }else scanDraft=createManualRecord(kind);
  scanNewStoreMode=false;scanStatus='';
  saveScanDraft();page='recordScan';render();
@@ -926,15 +930,28 @@ function scanReadingStatusView(){
  ${scanAiChangesView()}
  </section>`;
 }
+function manualProductEntry(){return scanDraft?.recordType==='receipt'&&!!scanDraft.productEntry;}
+function manualProductInputValue(item){
+ const p=catalogue.products.find(p=>p.id===scanResolvedProductId(item));
+ return item.name||(p?productTitle(p):'');
+}
+function resolveManualProduct(item,name){
+ const key=norm(name),chosen=catalogue.products.find(p=>p.id===scanResolvedProductId(item));
+ if(chosen&&key&&(key===norm(chosen.name)||key===norm(productTitle(chosen))))return {id:chosen.id};
+ const exact=key?catalogue.products.filter(p=>norm(p.name)===key||norm(productTitle(p))===key):[];
+ return exact.length===1?{id:exact[0].id}:exact.length>1?{ambiguous:true}:{name:String(name||'').trim()};
+}
+function manualProductRows(name){return norm(name)?candidateRows(name,'manualChooseProduct'):'';}
 function scanFormView(){
  if(!scanDraft)return '';
+ const direct=manualProductEntry();
  const isShelf=scanDraft.recordType==='price_tag';
  const reviewModel=window.KurashiReceiptReview.buildReviewModel(scanDraft);
  const unmatchedCount=isShelf?scanDraft.items.filter(x=>!x.pendingDeletion&&!scanResolvedProductId(x)).length:0;
  const remainingCount=scanDraft.items.filter(x=>!x.pendingDeletion).length;
- return `<section class="scan-review-intro" aria-label="確認方法"><h2>読み取り結果の確認</h2><p class="hint">店舗・購入日・明細を確認し、間違いがあれば修正して保存してください。</p></section><form id="scanConfirmForm" class="scan-review" novalidate>
+ return `${direct?'':'<section class="scan-review-intro" aria-label="確認方法"><h2>読み取り結果の確認</h2><p class="hint">店舗・購入日・明細を確認し、間違いがあれば修正して保存してください。</p></section>'}<form id="scanConfirmForm" class="scan-review" novalidate>
   <section class="scan-receipt-meta" aria-label="${isShelf?'値札情報':'購入情報'}">
-  ${UI.sectionHeading({title:isShelf?'値札情報':'購入情報'})}
+  ${UI.sectionHeading({title:direct?'記録情報':isShelf?'値札情報':'購入情報'})}
   <div class="scan-store-picker">
    ${UI.formField({id:'scan-chain',name:'chain',label:'店舗',control:'picker',
      value:scanNewStoreMode?'__new__':scanDraft.chainId||'',
@@ -943,10 +960,10 @@ function scanFormView(){
      fieldClass:scanAiChanges.some(x=>x.label==='店舗')?'scan-ai-updated':''})}
    <input type="hidden" name="chain_name" value="${esc(scanNewStoreMode?scanDraft.chainName||'':'')}">
   </div>
-  ${UI.formField({id:'scan-date',name:'date',label:isShelf?'値札確認日':'購入日',control:'date',
+  ${UI.formField({id:'scan-date',name:'date',label:direct?'日付':isShelf?'値札確認日':'購入日',control:'date',
    value:scanDraft.date,required:true,hint:true,fieldClass:'scan-date-field'})}
   </section>
-  ${UI.sectionHeading({title:isShelf?'価格情報':'購入明細',subtitle:remainingCount+'件'+(unmatchedCount?'・未照合'+unmatchedCount+'件':'')})}
+  ${UI.sectionHeading({title:direct?'明細':isShelf?'価格情報':'購入明細',subtitle:remainingCount+'件'+(unmatchedCount?'・未照合'+unmatchedCount+'件':'')})}
   ${scanDraft.items.map((item,i)=>`<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
     <div class="scan-item-content">
     <div class="scan-item-head"><strong>明細 ${i+1}</strong><div class="scan-item-tools">
@@ -956,23 +973,24 @@ function scanFormView(){
       UI.button({label:'削除',variant:'tertiary',action:'scanRemoveItem',icon:'trash',
        className:'scan-item-tool',data:{'data-scan-row':i}})}
     </div></div>
-    ${isUnconfirmedBarcodeLine(item)?'<p class="scan-name-warning">商品コードだけの明細を確認</p>':''}
-    ${scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?`<div class="scan-matched-product scan-match-summary" aria-label="登録商品と一致"><span aria-hidden="true">✓</span><span>${esc(scanSelectedProductLabel(item))}</span></div>`:''}
-    ${item.inputOrigin==='manual'?'':item.inputOrigin==='photo'||item.ocrRawName===undefined?
+    ${direct?UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'商品名',value:manualProductInputValue(item),required:true,maxlength:120,placeholder:'商品名を入力',hint:true,fieldClass:'manual-product-name'})+'<div class="registration-candidates manual-product-candidates" id="manual-product-results-'+i+'" data-manual-product-row="'+i+'">'+(!scanResolvedProductId(item)?manualProductRows(item.name):'')+'</div>':''}
+    ${!direct&&isUnconfirmedBarcodeLine(item)?'<p class="scan-name-warning">商品コードだけの明細を確認</p>':''}
+    ${!direct&&scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?`<div class="scan-matched-product scan-match-summary" aria-label="登録商品と一致"><span aria-hidden="true">✓</span><span>${esc(scanSelectedProductLabel(item))}</span></div>`:''}
+    ${direct||item.inputOrigin==='manual'?'':item.inputOrigin==='photo'||item.ocrRawName===undefined?
      UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'読み取り名',
       value:item.name,maxlength:120,required:true,hint:true,
       fieldClass:'scan-read-name'+(scanAiFieldChanged(i+1,'読み取り名')?' scan-ai-updated':'')}):
      UI.formField({id:'scan-ocr-name-'+i,control:'static',label:'読み取り名',
        value:reviewModel.items[i].originalOcrName||'読み取り不可',valueVariant:'supporting',
        valueClass:'scan-ocr-name',extra:'data-ocr-row="'+i+'"',fieldClass:'scan-read-name'})}
-    ${scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?'':
+    ${direct||scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?'':
        (item.productSuggestion?.existingName||item.productSuggestion?.newName||
         reviewModel.items[i].proposedName)?
        UI.formField({id:'scan-proposed-'+i,control:'static',label:'商品名候補',
         value:item.productSuggestion?.existingName||item.productSuggestion?.newName||
          reviewModel.items[i].proposedName,
         fieldClass:'scan-proposed-name'+(scanAiFieldChanged(i+1,'商品名候補')?' scan-ai-updated':'')}):''}
-    ${(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))?'<p class="scan-name-warning">読み取り名を確認</p>':''}
+    ${!direct&&(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))?'<p class="scan-name-warning">読み取り名を確認</p>':''}
     ${isShelf?UI.formField({id:'scan-product-'+i,name:'product-'+i,label:'登録商品',
       control:'picker',pickerLayout:'inline',value:scanResolvedProductId(item),
       display:scanSelectedProductLabel(item),valueState:scanResolvedProductId(item)?'':'unmatched',
@@ -983,12 +1001,12 @@ function scanFormView(){
      ${isShelf?'':UI.formField({id:'scan-qty-'+i,name:'qty-'+i,label:'数量',type:'number',
        value:item.quantity,required:true,extra:'min="1" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'数量')?'scan-ai-updated':''})}
-     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:isShelf?'販売価格（税込・円）':'小計（円）',
+     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:direct?'税込金額（円）':isShelf?'販売価格（税込・円）':'小計（円）',
        type:'number',value:item.amount,required:true,
        placeholder:'金額を入力',extra:'min="0" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'金額')?'scan-ai-updated':''})}
     </div>
-    ${item.inputOrigin==='manual'?UI.formField({
+    ${!direct&&item.inputOrigin==='manual'?UI.formField({
       id:'scan-name-'+i,name:'name-'+i,label:'明細名（任意）',
       placeholder:'例：みかん',value:item.name,maxlength:120,
       hint:true,fieldClass:'scan-manual-name'}):''}
@@ -1007,7 +1025,7 @@ ${['manual','edit'].includes(scanDraft.source)?'':`
    `}
   </div>
   ${UI.formFeedback({id:'scan-save-feedback'})}
-  ${UI.button({label:scanDraft.recordId?(isShelf?'修正した値札を保存':'修正したレシートを保存'):'保存',variant:'primary',type:'submit'})}
+  ${UI.button({label:scanDraft.recordId?(direct?'変更を保存':isShelf?'修正した値札を保存':'修正したレシートを保存'):'保存',variant:'primary',type:'submit'})}
   ${UI.button({label:'下書きとして保存',variant:'tertiary',action:'scanSaveDraft',className:'scan-draft-save'})}
  </form>`;
 }
@@ -1033,8 +1051,8 @@ function scanPhotoSection(){
 function receiptScanView(){
  const reviewing=!!scanDraft;
  const shelfEdit=reviewing&&scanDraft.recordType==='price_tag';
- const editTitle=reviewing&&scanDraft.source==='edit'?(shelfEdit?'値札を編集':'レシートを編集'):
-  reviewing&&scanDraft.source==='manual'?(shelfEdit?'値札入力':'レシート入力'):'レシート読取';
+ const editTitle=reviewing&&scanDraft.source==='edit'?(manualProductEntry()?'明細を編集':shelfEdit?'値札を編集':'レシートを編集'):
+  reviewing&&scanDraft.source==='manual'?(shelfEdit?'値札入力':'明細入力'):'レシート読取';
  return `${head(editTitle,'',true)}<main class="preview-record-page receipt-scan-page">
  ${reviewing?'':scanPhotoSection()}
  ${!reviewing&&scanPhotos.length?'<p class="hint scan-photo-ready">写真を確認したら、下のボタンから読み取ってください。</p>':''}
@@ -2149,9 +2167,8 @@ function detailHomeView(){
  const draft=scanDraftAvailable?UI.recordRow({title:'未保存の下書き',subtitle:(scanDraftKind==='price_tag'?'値札':'レシート')+' · 確認を再開',draft:true}):'';
  const registration=[
   {label:'レシート読取',subject:'receiptText',method:'camera',action:'receiptScan',disabled:!liveMode},
-  {label:'レシート入力',subject:'receiptText',method:'pencil',action:'newReceipt'},
-  {label:'値札読取',subject:'tag',method:'camera',disabled:true},
-  {label:'値札入力',subject:'tag',method:'pencil',action:'newShelf'}
+  {label:'明細入力',subject:'receiptText',method:'pencil',action:'newReceipt'},
+  {label:'値札読取',subject:'tag',method:'camera',disabled:true}
  ];
  return `${head('明細')}<main class="preview-record-page detail-home">
  ${UI.sectionHeading({title:'明細を登録'})}
@@ -2788,6 +2805,14 @@ const searchBindings={
 function syncSearch(input,refresh=true){const binding=searchBindings[input.id];if(!binding)return;binding.set(input.value);input.closest('.ui-search')?.querySelector('.clear-search')?.toggleAttribute('hidden',!input.value);if(refresh)binding.update()}
 function refreshRegistrationCandidates(input){
  const id=input.id,v=input.value;let target,html;
+ if(page==='recordScan'&&/^scan-name-\d+$/.test(id)&&manualProductEntry()){
+  const i=Number(id.slice(10)),item=scanDraft.items[i];
+  if(!item)return;
+  if(norm(v)!==norm(manualProductInputValue(item))){item.productId='';item.manuallyLinked=false;}
+  item.name=v;
+  updateResultRegion('manual-product-results-'+i,()=>item.productId?'':manualProductRows(v));
+  return;
+ }
  if(page==='productPick'&&id==='new-product-name'){pickQuery=v;target='catalogue-results';html=pickerResults();}
  else if(page==='recordProduct'&&id==='record-product-name'){recordProductQuery=v;target='record-product-results';html=recordProductChoices();}
  else if(page==='scanExistingProduct'&&id==='scan-product-name'){scanExistingQuery=v;target='scan-existing-results';html=scanExistingProductResults();}
@@ -2795,8 +2820,8 @@ function refreshRegistrationCandidates(input){
  if(target)updateResultRegion(target,()=>html);
  if(input.closest?.('.product-registration-sheet'))syncEditorViewport();
 }
-app.addEventListener('compositionstart',e=>{if(searchBindings[e.target.id]||productNameInputs.has(e.target.id))composing=true});
-app.addEventListener('compositionend',e=>{if(searchBindings[e.target.id]){composing=false;syncSearch(e.target)}else if(productNameInputs.has(e.target.id)){composing=false;refreshAutoPackage(e.target);refreshRegistrationCandidates(e.target);}});
+app.addEventListener('compositionstart',e=>{if(searchBindings[e.target.id]||productNameInputs.has(e.target.id)||e.target.closest?.('.manual-product-name'))composing=true});
+app.addEventListener('compositionend',e=>{if(searchBindings[e.target.id]){composing=false;syncSearch(e.target)}else if(productNameInputs.has(e.target.id)){composing=false;refreshAutoPackage(e.target);refreshRegistrationCandidates(e.target);}else if(e.target.closest?.('.manual-product-name')){composing=false;refreshRegistrationCandidates(e.target);}});
 app.addEventListener('input',e=>{if(searchBindings[e.target.id])syncSearch(e.target,!composing&&!e.isComposing);if(e.target.id==='name'&&duplicateItemId){duplicateItemId=null;document.getElementById('item-duplicate-notice')?.replaceChildren()}if(e.target.id==='compare-quantity'){const raw=e.target.value.trim().replace(',','.');compareQuantity=raw!==''&&Number.isFinite(Number(raw))&&Number(raw)>0?Number(raw):null;updateComparisonPrices()}});
 function updateComparisonPrices(){
  const main=document.querySelector('.comparison-list');
@@ -2889,7 +2914,13 @@ function syncScanReview(){
  for(let i=0;i<scanDraft.items.length;i++){
   const it=scanDraft.items[i];
   if(it.pendingDeletion)continue;
-  const previousName=it.name,previousId=String(it.productId||'');
+  if(manualProductEntry()){
+    const name=String(d.get('name-'+i)||'');
+    if(norm(name)!==norm(manualProductInputValue(it))){it.productId='';it.manuallyLinked=false;}
+    it.name=name;it.quantity=String(d.get('qty-'+i)||'');it.amount=String(d.get('amount-'+i)||'');
+    continue;
+   }
+   const previousName=it.name,previousId=String(it.productId||'');
   const nextName=['manual','photo'].includes(it.inputOrigin)||it.ocrRawName===undefined?
    String(d.get('name-'+i)||''):String(it.ocrRawName||'');
   const wasAutomatic=!it.manuallyLinked&&!!previousId&&
@@ -3016,9 +3047,15 @@ function submitReceiptConfirmation(form,d){
     formSaveFeedback(form,'保存する明細がありません。');return;
    }
   refreshScanTotalUI();
+  const direct=manualProductEntry();
   const activeItems=scanDraft.items.map((item,i)=>({item,i}))
     .filter(x=>!x.item.pendingDeletion);
    const lines=activeItems.map(({item,i})=>{
+   if(direct){
+    const product=resolveManualProduct(item,String(d.get('name-'+i)||''));
+    return {raw_name:'',linked_product_id:product.id||null,product_name:product.name||'',ambiguous:!!product.ambiguous,
+     quantity:Number(d.get('qty-'+i)),line_total_tax_included:String(d.get('amount-'+i)||'').trim()===''?NaN:Number(d.get('amount-'+i))};
+   }
    const verified=['manual','photo'].includes(item.inputOrigin)||item.ocrRawName===undefined;
    const confirmedName=verified?String(d.get('name-'+i)||'').trim():'';
    const candidate=item.productSuggestion;
@@ -3046,6 +3083,10 @@ function submitReceiptConfirmation(form,d){
     line_total_tax_included:String(d.get('amount-'+i)||'').trim()===''?NaN:Number(d.get('amount-'+i)),
    };
   });
+  if(direct){
+   const missing=lines.findIndex(x=>x.ambiguous||(!x.linked_product_id&&!validProductName(x.product_name,{strict:true})));
+   if(missing>=0){formSaveFeedback(form,lines[missing].ambiguous?'同じ名前の商品があります。候補から選択してください。':'商品名を確認してください。',{fieldName:'name-'+activeItems[missing].i});return;}
+  }
   const codeOnlyRow=scanDraft.items.findIndex(item=>!item.pendingDeletion&&isUnconfirmedBarcodeLine(item));
   if(codeOnlyRow>=0){
    formSaveFeedback(form,'商品コードだけの明細を確認するか、不要な明細を削除してください。',{row:codeOnlyRow});return;
@@ -3073,7 +3114,7 @@ function submitReceiptConfirmation(form,d){
   }
   const submit=form.querySelector('[type="submit"]');if(!beginSaveButton(submit))return;
   const values={record_type:scanDraft.recordType==='price_tag'?'price_tag':'receipt',chain_id,chain_name:chain_id==='__new__'?storeName:'',
-   record_date:String(d.get('date')||''),items:lines};
+   record_date:String(d.get('date')||''),items:lines,...(direct?{manual_products:true}:{})};
   const previousGroups=scanDraft.recordId?recordHouseholdIds(allPreviewItems().filter(x=>x.record_id===scanDraft.recordId&&!x.deleted_at)):new Set();
   const stockCandidates=values.record_type==='receipt'?receiptStockCandidates(lines,items,catalogue.products).filter(id=>!previousGroups.has(id)):[];
   const work=scanDraft.recordId?
@@ -3097,7 +3138,7 @@ function submitReceiptConfirmation(form,d){
     page=recordDetailId?'recordDetail':'list';tab='receipt';
     const hasStockPrompt=promptStockIds(stockCandidates);
     render();
-    if(!hasStockPrompt&&window.document?.body) say(values.record_type==='price_tag'?'値札を保存しました':'レシートを保存しました');
+    if(!hasStockPrompt&&window.document?.body) say(direct?'明細を保存しました':values.record_type==='price_tag'?'値札を保存しました':'レシートを保存しました');
    });
   }).catch(err=>{
    restoreSaveButton(submit);
@@ -3686,6 +3727,15 @@ if(action==='masterProductEdit'){
 }
 
 function handleScanClick(action,el){
+ if(action==='manualChooseProduct'){
+  if(page!=='recordScan'||!manualProductEntry())return;
+  const i=Number(el.closest('[data-manual-product-row]')?.dataset.manualProductRow),item=scanDraft.items[i];
+  const product=catalogue.products.find(p=>p.id===el.dataset.productId),input=document.getElementById('scan-name-'+i);
+  if(!item||!product||!input)return;
+  item.name=productTitle(product);item.productId=product.id;item.manuallyLinked=true;input.value=item.name;
+  updateResultRegion('manual-product-results-'+i,()=> '');
+  syncScanReview();saveScanDraft();refreshScanTotalUI();return;
+ }
 if(action==='scanChooseExisting'){
  if(page!=='scanExistingProduct'||!scanDraft)return;
  const product=catalogue.products.find(p=>p.id===el.dataset.productId);
@@ -4194,8 +4244,10 @@ function refreshScanTotalUI(){
    !validAmount?'金額を入力':uncertain?'金額を確認':'');
   if(form.elements.namedItem('name-'+i)){
    const name=String(d.get('name-'+i)||'').trim();
-   const optional=scanDraft.items[i].inputOrigin==='manual';
-    mark('name-'+i,name||optional?'':'error',name||optional?'':'読み取り名を入力');
+   const direct=manualProductEntry(),optional=!direct&&scanDraft.items[i].inputOrigin==='manual';
+    const product=direct?resolveManualProduct(item,name):null;
+    const valid=direct?!!product.id||!product.ambiguous&&validProductName(name,{strict:true}):!!name||optional;
+    mark('name-'+i,valid?'':'error',valid?'':direct?(product.ambiguous?'候補から商品を選択':'商品名を入力'):'読み取り名を入力');
   }
  });
  const sum=document.getElementById('scan-sum-text'),count=document.getElementById('scan-count-text');
