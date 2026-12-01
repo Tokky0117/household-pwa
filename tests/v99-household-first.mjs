@@ -539,7 +539,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
   app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
   updateComparisonPrices:()=>calls.push('prices')});
- vm.runInContext(app.slice(app.indexOf('function wheelVisual('),app.indexOf('function refreshAutoPackage(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function wheelLabelWidth('),app.indexOf('function refreshAutoPackage(')),ctx);
  function fixture(id,values,index,packageForm=false){
   const hidden={value:values[index],dispatchEvent:e=>calls.push(e.type)},attrs={},styles={};
   const wheel={dataset:{wheel:id,wheelIndex:String(index)},style:{setProperty:(k,v)=>styles[k]=v,removeProperty:k=>delete styles[k]},
