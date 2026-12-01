@@ -96,7 +96,7 @@ function kurashiProductionV99OwnerApply(){
       throw Error('UNEXPECTED_CELL_CHANGE:'+name+':'+(i+1)+':'+(j+1));
    }
   };
-  verify(current,Boolean(backupId));
+  verify(current,true);
   if(!backupId){
    const backup=book.copy('くらしストック_本番_v99移行前_'+timestamp);
    backupId=backup.getId();
