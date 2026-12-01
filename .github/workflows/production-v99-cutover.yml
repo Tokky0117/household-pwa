@@ -1,0 +1,176 @@
+name: Production v99 guarded GAS cutover
+on:
+  push:
+    branches: [production-v99-release-ready]
+    paths:
+      - '.github/workflows/production-v99-cutover.yml'
+      - 'scripts/production-v99-owner-apply.gs'
+      - 'tests/production-v99-owner-apply.mjs'
+      - 'scripts/production-v99-owner-confirmed.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-v99-cutover
+  cancel-in-progress: false
+jobs:
+  cutover:
+    if: github.ref == 'refs/heads/production-v99-release-ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROD_GAS_ID: '1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn'
+      BASE_SHA: 'd97b961046a050cb42de41cad54dc1fcfd0b0951'
+      APPROVED_SHA: 'b1a3fc2611f8c2f242ca3cc5b8ced5f513e44b25'
+      PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Verify candidate ancestry, unchanged application and migration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          test "$(git rev-parse refs/remotes/origin/main)" = "$BASE_SHA"
+          git merge-base --is-ancestor "$APPROVED_SHA" HEAD
+          git diff --exit-code "$APPROVED_SHA" HEAD -- app.js live-client.js gas index.html styles.css sw.js japanese-reading.js receipt-chatgpt-import.js receipt-review-model.js scripts/build-production.mjs scripts/build-production-gas.mjs
+          node tests/production-v99-owner-apply.mjs
+          node tests/production-gas-bundle.mjs
+          node tests/production-build.mjs
+          if [ -f scripts/production-v99-owner-confirmed.txt ]; then
+            test "$(cat scripts/production-v99-owner-confirmed.txt)" = PRODUCTION_V99_READY
+            echo 'MODE=finish' >> "$GITHUB_ENV"
+          else
+            echo 'MODE=prepare' >> "$GITHUB_ENV"
+          fi
+      - name: Pull and identify existing production GAS
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs=require('fs'),path=require('path'),e=process.env;
+          if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{25,120}\/exec$/.test(e.PROD_GAS_EXEC_URL||''))
+            throw Error('PRODUCTION_EXEC_MISSING');
+          const target=e.PROD_GAS_EXEC_URL.match(/\/s\/([^/]+)\/exec$/)[1];
+          if(target==='AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ')
+            throw Error('TRIAL_ENDPOINT_REFUSED');
+          const auth=JSON.parse(e.CLASPRC_JSON||'null');
+          if(!auth||typeof auth!=='object')throw Error('CLASP_AUTH_REQUIRED');
+          fs.writeFileSync(path.join(e.HOME,'.clasprc.json'),e.CLASPRC_JSON,{mode:0o600});
+          for(const sub of ['remote','stage','verify','final','final-verify']){
+            const dir=path.join(e.RUNNER_TEMP,'prod-v99',sub);
+            fs.mkdirSync(dir,{recursive:true});
+            fs.writeFileSync(path.join(dir,'.clasp.json'),JSON.stringify({scriptId:e.PROD_GAS_ID,rootDir:'.'}));
+          }
+          NODE
+          cd "$RUNNER_TEMP/prod-v99/remote"
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments "$PROD_GAS_ID" > "$RUNNER_TEMP/prod-v99-deployments.txt"
+          target="$(node -e 'process.stdout.write(process.env.PROD_GAS_EXEC_URL.match(/\/s\/([^/]+)\/exec$/)[1])')"
+          grep -Fq "$target" "$RUNNER_TEMP/prod-v99-deployments.txt"
+      - name: Verify remote source against known v94 production bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/prod-v99"
+          git worktree add --detach "$root/old-src" "$BASE_SHA"
+          node "$root/old-src/scripts/build-production-gas.mjs" "$root/old"
+          cp "$root/remote/appsscript.json" "$root/old/appsscript.json"
+          node - <<'NODE'
+          const fs=require('fs'),path=require('path'),e=process.env,r=path.join(e.RUNNER_TEMP,'prod-v99');
+          const norm=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trim();
+          const read=(dir,name)=>norm(fs.readFileSync(path.join(dir,name),'utf8'));
+          const names=fs.readdirSync(path.join(r,'remote')).filter(n=>!n.startsWith('.')).sort();
+          const wanted=(e.MODE==='finish'?['Api.js','Setup.js','ProductionV99Owner.js','appsscript.json']:['Api.js','Setup.js','appsscript.json']).sort();
+          if(JSON.stringify(names)!==JSON.stringify(wanted))throw Error('UNRECOGNIZED_REMOTE_LAYOUT');
+          for(const file of ['Api','Setup'])
+            if(read(path.join(r,'remote'),file+'.js')!==read(path.join(r,'old'),file+'.gs'))
+              throw Error('UNRECOGNIZED_PRODUCTION_SOURCE:'+file);
+          if(e.MODE==='finish'&&read(path.join(r,'remote'),'ProductionV99Owner.js')!==norm(fs.readFileSync('scripts/production-v99-owner-apply.gs','utf8')))
+            throw Error('OWNER_MIGRATION_SOURCE_CHANGED');
+          if(!read(path.join(r,'remote'),'Api.js').includes("const KURASHI_AUTH_MODE = 'temporary-household';"))
+            throw Error('PRODUCTION_AUTH_MODE_CHANGED');
+          NODE
+      - name: Back up verified old GAS source
+        if: env.MODE == 'prepare'
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-v99-old-source-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/prod-v99/remote/Api.js
+            ${{ runner.temp }}/prod-v99/remote/Setup.js
+            ${{ runner.temp }}/prod-v99/remote/appsscript.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Stage owner-only migration without updating Web App
+        if: env.MODE == 'prepare'
+        shell: bash
+        run: |
+          set -euo pipefail
+          r="$RUNNER_TEMP/prod-v99"
+          cp "$r/remote/"{Api.js,Setup.js,appsscript.json} "$r/stage/"
+          cp scripts/production-v99-owner-apply.gs "$r/stage/ProductionV99Owner.gs"
+          cd "$r/stage"
+          npx --yes @google/clasp@3 push --force
+          cd "$r/verify"
+          npx --yes @google/clasp@3 pull
+          cd "$GITHUB_WORKSPACE"
+          node - <<'NODE'
+          const fs=require('fs'),path=require('path'),r=path.join(process.env.RUNNER_TEMP,'prod-v99');
+          const read=(d,f)=>fs.readFileSync(path.join(r,d,f),'utf8').replace(/\r\n/g,'\n').trim();
+          const names=fs.readdirSync(path.join(r,'verify')).filter(n=>!n.startsWith('.')).sort();
+          if(JSON.stringify(names)!==JSON.stringify(['Api.js','ProductionV99Owner.js','Setup.js','appsscript.json'].sort()))
+            throw Error('STAGED_LAYOUT_INVALID');
+          for(const f of ['Api.js','Setup.js','appsscript.json'])
+            if(read('verify',f)!==read('remote',f))throw Error('STAGED_OLD_SOURCE_CHANGED:'+f);
+          if(read('verify','ProductionV99Owner.js')!==read('stage','ProductionV99Owner.gs'))throw Error('STAGED_OWNER_SOURCE_CHANGED');
+          NODE
+          echo 'Owner preparation verified. Existing Web App unchanged. Run kurashiProductionV99OwnerApply in the existing production GAS editor.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Deploy verified v99 production API to existing deployment
+        if: env.MODE == 'finish'
+        shell: bash
+        run: |
+          set -euo pipefail
+          r="$RUNNER_TEMP/prod-v99"
+          node scripts/build-production-gas.mjs "$r/final"
+          cp "$r/remote/appsscript.json" "$r/final/appsscript.json"
+          cd "$r/final"
+          npx --yes @google/clasp@3 push --force
+          cd "$r/final-verify"
+          npx --yes @google/clasp@3 pull
+          cd "$GITHUB_WORKSPACE"
+          node scripts/verify-final-production-gas.mjs "$r/final" "$r/final-verify"
+          cd "$r/final"
+          target="$(node -e 'process.stdout.write(process.env.PROD_GAS_EXEC_URL.match(/\/s\/([^/]+)\/exec$/)[1])')"
+          npx --yes @google/clasp@3 update-deployment "$target"
+          npx --yes @google/clasp@3 list-deployments "$PROD_GAS_ID" > "$r/deployments-after.txt"
+          grep -Fq "$target" "$r/deployments-after.txt"
+      - name: Verify migrated production bootstrap, never log private rows
+        if: env.MODE == 'finish'
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/prod-v99/bootstrap.json"
+          curl --fail --silent --show-error --location --max-time 60 \
+            -H 'Content-Type: text/plain;charset=utf-8' \
+            --data '{"action":"bootstrap","payload":{}}' "$PROD_GAS_EXEC_URL" > "$file"
+          node scripts/verify-production-bootstrap.mjs "$file"
+          node - "$file" <<'NODE'
+          const fs=require('fs'),x=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),d=x.data;
+          if(x.ok!==true||d.household_flat_ready!==true)throw Error('PRODUCTION_V99_MIGRATION_NOT_READY');
+          if(d.retail_chains.some(x=>!Object.hasOwn(x,'deleted_at')))throw Error('RETAIL_SCHEMA_NOT_READY');
+          const active=d.household_items.filter(x=>!x.deleted_at).map(x=>Number(x.sort_order)).sort((a,b)=>a-b);
+          if(active.some((v,i)=>v!==i+1))throw Error('FLAT_ORDER_NOT_READY');
+          console.log('PRODUCTION_V99_GAS_READY: actual bootstrap verified');
+          NODE
+          echo 'Verified existing production GAS /exec. Main was not changed; fast-forward approved candidate separately.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean private temporary files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$HOME/.clasprc.json" "$RUNNER_TEMP/prod-v99-deployments.txt"
+          rm -rf "$RUNNER_TEMP/prod-v99"
