@@ -1,0 +1,24 @@
+name: Verify v1 sync compatibility offline
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths:
+      - 'scripts/build-production-v1-sync-compat.mjs'
+      - 'tests/production-v1-sync-compat.mjs'
+      - '.github/workflows/v1-sync-compat-offline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test pure builders and in-memory v1 recovery
+        run: node tests/production-v1-sync-compat.mjs
