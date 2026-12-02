@@ -31,13 +31,16 @@ const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA',{});
 function fixture(code) {
   const db=Object.fromEntries(Object.entries(schema).map(([name,heads])=>[name,[Array.from(heads)]]));
   db.households.push(['household-one','くらしストック',1,'']);
-  db.categories.push([0,'飲食',1],[1,'キッチン',2],[2,'洗面・風呂',3],[3,'洗濯・掃除',4],[4,'その他',5]);
+  db.categories.push([0,'食品・飲料',1],[1,'キッチン',3],[2,'洗面・風呂',4],[3,'洗濯・掃除',5],[4,'その他',6],[5,'調味料',2]);
   let uuid=0,locked=false,failAfterWrites=null,failAfterSheet='household_items';
   const sheet=name=>({
     getLastRow:()=>db[name].length,
+    getLastColumn:()=>Math.max(...db[name].map(row=>row.length)),
+    getMaxColumns:()=>Math.max(26,...db[name].map(row=>row.length)),
     getRange:(start,col,count,width)=>({
       getValues:()=>Array.from({length:count},(_,i)=>Array.from(
         {length:width},(_,j)=>db[name][start+i-1]?.[col+j-1]??'')),
+      setNumberFormat:format=>assert.equal(format,'@'),
       setValues:matrix=>matrix.forEach((row,i)=>{
         if(name===failAfterSheet&&failAfterWrites!==null){
           if(failAfterWrites===0){
@@ -88,11 +91,15 @@ function fixture(code) {
   }};
 }
 
-// Old trial sheet: only add the two empty trailing candidate columns.
+// Old trial sheet: reject missing columns without any read-side mutation.
 const extensionFixture=fixture(api);
 extensionFixture.db.record_items[0].splice(-2);
-assert.equal(extensionFixture.call('bootstrap').ok,true);
-assert.deepEqual(extensionFixture.db.record_items[0].slice(-2),['package_quantity_candidate','package_unit_candidate']);
+assert.equal(extensionFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(extensionFixture.db.record_items[0].length,14);
+const extraFixture=fixture(api);
+extraFixture.db.products[0].push('legacy_column');
+assert.equal(extraFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(extraFixture.db.products[0].at(-1),'legacy_column');
 const collisionFixture=fixture(api);
 collisionFixture.db.record_items[0].splice(-2);
 collisionFixture.db.record_items.push(Array(14).fill('').concat('existing data'));
@@ -127,11 +134,12 @@ assert.equal(temp.db.household_items.length,2,'one item, not two');
 assert.equal(temp.db.processed_operations.length,3,'two successful operations');
 
 
+const legacyCategories=fixture(api);
+legacyCategories.db.categories.splice(1,6,[0,'飲食',1],[1,'キッチン',2],[2,'洗面・風呂',3],[3,'洗濯・掃除',4],[4,'その他',5]);
+assert.equal(legacyCategories.call('bootstrap').error.code,'SCHEMA_ERROR','legacy categories require an explicit migration');
+assert.equal(legacyCategories.db.categories[1][1],'飲食','bootstrap never renames categories');
 const groupFixture=fixture(api);
-const migrated=groupFixture.call('bootstrap');
-assert.equal(migrated.ok,true,'legacy five-category workbook migrates without resetting user data');
-assert.equal(migrated.data.categories.length,6,'new seasoning category available');
-assert.equal(migrated.data.categories[0].name,'食品・飲料','existing category ID is renamed in place');
+assert.equal(groupFixture.call('bootstrap').data.categories.length,6);
 const vegetable=groupFixture.call('item.create',{name:'袋',sub_name:'野菜用',category_id:1},
  'op-sub-vegetable-abcdefghijkl').data.entity;
 const garbage=groupFixture.call('item.create',{name:'袋',sub_name:'生ごみ用',category_id:1},
