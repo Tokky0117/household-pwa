@@ -228,7 +228,7 @@ assert.deepEqual(mixedOrder.map(itemId=>Number(reordered.find(x=>x.household_ite
 
 assert.ok(!api.includes('kurashiAuthenticate_'),'unused Google authentication code is absent from v2 API');
 
-assert.ok(client.includes('authRequired=true'),'client supports auth restoration');
+assert.ok(!client.includes('authRequired'),'retired authentication mode is absent');
 assert.ok(client.includes("document.addEventListener('DOMContentLoaded'"),'automatic initial load');
 assert.ok(client.includes('kurashi-stock-operations-v1'),'durable IndexedDB queue');
 assert.ok(!app.includes('Googleログイン一時停止中'),'Temporary auth mode does not display obsolete login-paused guidance');
@@ -348,7 +348,7 @@ const v2Fetch=async(url,options)=>{
 };
 const v2Session=appSession(v2Factory,v2Fetch);
 await waitFor(()=>v2Session.window.KurashiLive.state().loaded,'v2 bootstrap');
-const v2Local=await v2Session.window.KurashiLive.save('item.create',{name:'端末追加',category_id:4,sub_name:'試験'});
+const v2Local=await v2Session.window.KurashiLive.save('item.create',{name:'端末追加 ／ 試験'});
 await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 create queue drained');
 assert.deepEqual(v2Sent.find(req=>req.action==='item.create').payload,{name:'端末追加 ／ 試験'});
 const v2Saved=v2.call('bootstrap').data.household_items.find(x=>x.name==='端末追加 ／ 試験');
@@ -357,7 +357,7 @@ await v2Session.window.KurashiLive.save('item.update',{household_item_id:v2Saved
 await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 edit queue drained');
 assert.ok(v2.call('bootstrap').data.household_items.some(x=>x.name==='端末更新'));
 const v2Ids=v2.call('bootstrap').data.household_items.slice().reverse().map(x=>x.household_item_id);
-await v2Session.window.KurashiLive.reorderItems(-1,v2Ids);
+await v2Session.window.KurashiLive.reorderItems(v2Ids);
 await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 reorder queue drained');
 assert.equal(Object.hasOwn(v2Sent.find(req=>req.action==='item.reorder').payload,'category_id'),false);
 assert.equal(v2Sent.find(req=>req.action==='item.reorder').schema_version,2);
@@ -646,7 +646,7 @@ assert.deepEqual(displayed(f),order2,'server reorder and PWA order agree after r
 // Response loss AFTER server completed the entire reorder: exact-ID replay.
 loseOneWriteResponse=true;
 const order3=[id,extraA.data.entity.household_item_id,extraB.data.entity.household_item_id];
-await f.window.KurashiLive.reorderItems(-1,order3);
+await f.window.KurashiLive.reorderItems(order3);
 await waitFor(()=>f.window.KurashiLive.state().queued===1 &&
  temp.call('bootstrap').data.household_items.find(x=>x.household_item_id===order3[0]).sort_order===1,
  'server committed reorder but response was dropped');
@@ -748,7 +748,7 @@ const remaining=[...pendingCreate.window.document.querySelectorAll('.swipe-item[
  .filter(row=>row.dataset.itemId!==fresh.household_item_id)
  .map(row=>row.dataset.itemId);
 const wanted=[fresh.household_item_id,...remaining];
-await pendingCreate.window.KurashiLive.reorderItems(-1,wanted);
+await pendingCreate.window.KurashiLive.reorderItems(wanted);
 assert.equal(pendingCreate.window.KurashiLive.state().queued,2,
  'unsynced creation and reorder are two separately durable commands');
 assert.deepEqual(displayed(pendingCreate),wanted,

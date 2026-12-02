@@ -193,8 +193,8 @@ doc.querySelector=oldQuerySelector;ctx.window.innerHeight=oldViewport;
 
 const preservedItems=ui.getItems();
 ui.setItems([...preservedItems,
- {id:'bag-vegetable',name:'袋',subName:'野菜用',category:1,inStock:true,hidden:false,order:100,version:1},
- {id:'bag-garbage',name:'袋',subName:'生ごみ用',category:1,inStock:false,hidden:false,order:101,version:1}]);
+ {id:'bag-vegetable',name:'袋 ／ 野菜用',inStock:true,hidden:false,order:100,version:1},
+ {id:'bag-garbage',name:'袋 ／ 生ごみ用',inStock:false,hidden:false,order:101,version:1}]);
 const flat=ui.listView();
 assert.ok(flat.includes('data-item-id="bag-vegetable"')&&flat.includes('data-item-id="bag-garbage"'));
 assert.ok(!flat.includes('data-group-toggle=')&&!flat.includes('class="cathead"'));
@@ -344,10 +344,7 @@ assert.equal(syncCase({error:'通信できません'}).label,'同期できませ
  'Error state is never mistaken for connected merely because loaded=true');
 assert.equal(syncCase({syncing:true}).label,'同期中…',
  'Active queue flush is distinguished from prior completion');
-assert.equal(syncCase({loginRequired:true,signedIn:false,queued:3}).label,'Googleログインが必要です',
- 'Authentication requirement remains actionable');
-assert.ok(syncCase({loginRequired:true,signedIn:false,queued:3}).note.includes('3件'),
- 'Pending local operations remain visible while signed out');
+assert.equal(syncCase({queued:3,error:'旧データ構造の未反映操作があります'}).label,'未反映の操作 3件');
 assert.equal(ui.settingsLastSyncText(0),'','No invented last-sync time');
 assert.equal(ui.settingsLastSyncText(NaN),'','Invalid timestamps are omitted');
 assert.match(ui.settingsLastSyncText(Date.UTC(2026,10,8,9,0)),/2026/,
@@ -587,7 +584,7 @@ ui.setScanDraft(null);
 const month=ui.demoRecords[0].record_date.slice(0,7);
 assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:'2026-02-31',quantity:1,amount:123,productId:''}),'Invalid calendar date rejected');
 assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:1,amount:'',productId:''}),'Empty amount cannot silently become zero');
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:1,amount:123,productId:'',category:'99'}),'Invalid category rejected');
+assert.ok(!source.includes('const CATS='),'retired category metadata is absent');
 assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:.35,amount:123,productId:''}),'Fractional weight not misread as count');
 assert.ok(ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:ui.demoRecords[0].record_date,quantity:2,amount:476,productId:'',category:''}),'Unmatched receipt can be stored locally');
 assert.equal(ui.allPreviewRecords().length,ui.demoRecords.length+1,'Saved header in preview storage');
@@ -2190,7 +2187,7 @@ assert.ok(ui.receiptScanView().includes('class="ui-date-control"')&&
 
 // KS-008: 120g versus 50g versus unknown quantity under one household item.
 ui.setItems([...ui.getItems(),{id:'demo-wakame',
- name:'わかめ',subName:'',category:0,inStock:true,hidden:false,order:999,version:1}]);
+ name:'わかめ',inStock:true,hidden:false,order:999,version:1}]);
 ui.catalogue().products.push(
  {id:'test-wakame120',name:'三陸カットわかめ120g',packageQuantity:120,packageUnit:'g',
   householdItemId:'demo-wakame',householdItemOrder:1,aliases:[]},

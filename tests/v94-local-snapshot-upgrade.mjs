@@ -39,6 +39,11 @@ const converted={
   product_name_candidate:x.suggested_product_name,candidate_match_type:x.suggestion_kind}))
 };
 delete converted.item_groups;delete converted.stores;delete converted.product_aliases;
+const v2={...converted,schema_version:2};
+delete v2.categories;
+v2.household_items=converted.household_items.map(({sub_name,category_id,normalized_name,item_group_id,...row})=>({...row,name:row.name+(sub_name?' ／ '+sub_name:'')}));
+v2.products=converted.products.map(({normalized_name,item_group_id,item_group_order,...row})=>row);
+v2.retail_chains=converted.retail_chains.map(({normalized_name,...row})=>row);
 const frozen=JSON.parse(JSON.stringify(oldBase));
 function open(db,name){
  return new Promise((resolve,reject)=>{const q=db.open(name,1);
@@ -53,7 +58,7 @@ function idbTxn(db,mode,key,val){
   tx.oncomplete=()=>{if(mode==='readwrite')resolve(true)};
   tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});
 }
-async function makeEnvironment({pending=false,localOnly=false,serverOld=false,serverBroken=false}={}){
+async function makeEnvironment({pending=false,localOnly=false,serverOld=false,serverBroken=false,legacyQueue=false}={}){
  const dom=new JSDOM('<!doctype html><html><body></body></html>',{
   url:'https://tokky0117.github.io/household-pwa/previews/preview-v94-schema-names/',
   runScripts:'outside-only'
@@ -62,8 +67,8 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
  w.indexedDB=new IDBFactory();
  w.crypto.randomUUID=()=>'test-uuid';
  const db=await open(w.indexedDB,'kurashi-stock-operations-v1');
- const source={base:JSON.parse(JSON.stringify(oldBase)),
-  queue:pending?[{id:'op-v46',kind:'create',name:'未送信',category_id:0}]:[],
+ const source={base:JSON.parse(JSON.stringify(legacyQueue?converted:oldBase)),
+  queue:(pending||legacyQueue)?[{id:'op-v46',kind:'create',name:'未送信',category_id:0}]:[],
   blocked:null,productIdMap:{},recordIdMap:{},recordItemIdMap:{}};
  if(!localOnly)await idbTxn(db,'readwrite','primary',source);
  else w.localStorage.setItem('kurashi-new-confirmed-snapshot-v1',JSON.stringify(source.base));
@@ -73,7 +78,7 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
   assert.equal(JSON.parse(params.body).action,'bootstrap');
   fetches++;
   return {ok:true,text:async()=>JSON.stringify({ok:true,data:serverOld?oldBase:
-    serverBroken?{...converted,household_items:[{...converted.household_items[0],version:''}]}:converted})};
+    serverBroken?{...v2,household_items:[{...v2.household_items[0],version:''}]}:v2})};
  };
  w.eval(client);
  return {w,db,source,fetches:()=>fetches,close:()=>{db.close();w.close()}};
@@ -93,6 +98,9 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
   assert.ok(stored.base.household_items&&stored.base.retail_chains);
   assert.equal(stored.base.record_items[0].linked_product_id,'product1');
   assert.equal(stored.base.receipt_name_mappings[0].auto_match_product_id,'product1');
+  assert.equal(stored.base.schema_version,2);
+  assert.equal(stored.base.household_items[0].name,'袋 ／ 生ごみ用');
+  assert.ok(await idbTxn(e.db,'readonly','workspace-v1-backup-before-v2'));
   assert.deepEqual(frozen,oldBase,'fixture values never modified');
  }finally{e.close()}
 }
@@ -130,6 +138,19 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
   assert.equal(await e.w.KurashiLive.load(),false,'a malformed v94 server row fails safely');
   assert.equal(e.w.KurashiLive.state().error,'SERVER_DATA_INVALID:household_items.rows');
   assert.equal(e.w.KurashiLive.state().queued,0);
+ }finally{e.close()}
+}
+{
+ const e=await makeEnvironment({legacyQueue:true});
+ try{
+  assert.equal(await e.w.KurashiLive.load(),false);
+  const until=Date.now()+3000;
+  while(!e.w.KurashiLive.state().blocked&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  assert.equal(e.w.KurashiLive.state().blocked,true);
+  assert.equal(e.fetches(),0,'legacy queue is not sent to v2');
+  assert.deepEqual((await idbTxn(e.db,'readonly','primary')).queue,e.source.queue);
+  await assert.rejects(()=>e.w.KurashiLive.save('item.create',{name:'新規操作'}),/最新のデータ構造で同期/);
+  assert.deepEqual((await idbTxn(e.db,'readonly','primary')).queue,e.source.queue);
  }finally{e.close()}
 }
 const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
