@@ -27,7 +27,7 @@ jobs:
           printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
           cp diagnostics/SchemaAudit.gs "$RUNNER_TEMP/audit.js"
           node --check "$RUNNER_TEMP/audit.js"
-          for target in trial production; do
+          for target in trial; do
             case "$target" in
               trial) id=1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci ;;
               production) id=1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn ;;
