@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.42';
+const APP_VERSION='0.99.43';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -291,7 +291,9 @@ function openRecordEntry(kind,recordId=null){
      productId:x.linked_product_id||'',manuallyLinked:!!x.linked_product_id,issues:[],
      ...(x.product_name_candidate?{productSuggestion:{
       existingName:x.candidate_match_type==='existing'?x.product_name_candidate:null,
-      newName:x.candidate_match_type==='new'?x.product_name_candidate:null
+      newName:x.candidate_match_type==='new'?x.product_name_candidate:null,
+      packageQuantity:x.package_quantity_candidate===''?null:x.package_quantity_candidate??null,
+      packageUnit:x.package_unit_candidate||null
      }}:{})}))};
    if(r.record_type==='receipt'&&scanDraft.items.length&&scanDraft.items.every(it=>it.productId&&!it.name&&!it.ocrRawName&&!it.productSuggestion&&!it.savedUnknownSuggestion)){
     scanDraft.productEntry=true;
@@ -392,7 +394,7 @@ function recordProductView(){
  const proposed=recordProductQuery;
  const current=product?'<section class="current-product-setting"><p>設定中の商品：'+esc(productTitle(product))+'</p>'+UI.textAction({label:'商品設定を解除',action:'recordProductUnlink',arrow:false})+'</section>':'';
  const fields=productRegistrationFields({name:proposed,nameId:'record-product-name',quantityId:'record-product-quantity',unitId:'record-product-unit',
-  candidates:candidateSection('record-product-results',recordProductChoices())});
+  candidates:candidateSection('record-product-results',recordProductChoices()),suggestion:{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate}});
  return productFullEditor({title:'商品を設定',subtitle:aliasNameFor(line)||'明細名なし',formId:'recordProductCreateForm',fields,submitLabel:'新規登録する',extra:current,disabled:recordProductSaving});
 }
 function openRecordProductPicker(id){
@@ -3064,6 +3066,7 @@ function submitReceiptConfirmation(form,d){
    const suggestedName=String(candidate?.newName||candidate?.existingName||
     item.nameCandidate||item.inferredName||item.savedUnknownSuggestion||'').trim();
    const suggestionKind=candidate?.newName?'new':candidate?.existingName?'existing':'';
+   const hasCapacity=!!suggestedName&&window.KurashiProductPackage?.valid(candidate?.packageQuantity,candidate?.packageUnit);
    // Exact product matches used to trigger one record.item.link request per
    // row AFTER record.create. Commit the same match in record.create instead.
    // Preserve an explicit "商品未照合にする" choice and never use AI guesses.
@@ -3076,6 +3079,7 @@ function submitReceiptConfirmation(form,d){
     raw_name:verified?'':String(item.ocrRawName||'').trim(),
     ...(verified&&confirmedName?{non_ocr_name:confirmedName}:{}),
     ...(suggestedName?{product_name_candidate:suggestedName,candidate_match_type:suggestionKind}:{}),
+    ...(hasCapacity?{package_quantity_candidate:candidate.packageQuantity,package_unit_candidate:candidate.packageUnit}:{}),
     linked_product_id:scanDraft.recordType!=='price_tag'?
      (chosenProductId||matchedBeforeSave||null):
      String(d.get('product-'+i)||'')||null,
@@ -3661,7 +3665,7 @@ if(action==='recordBulkPreview'&&page==='recordDetail'&&!recordBulkSaving){
  const candidates=window.KurashiLive.previewBulkReceiptProducts(receiptId);
  if(!candidates.length)return;
  const names=candidates.map(row=>row.proposed_name+
-  '（'+(row.action==='existing'?'既存':'新規')+'）');
+  '（'+(row.action==='existing'?'既存':'新規'+(row.package_quantity!=null?'・'+row.package_quantity+row.package_unit:''))+'）');
  dialog={title:'商品名候補をまとめて登録しますか？',
   message:names.join('\n'),
   buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmRecordBulk',label:'まとめて登録'}],

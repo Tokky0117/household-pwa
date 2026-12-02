@@ -16,6 +16,7 @@
 | OCR辞書への参照 | `record_items.receipt_name_id` | 元のレシート読み取り名を辞書から参照 |
 | OCR以外の明細名 | `record_items.non_ocr_name` | 手入力や写真再構築時の印字明細名。OCR原文ではない |
 | 生成AI候補 | `product_name_candidate`, `candidate_match_type` | 未確定の登録候補と `existing/new/空` の区分 |
+| 内容量候補 | `record_items.package_quantity_candidate`, `package_unit_candidate` | AI解析の未確定内容量。商品マスタの確定値とは独立。v0.99.43で末尾2列を追加 |
 | 明細小計 | `record_items.line_total_tax_included` | **購入数量分の税込合計**。1個単価ではない |
 | 記録種別 | `records.record_type` | `receipt`（レシート）／`price_tag`（値札） |
 
@@ -44,3 +45,6 @@
 ## 反映前の検証必須
 
 同じ店舗・OCR名の紐付け変更と履歴の独立性、レシート保存・編集・削除・再送・未送信キュー復旧・価格比較・2端末間同期をテストする。**CI成功と、試作Sheets/GASの同期切替を両方確認するまで本番反映禁止。**
+
+
+v0.99.42以降、購入日はSheetsのカレンダー日付（ブックのタイムゾーン）を `YYYY-MM-DD` に正規化し、監査日時はISO UTCに統一して操作履歴と比較する。v0.99.43の候補列は既存の空の末尾2列に限って追加し、未確定候補は登録時に参照する。既存商品の確定内容量は自動更新しない。

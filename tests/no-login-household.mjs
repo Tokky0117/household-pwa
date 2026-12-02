@@ -88,6 +88,23 @@ function fixture(code) {
   }};
 }
 
+// Old trial sheet: only add the two empty trailing candidate columns.
+const extensionFixture=fixture(api);
+extensionFixture.db.record_items[0].splice(-2);
+assert.equal(extensionFixture.call('bootstrap').ok,true);
+assert.deepEqual(extensionFixture.db.record_items[0].slice(-2),['package_quantity_candidate','package_unit_candidate']);
+const collisionFixture=fixture(api);
+collisionFixture.db.record_items[0].splice(-2);
+collisionFixture.db.record_items.push(Array(14).fill('').concat('existing data'));
+assert.equal(collisionFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(collisionFixture.db.record_items[0].length,14);
+const packageModel=vm.createContext({});
+vm.runInContext(packageCode,packageModel);
+const pkg=packageModel.KurashiProductPackage;
+assert.equal(pkg.candidate('商品',{packageQuantity:1440,packageUnit:'g'}).quantity,1440);
+assert.equal(pkg.candidate('80GX18',{packageQuantity:1440,packageUnit:'g'}).quantity,1440);
+assert.equal(pkg.assess('500g',{packageQuantity:600,packageUnit:'g'}).conflict,true);
+assert.equal(pkg.assess('1kg',{packageQuantity:1000,packageUnit:'g'}).conflict,false);
 const temp=fixture(api);
 const aliasText=(f,line)=>line.non_ocr_name||line.raw_name||f.call('bootstrap').data.receipt_name_mappings.find(a=>
  a.receipt_name_id===line.receipt_name_id)?.ocr_name||'';
@@ -1786,9 +1803,9 @@ const bulkSaved=temp.call('record.create',{
  record_type:'receipt',chain_id:temp.call('bootstrap').data.retail_chains[0].chain_id,record_date:'2026-11-10',
  items:[
   {non_ocr_name:'一括候補明細 A',quantity:1,line_total_tax_included:101,
-   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new'},
+   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new',package_quantity_candidate:1440,package_unit_candidate:'g'},
   {non_ocr_name:'一括候補明細 B',quantity:1,line_total_tax_included:102,
-   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new'},
+   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new',package_quantity_candidate:1440,package_unit_candidate:'g'},
   {non_ocr_name:'一括候補明細 C',quantity:1,line_total_tax_included:103,
    product_name_candidate:'一括既存商品テスト',candidate_match_type:'existing'},
   {non_ocr_name:'一括除外明細 D',quantity:1,line_total_tax_included:104,
@@ -1799,6 +1816,8 @@ const bulkSaved=temp.call('record.create',{
  ].map(line=>({raw_name:'',linked_product_id:null,...line}))
 },'op-bulk-new-receipt-abcdefghijklmn');
 assert.equal(bulkSaved.ok,true);
+assert.equal(bulkSaved.data.items[0].package_quantity_candidate,1440);
+assert.equal(bulkSaved.data.items[0].package_unit_candidate,'g');
 const bulkRecordId=bulkSaved.data.record.record_id;
 let bulkBatchSession=appSession(new IDBFactory());
 await waitFor(()=>bulkBatchSession.window.KurashiLive.state().loaded&&
@@ -1829,6 +1848,8 @@ const afterBulk=temp.call('bootstrap').data;
 assert.equal(afterBulk.products.filter(x=>x.name==='一括新規商品テスト').length,1,
  'two identical new ChatGPT suggestions create one product master');
 const createdBulkProduct=afterBulk.products.find(x=>x.name==='一括新規商品テスト');
+assert.equal(createdBulkProduct.package_quantity,1440,'AI capacity survives persisted receipt and bulk product registration');
+assert.equal(createdBulkProduct.package_unit,'g');
 const bulkLines=afterBulk.record_items.filter(x=>x.record_id===bulkRecordId)
  .sort((a,b)=>a.line_order-b.line_order);
 assert.equal(bulkLines[0].linked_product_id,createdBulkProduct.product_id);

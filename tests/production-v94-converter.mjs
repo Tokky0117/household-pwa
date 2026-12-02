@@ -15,7 +15,8 @@ assert.doesNotMatch(converter,/SpreadsheetApp|DriveApp|PropertiesService|LockSer
 // the historical converter or production cutover artifacts.
 const trialExtension=Array.from(newSpec.retail_chains).pop();
 assert.equal(trialExtension,'deleted_at');
-const historicalSpec={...newSpec,retail_chains:Array.from(newSpec.retail_chains).slice(0,-1)};
+assert.deepEqual(Array.from(newSpec.record_items).slice(-2),['package_quantity_candidate','package_unit_candidate']);
+const historicalSpec={...newSpec,retail_chains:Array.from(newSpec.retail_chains).slice(0,-1),record_items:Array.from(newSpec.record_items).slice(0,-2)};
 assert.equal(JSON.stringify(historicalSpec),JSON.stringify(targetSpec),
   'Historical v94 converter matches the schema before the trial-only store deletion field');
 const arr=x=>Array.from(x);

@@ -418,16 +418,24 @@ function kurashiSheet_(name,book) {
   if (!headers || !sheet) kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
   const actual = sheet.getRange(1,1,1,headers.length).getValues()[0];
   if (JSON.stringify(actual) !== JSON.stringify(headers)) {
-    // Only known non-receipt master trailing headers may be appended.
+    // Only explicitly supported trailing headers may be appended; never overwrite existing values.
     const first=headers.findIndex((h,i)=>actual[i]!==h);
     const extension=headers.length-first;
     const allowed=name==='household_items'?extension===1:
       name==='receipt_name_mappings'?extension===1:
       name==='retail_chains'?first===7&&extension===1:
+      name==='record_items'?first>=14&&first<=15:
       false;
     if(first<0||!allowed||actual.slice(first).some(value=>value!==''))
       kurashiFail_('SCHEMA_ERROR','保存先の列構成が不正です');
-    for(let i=first;i<headers.length;i++)
+    if(name==='record_items'){
+      const rows=sheet.getLastRow();
+      const tail=sheet.getRange(1,first+1,rows,extension);
+      if(tail.getValues().some(row=>row.some(v=>v!==''))||
+         (tail.getFormulas&&tail.getFormulas().some(row=>row.some(v=>v!==''))))
+        kurashiFail_('SCHEMA_ERROR','内容量候補の追加先に既存データがあります');
+      sheet.getRange(1,first+1,1,extension).setValues([headers.slice(first)]);
+    }else for(let i=first;i<headers.length;i++)
       sheet.getRange(1,i+1,1,1).setValues([[headers[i]]]);
   }
   return sheet;
@@ -1350,7 +1358,7 @@ function kurashiPlanAlias_(raw,chainId,productId,index,newRows,updates,now){
 function kurashiRecordLineFields_(line) {
  if(!line||typeof line!=='object'||Array.isArray(line))kurashiFail_('BAD_REQUEST','明細の形式が不正です');
  const allowed=new Set(['raw_name','non_ocr_name','linked_product_id','quantity',
-  'line_total_tax_included','product_name_candidate','candidate_match_type']);
+  'line_total_tax_included','product_name_candidate','candidate_match_type','package_quantity_candidate','package_unit_candidate']);
  if(Object.keys(line).some(k=>!allowed.has(k))||
     !['raw_name','linked_product_id','quantity','line_total_tax_included']
       .every(k=>Object.prototype.hasOwnProperty.call(line,k)))
@@ -1359,7 +1367,12 @@ function kurashiRecordLineFields_(line) {
  const kind=line.candidate_match_type===undefined?'':line.candidate_match_type;
  if(typeof kind!=='string'||(name&&!['','existing','new'].includes(kind))||(!name&&kind!==''))
   kurashiFail_('BAD_REQUEST','商品名候補の形式が不正です');
- return {name,kind};
+ const quantity=line.package_quantity_candidate??null,unit=line.package_unit_candidate??null;
+ if((quantity===null)!==(unit===null)||quantity!==null&&
+    (!name||typeof quantity!=='number'||!Number.isFinite(quantity)||quantity<=0||quantity>100000||
+     Math.round(quantity*1000)!==quantity*1000||!['個','本','枚','g','kg','mL','L'].includes(unit)))
+  kurashiFail_('BAD_REQUEST','内容量候補の形式が不正です');
+ return {name,kind,quantity:quantity??'',unit:unit??''};
 }
 
 function kurashiCreateRecord_(user,payload,id){
@@ -1405,6 +1418,7 @@ function kurashiCreateRecord_(user,payload,id){
           record_id:recordId,line_order:n+1,receipt_name_id:receiptNameId,non_ocr_name:confirmed,
           linked_product_id:prod||'',quantity:qty,line_total_tax_included:amount,
           product_name_candidate:suggestion.name,candidate_match_type:suggestion.kind,
+          package_quantity_candidate:suggestion.quantity,package_unit_candidate:suggestion.unit,
           created_at:now,updated_at:now,version:1,deleted_at:''};
       });
       plan={status:'prepared',action,
@@ -1505,6 +1519,7 @@ function kurashiMutateRecord_(user,action,payload,id){
       linked_product_id:prod||'',quantity:line.quantity,
       line_total_tax_included:line.line_total_tax_included,
       product_name_candidate:suggestion.name,candidate_match_type:suggestion.kind,
+          package_quantity_candidate:suggestion.quantity,package_unit_candidate:suggestion.unit,
       created_at:now,updated_at:now,version:1,deleted_at:''};
     });
     next.chain_id=payload.chain_id;next.record_date=date;
@@ -1583,7 +1598,7 @@ function kurashiLinkRecordItem_(user,payload,id){
      sequence_no:kurashiSequence_(hid,book)};
    const now=new Date().toISOString();
    const entity={...before,linked_product_id:productId,
-    ...(productId?{product_name_candidate:'',candidate_match_type:''}:{}),
+    ...(productId?{product_name_candidate:'',candidate_match_type:'',package_quantity_candidate:'',package_unit_candidate:''}:{}),
     version:Number(before.version)+1,updated_at:now};
    plan={status:'prepared',action,before,entity,
     sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};

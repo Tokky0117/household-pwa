@@ -259,7 +259,7 @@
     op.items.forEach((line,i)=>snap.record_items.push({
      record_item_id:op.itemIds[i],record_id:op.clientId,line_order:i+1,
      receipt_name_id:receiptAlias(op.chainId,line.raw_name,op.itemIds[i]),non_ocr_name:line.non_ocr_name||'',
-     product_name_candidate:line.product_name_candidate||'',candidate_match_type:line.candidate_match_type||'',linked_product_id:line.linked_product_id||'',
+     product_name_candidate:line.product_name_candidate||'',candidate_match_type:line.candidate_match_type||'',package_quantity_candidate:line.package_quantity_candidate??'',package_unit_candidate:line.package_unit_candidate||'',linked_product_id:line.linked_product_id||'',
      quantity:line.quantity,line_total_tax_included:line.line_total_tax_included,
      version:1,deleted_at:''
     }));
@@ -274,7 +274,7 @@
     op.items.forEach((line,i)=>snap.record_items.push({
      record_item_id:op.itemIds[i],record_id:op.targetId,line_order:i+1,
      receipt_name_id:receiptAlias(op.chainId,line.raw_name,op.itemIds[i]),non_ocr_name:line.non_ocr_name||'',
-     product_name_candidate:line.product_name_candidate||'',candidate_match_type:line.candidate_match_type||'',linked_product_id:line.linked_product_id||'',
+     product_name_candidate:line.product_name_candidate||'',candidate_match_type:line.candidate_match_type||'',package_quantity_candidate:line.package_quantity_candidate??'',package_unit_candidate:line.package_unit_candidate||'',linked_product_id:line.linked_product_id||'',
      quantity:line.quantity,line_total_tax_included:line.line_total_tax_included,
      version:1,deleted_at:''
     }));
@@ -283,7 +283,7 @@
    if(op.kind==='record-item-link'){
     const line=snap.record_items.find(x=>x.record_item_id===op.targetId&&!x.deleted_at);
     if(line){line.linked_product_id=op.productId||'';
-     if(op.productId){line.product_name_candidate='';line.candidate_match_type=''}
+     if(op.productId){line.product_name_candidate='';line.candidate_match_type='';line.package_quantity_candidate='';line.package_unit_candidate=''}
      line.version=Number(line.version)+1}
     continue;
    }
@@ -787,6 +787,10 @@
    const confirmed=line.non_ocr_name===undefined?'':String(line.non_ocr_name||'').trim();
    const suggested=String(line.product_name_candidate||'').trim();
    const suggestionKind=String(line.candidate_match_type||'');
+   const packageQuantity=line.package_quantity_candidate??null,packageUnit=line.package_unit_candidate??null;
+   if((packageQuantity===null)!==(packageUnit===null)||packageQuantity!==null&&
+      (!suggested||!window.KurashiProductPackage?.valid(packageQuantity,packageUnit)))
+    throw Error('内容量候補を確認してください');
    if(suggested.length>120||/^[=+@\-]/.test(suggested)||
       /[\x00-\x1f\x7f<>]/.test(suggested)||
       (suggested&&!['','existing','new'].includes(suggestionKind))||
@@ -803,7 +807,8 @@
     throw Error('数量・税込金額を確認してください');
    return {raw_name:rawName,...(confirmed?{non_ocr_name:confirmed}:{}),linked_product_id:productId,
     quantity:line.quantity,line_total_tax_included:line.line_total_tax_included,
-    ...(suggested?{product_name_candidate:suggested,candidate_match_type:suggestionKind}:{})};
+    ...(suggested?{product_name_candidate:suggested,candidate_match_type:suggestionKind}:{}),
+    ...(packageQuantity!==null?{package_quantity_candidate:packageQuantity,package_unit_candidate:packageUnit}:{})};
   });
   return {id:operationId(),kind:'record-create',clientId:'local-'+uid(),
    chainId,recordType:kind,date,items:lines,
@@ -971,14 +976,31 @@
    if(exact.length>1||line.candidate_match_type==='existing'&&exact.length!==1)continue;
    // Similar but non-identical punctuation must be manually resolved, not created.
    if(!exact.length&&products.some(p=>receiptLooseKey(p.name)===receiptLooseKey(name)))continue;
+   const model=window.KurashiProductPackage;
+   const assessed=model?.assess(name,{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate})||{capacity:null,conflict:false};
+   if(assessed.conflict)continue;
+   const capacity=assessed.capacity;
+   const existingCapacity=exact.length&&model?.valid(Number(exact[0].package_quantity),exact[0].package_unit)?
+    {quantity:Number(exact[0].package_quantity),unit:exact[0].package_unit}:null;
+   if(existingCapacity&&capacity&&!model.equivalent(existingCapacity,capacity))continue;
    const kind=exact.length?'existing':created.has(key)?'reuse':'new';
    if(!exact.length)created.add(key);
    candidates.push({record_item_id:line.record_item_id,raw_name:line.non_ocr_name||
     snap.receipt_name_mappings.find(a=>a.receipt_name_id===line.receipt_name_id)?.ocr_name||'',
     proposed_name:name,candidate_match_type:line.candidate_match_type,action:kind,
-    product_id:exact[0]?.product_id||null});
+    product_id:exact[0]?.product_id||null,package_quantity:capacity?.quantity??null,package_unit:capacity?.unit??null});
   }
-  return candidates;
+  // Never reuse a same-name new master across different or unknown capacities.
+  const conflicts=new Set(),byName=new Map();
+  for(const row of candidates.filter(x=>!x.product_id)){
+   const key=receiptProductKey(row.proposed_name);
+   if(byName.has(key)){
+    const prior=byName.get(key),first={quantity:prior.package_quantity,unit:prior.package_unit},next={quantity:row.package_quantity,unit:row.package_unit};
+    if((first.quantity===null)!==(next.quantity===null)||first.quantity!==null&&
+       !window.KurashiProductPackage?.equivalent(first,next))conflicts.add(key);
+   }else byName.set(key,row);
+  }
+  return candidates.filter(row=>row.product_id||!conflicts.has(receiptProductKey(row.proposed_name)));
  }
  function previewBulkReceiptProducts(receiptId){
   return planBulkReceipt(workspace,receiptId);
@@ -1041,7 +1063,7 @@
     if(!productId){
      const key=receiptProductKey(row.proposed_name);
      if(!names.has(key)){
-      const capacity=window.KurashiProductPackage?.infer(row.proposed_name);
+      const capacity={quantity:row.package_quantity,unit:row.package_unit};
       const create=makeProductOperation('product.create',{
        name:row.proposed_name,household_item_id:null,
        package_quantity:capacity?.quantity??null,package_unit:capacity?.unit??null
