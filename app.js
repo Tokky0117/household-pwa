@@ -2241,7 +2241,7 @@ function settingsView(){
      </div>
     </div>`:''}
     ${s.queued?`<div class="formactions">${UI.button({label:'未反映の操作を確認・破棄',variant:'tertiary',action:'pendingOperationsReview'})}</div>`:''}
-    ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'secondary',action:'retryLive'})+'</div>':''}
+    ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'tertiary',action:'retryLive'})+'</div>':''}
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
    </section>
    <section class="settings-overview-section" aria-label="商品マスタ">
