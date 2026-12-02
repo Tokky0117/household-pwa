@@ -3,7 +3,7 @@ export function buildProductionV1Recovery(source){
   if(source.split(from).length!==2)throw Error('UNEXPECTED_V1_SOURCE: '+from.slice(0,70));
   source=source.replace(from,to);
  };
- replace("function kurashiSameSchemaRow_(name,a,b){\n  return KURASHI_NEW_SCHEMA[name].every(k=>String(a[k]??'')===String(b[k]??''));\n}",`// The v1 recovery journal serializes Sheets Date objects as ISO strings.
+ replace("function kurashiSameSchemaRow_(name,a,b){\n  return KURASHI_NEW_SCHEMA[name].every(k=>String(a[k]??'')===String(b[k]??''));\n}",String.raw`// The v1 recovery journal serializes Sheets Date objects as ISO strings.
 function kurashiV1DateCell_(name,key,value,book){
  const dateField=name==='records'&&key==='record_date';
  const instant=['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key);
