@@ -340,6 +340,53 @@ async function waitFor(test,description){
  while(Date.now()<limit){if(test())return;await pause(12)}
  throw Error('Timeout: '+description);
 }
+
+ // Exercise retry from a device with a durable operation held by a server fault,
+ // and bootstrap recovery from a separate device without a pending local queue.
+{
+ const syncServer=fixture(api);
+ const seed=syncServer.call('item.create',{name:'同期検証'},'op-sync-retry-seed-123456789').data.entity;
+ let refuse=true;
+ const requests=[];
+ const fetcher=async(url,options)=>{
+  const req=JSON.parse(options.body);requests.push(req);
+  const data=refuse&&req.action==='item.update'
+   ?{ok:false,error:{code:'RECOVERY_CONFLICT',message:'保存途中の行内容が一致しません'}}
+   :syncServer.call(req.action,req.payload,req.operation_id,req.id_token);
+  return {ok:true,text:async()=>JSON.stringify(data)};
+ };
+ const phone=appSession(new IDBFactory(),fetcher);
+ try{
+  await waitFor(()=>phone.window.KurashiLive.state().loaded,'retry test initial snapshot');
+  await phone.window.KurashiLive.toggleStock(seed.household_item_id);
+  await waitFor(()=>phone.window.KurashiLive.state().blocked&&!phone.window.KurashiLive.state().syncing,'retry test durable hold');
+  assert.equal(phone.window.KurashiLive.state().canRetry,true);
+  const first=requests.find(x=>x.action==='item.update');
+  assert.ok(first);
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  refuse=false;
+  await phone.window.KurashiLive.retry();
+  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'retry test queue drained');
+  const attempts=requests.filter(x=>x.action==='item.update');
+  assert.equal(attempts.length,2);
+  assert.deepEqual(attempts[1],attempts[0],'manual retry preserves operation ID and request payload');
+  assert.equal(syncServer.db.processed_operations.filter(r=>r[1]===first.operation_id).length,1);
+ }finally{phone.window.close()}
+ const another=syncServer.call('item.create',{name:'同期検証2'},'op-sync-retry-second-123456789').data.entity;
+ const old=syncServer.call('bootstrap').data.household_items;
+ const payload={household_item_ids:[another.household_item_id,seed.household_item_id],versions:[another,old.find(x=>x.household_item_id===seed.household_item_id)].map(x=>Number(x.version))};
+ syncServer.failItemWriteAfter(1);
+ assert.equal(syncServer.call('item.reorder',payload,'op-sync-retry-reorder-123456789').ok,false);
+ const beforeActions=requests.length;
+ const second=appSession(new IDBFactory(),fetcher);
+ try{
+  await waitFor(()=>second.window.KurashiLive.state().loaded&&!second.window.KurashiLive.state().busy,'separate device automatically recovers server journal');
+  assert.ok(requests.slice(beforeActions).some(x=>x.action==='sync.recover'));
+  assert.equal(second.window.KurashiLive.state().queued,0);
+  assert.equal(syncServer.call('bootstrap').ok,true);
+ }finally{second.window.close()}
+}
+
 const v2Sent=[],v2Factory=new IDBFactory();
 const v2Fetch=async(url,options)=>{
  const req=JSON.parse(options.body);v2Sent.push(req);
