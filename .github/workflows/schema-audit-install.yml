@@ -1,0 +1,54 @@
+name: Install schema audit helper
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths: ['.github/workflows/schema-audit-install.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-new-gas
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install helper in existing script heads only
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          cp diagnostics/SchemaAudit.gs "$RUNNER_TEMP/audit.js"
+          node --check "$RUNNER_TEMP/audit.js"
+          for target in trial production; do
+            case "$target" in
+              trial) id=1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci ;;
+              production) id=1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn ;;
+            esac
+            dir="$RUNNER_TEMP/audit-$target"
+            mkdir -p "$dir"
+            cd "$dir"
+            printf '{"scriptId":"%s","rootDir":"."}' "$id" > .clasp.json
+            npx --yes @google/clasp@3 pull
+            test -f appsscript.json
+            grep -q 'KURASHI_NEW_SCHEMA' ./*.js ./*.gs 2>/dev/null || grep -q 'KURASHI_NEW_SCHEMA' ./*.js 2>/dev/null
+            test ! -e SchemaAudit.js
+            test ! -e SchemaAudit.gs
+            if grep -q 'function kurashiAuditSchema' ./*.js ./*.gs 2>/dev/null; then exit 1; fi
+            cp -a "$dir" "$dir-before"
+            cp "$GITHUB_WORKSPACE/diagnostics/SchemaAudit.gs" SchemaAudit.js
+            npx --yes @google/clasp@3 push --force
+            npx --yes @google/clasp@3 pull
+            node -e 'const fs=require("fs");const norm=s=>s.replace(/\r\n/g,"\n").trimEnd();for(const f of fs.readdirSync(process.argv[1]).filter(f=>!f.startsWith("."))){if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.argv[1]+"/"+f,"utf8")))throw Error("Existing source changed: "+f)}const f=fs.existsSync("SchemaAudit.js")?"SchemaAudit.js":"SchemaAudit.gs";if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.env.GITHUB_WORKSPACE+"/diagnostics/SchemaAudit.gs","utf8")))throw Error("Audit mismatch")' "$dir-before"
+            echo "$target audit helper installed and verified"
+          done
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
