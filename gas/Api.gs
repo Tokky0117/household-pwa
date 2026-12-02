@@ -10,6 +10,27 @@
 // Temporary shared household mode. To restore sign-in, change to 'google'.
 // This temporarily allows anyone with the endpoint URL to read/write.
 const KURASHI_AUTH_MODE = 'temporary-household';
+let kurashiRequestVersion_=null;
+function kurashiSchemaVersion_(){return String(PropertiesService.getScriptProperties().getProperty('KURASHI_SCHEMA_VERSION')||'')}
+function kurashiSchemaForVersion_(version){
+  if(String(version)==='1')return KURASHI_NEW_SCHEMA;
+  if(String(version)==='2')return KURASHI_SCHEMA_V2;
+  kurashiFail_('SCHEMA_CUTOVER_REQUIRED','データ構造の切替中です');
+}
+function kurashiSchema_(){return kurashiSchemaForVersion_(kurashiSchemaVersion_())}
+function kurashiIsV2_(){return kurashiSchemaVersion_()==='2'}
+function kurashiReplay_(table,plan){
+  if(!kurashiIsV2_())return kurashiPublic_(plan);
+  const result={...plan};
+  const convert=row=>{
+    const value=table==='household_items'?{...row,name:String(row.name)+(row.sub_name?' ／ '+row.sub_name:'')}:row;
+    return Object.fromEntries(kurashiSchema_()[table].filter(k=>Object.prototype.hasOwnProperty.call(value,k)).map(k=>[k,value[k]]));
+  };
+  if(result.entity)result.entity=convert(result.entity);
+  if(Array.isArray(result.entities))result.entities=result.entities.map(convert);
+  delete result.before;delete result.category_id;
+  return kurashiPublic_(result);
+}
 
 function doGet() {
   return kurashiReply_({ok:false,error:{code:'POST_ONLY',message:'POSTのみ利用できます'}});
@@ -20,6 +41,9 @@ function doPost(e) {
     const input = JSON.parse(String(e && e.postData && e.postData.contents || ''));
     if (!input || typeof input !== 'object' || Array.isArray(input))
       kurashiFail_('BAD_REQUEST','入力形式が不正です');
+    if(input.action!=='bootstrap')kurashiRequestVersion_=String(input.schema_version??'1');
+    if(kurashiIsV2_()&&Number(input.client_schema_version)!==2)
+      kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','アプリを更新してください。未反映の操作は保持されています');
     const token = String(input.id_token || '');
     const user = KURASHI_AUTH_MODE === 'temporary-household'
       ? kurashiTemporaryHousehold_()
@@ -64,7 +88,7 @@ function doPost(e) {
       code:err && err.kurashiCode || 'SERVER_ERROR',
       message:err && err.kurashiCode ? err.message : '処理できませんでした'
     }});
-  }
+  }finally{kurashiRequestVersion_=null}
 }
 function kurashiReply_(data) {
   return ContentService.createTextOutput(JSON.stringify(data))
@@ -404,17 +428,22 @@ function kurashiTrialNamingCutoverCore_(){
 function kurashiBook_() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
-  if (!id || id !== props.getProperty('KURASHI_NEW_WORKBOOK_ID') ||
-      props.getProperty('KURASHI_SCHEMA_VERSION') !== '1')
+  if (!id || id !== props.getProperty('KURASHI_NEW_WORKBOOK_ID'))
     kurashiFail_('CONFIG_REQUIRED','新しいSheetの初期設定が未完了です');
+  const version=kurashiSchemaVersion_();
+  kurashiSchemaForVersion_(version);
+  if(kurashiRequestVersion_!==null&&kurashiRequestVersion_!==version)
+    kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','データ構造が変更されました。未反映の操作を保持したまま停止しました');
   const book=SpreadsheetApp.openById(id);
+  if(version==='2'&&(book.getSheetByName('users')||book.getSheetByName('categories')))
+    kurashiFail_('SCHEMA_ERROR','旧シートが残っています');
   // Never alter persistent Sheets as a side effect of an API read or save.
   if(['retail_chains','household_items','receipt_name_mappings'].some(name=>!book.getSheetByName(name)))
     kurashiFail_('SCHEMA_CUTOVER_REQUIRED','試作Sheetsの命名切替が未完了です。切替中は利用を停止してください');
   return book;
 }
 function kurashiSheet_(name,book) {
-  const headers=KURASHI_NEW_SCHEMA[name],sheet=book.getSheetByName(name);
+  const headers=kurashiSchema_()[name],sheet=book.getSheetByName(name);
   if(!headers||!sheet)kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
   // A schema change is an explicit owner-run migration, never an API side effect.
   if(sheet.getMaxColumns()<headers.length||sheet.getLastColumn()!==headers.length||
@@ -441,7 +470,7 @@ function kurashiCellValue_(table,key,value,book){
  return value;
 }
 function kurashiRows_(name,book) {
-  const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
+  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
   const n=sheet.getLastRow()-1;
   if (n<=0) return [];
   return sheet.getRange(2,1,n,headers.length).getValues()
@@ -450,21 +479,21 @@ function kurashiRows_(name,book) {
 }
 // Prevent Sheets from coercing calendar days or timestamps on every write.
 function kurashiTextDateColumns_(name,sheet,row,count){
-  KURASHI_NEW_SCHEMA[name].forEach((key,i)=>{
+  kurashiSchema_()[name].forEach((key,i)=>{
     if((name==='records'&&key==='record_date')||
        ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key))
       sheet.getRange(row,i+1,count,1).setNumberFormat('@');
   });
 }
 function kurashiAppend_(name,entry,book) {
-  const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
+  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
   const row=sheet.getLastRow()+1;
   kurashiTextDateColumns_(name,sheet,row,1);
   sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiReplace_(name,row,entry,book) {
-  const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
+  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
   kurashiTextDateColumns_(name,sheet,row,1);
   sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
@@ -491,13 +520,15 @@ function kurashiBootstrap_(user) {
         return state.status==='prepared';
       });
     if (pending) kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    kurashiEnsureCategories_(book);
+    Object.keys(kurashiSchema_()).forEach(name=>kurashiSheet_(name,book));
+    if(!kurashiIsV2_())kurashiEnsureCategories_(book);
     // Workbook title is owner-managed. Bootstrap must never
     // relabel an existing production workbook as a trial workbook.
     return {
       household_id:hid,
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
-      categories:kurashiRows_('categories',book).map(x=>kurashiPublic_(x.value)),
+      schema_version:Number(kurashiSchemaVersion_()),
+      ...(!kurashiIsV2_()?{categories:kurashiRows_('categories',book).map(x=>kurashiPublic_(x.value))}:{}),
       household_items:kurashiRows_('household_items',book)
         .filter(x=>String(x.value.household_id)===hid)
         .map(x=>kurashiPublic_(x.value)),
@@ -587,11 +618,12 @@ function kurashiSaveItem_(user,action,payload,operationId) {
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
   const isCreate=action==='item.create';
   const keys=Object.keys(payload).sort().join(',');
-  if (isCreate && !['category_id,name','category_id,name,sub_name'].includes(keys))
+  const v2=kurashiIsV2_();
+  if (isCreate && !(v2?['name','category_id,name','category_id,name,sub_name']:['category_id,name','category_id,name,sub_name']).includes(keys))
     kurashiFail_('BAD_REQUEST','登録する日用品を確認してください');
   if (!isCreate && !['household_item_id,in_stock,version',
       'household_item_id,is_hidden,version','category_id,household_item_id,name,version',
-      'category_id,household_item_id,name,sub_name,version'].includes(keys))
+      'category_id,household_item_id,name,sub_name,version',...(v2?['household_item_id,name,version']:[])].includes(keys))
     kurashiFail_('BAD_REQUEST','更新する日用品を確認してください');
   const hash=kurashiDigest_(action,payload), hid=user.householdId;
   const lock=LockService.getScriptLock();
@@ -629,13 +661,14 @@ function kurashiSaveItem_(user,action,payload,operationId) {
       if (!plan || !['prepared','completed'].includes(plan.status) ||
           plan.action!==action || !plan.entity)
         kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      if (plan.status==='completed') return kurashiPublic_(plan);
+      if (plan.status==='completed') return kurashiReplay_('household_items',plan);
     } else {
+      if(v2&&keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の操作を保留しました');
       let entity,before=null;
       if (isCreate) {
         const name=kurashiName_(payload.name);
         const cat=Number(payload.category_id);
-        if (!Number.isInteger(cat) || cat<0 || cat>5)
+        if (!v2&&(!Number.isInteger(cat) || cat<0 || cat>5))
           kurashiFail_('BAD_REQUEST','カテゴリを確認してください');
         if (scoped.some(x=>!x.value.deleted_at &&
             kurashiSameItemLabel_(x.value,name,cat,kurashiSubName_(payload.sub_name))))
@@ -643,8 +676,8 @@ function kurashiSaveItem_(user,action,payload,operationId) {
         const orders=scoped
           .map(x=>Number(x.value.sort_order)||0);
         entity={
-          household_item_id:'item-'+Utilities.getUuid(),household_id:hid,category_id:cat,
-          name:name,normalized_name:kurashiNormalize_(name),sub_name:kurashiSubName_(payload.sub_name),in_stock:false,
+          household_item_id:'item-'+Utilities.getUuid(),household_id:hid,
+          name:name,...(!v2?{category_id:cat,normalized_name:kurashiNormalize_(name),sub_name:kurashiSubName_(payload.sub_name)}:{}),in_stock:false,
           sort_order:Math.max(0,...orders)+1,is_hidden:false,
           version:1,created_at:now,updated_at:now,deleted_at:''
         };
@@ -667,13 +700,14 @@ function kurashiSaveItem_(user,action,payload,operationId) {
           entity[field]=payload[field];
         } else {
           entity.name=kurashiName_(payload.name);
+          if(!v2){
           entity.sub_name=kurashiSubName_(payload.sub_name===undefined?record.sub_name:payload.sub_name);
           const cat=Number(payload.category_id);
           if (!Number.isInteger(cat)||cat<0||cat>5)
             kurashiFail_('BAD_REQUEST','カテゴリを確認してください');
           entity.category_id=cat;
           entity.normalized_name=kurashiNormalize_(entity.name);
-          // Category remains stored metadata; changing it never changes global order.
+          }
         }
         if (!kurashiSameItemLabel_(record,entity.name,Number(entity.category_id),entity.sub_name) && scoped.some(x=>String(x.value.household_item_id)!==itemId &&
             !x.value.deleted_at && kurashiSameItemLabel_(x.value,entity.name,Number(entity.category_id),entity.sub_name)))
@@ -746,9 +780,10 @@ function kurashiSaveItem_(user,action,payload,operationId) {
 function kurashiReorderItems_(user,payload,operationId){
   if(typeof operationId!=='string'||!/^[A-Za-z0-9_-]{16,110}$/.test(operationId))
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
-  if(Object.keys(payload).sort().join(',')!=='category_id,household_item_ids,versions')
+  const v2=kurashiIsV2_(),keys=Object.keys(payload).sort().join(',');
+  if(keys!=='category_id,household_item_ids,versions'&&!(v2&&keys==='household_item_ids,versions'))
     kurashiFail_('BAD_REQUEST','並び順の形式が不正です');
-  const cat=Number(payload.category_id),ids=payload.household_item_ids,versions=payload.versions;
+  const cat=payload.category_id===undefined?-1:Number(payload.category_id),ids=payload.household_item_ids,versions=payload.versions;
   if(!Number.isInteger(cat)||cat< -1||cat>5||
      !Array.isArray(ids)||!Array.isArray(versions)||ids.length<2||
      ids.length>500||versions.length!==ids.length||
@@ -784,10 +819,11 @@ function kurashiReorderItems_(user,payload,operationId){
       if(!plan||plan.action!==action||!['prepared','completed'].includes(plan.status)||
          !Array.isArray(plan.entities)||plan.entities.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの保存履歴が不正です');
-      if(plan.status==='completed')return kurashiPublic_(plan);
+      if(plan.status==='completed')return kurashiReplay_('household_items',plan);
       if(!Array.isArray(plan.before)||plan.before.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの準備履歴が不正です');
     }else{
+      if(v2&&keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の並び替えを保留しました');
       const visible=kurashiRows_('household_items',book).filter(x=>
         String(x.value.household_id)===hid&&(cat===-1||Number(x.value.category_id)===cat)&&
         !x.value.is_hidden&&!x.value.deleted_at);
@@ -806,7 +842,7 @@ function kurashiReorderItems_(user,payload,operationId){
         }
         return next;
       });
-      plan={status:'prepared',action,category_id:cat,before,entities,
+      plan={status:'prepared',action,...(!v2?{category_id:cat}:{}),before,entities,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
       kurashiAppend_('processed_operations',{
         household_id:hid,operation_id:operationId,request_hash:hash,
@@ -832,7 +868,7 @@ function kurashiReorderItems_(user,payload,operationId){
     }
     const changes=kurashiRows_('change_log',book);
     const logs=changes.filter(x=>String(x.value.change_id)===operationId);
-    const entityId='category:'+cat;
+    const entityId=v2?'household_items':'category:'+cat;
     if(logs.length>1||logs.some(x=>String(x.value.household_id)!==hid||
        String(x.value.entity_id)!==entityId||String(x.value.action)!==action||
        Number(x.value.sequence_no)!==Number(plan.sequence_no)))
@@ -847,7 +883,7 @@ function kurashiReorderItems_(user,payload,operationId){
       },book);
     }
     const complete={status:'completed',action,entities:plan.entities,
-      category_id:cat,sequence_no:plan.sequence_no};
+      ...(!v2?{category_id:cat}:{}),sequence_no:plan.sequence_no};
     const journal=kurashiRows_('processed_operations',book).filter(x=>
       String(x.value.household_id)===hid&&String(x.value.operation_id)===operationId);
     if(journal.length!==1)kurashiFail_('RECOVERY_CONFLICT','保存履歴が見つかりません');
@@ -873,7 +909,7 @@ function kurashiProductFields_(payload){
     (qty!==null&&(!Number.isFinite(qty)||typeof qty!=='number'||qty<=0))||
     (unit!==null&&!['個','本','枚','g','kg','mL','L'].includes(unit)))
     kurashiFail_('BAD_REQUEST','内容量と単位を確認してください');
-  return {name,normalized_name:kurashiNormalize_(name),
+  return {name,...(!kurashiIsV2_()?{normalized_name:kurashiNormalize_(name)}:{}),
     package_quantity:qty===null?'':qty,package_unit:unit===null?'':unit};
 }
 function kurashiProductGroup_(groupId,hid,book){
@@ -923,7 +959,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
       if(!plan||plan.action!==action||!plan.entity||
          !['prepared','completed'].includes(plan.status))
         kurashiFail_('RECOVERY_CONFLICT','商品の保存履歴が不正です');
-      if(plan.status==='completed')return kurashiPublic_(plan);
+      if(plan.status==='completed')return kurashiReplay_('products',plan);
     }else{
       const records=kurashiRows_('products',book),scoped=records.filter(x=>
         String(x.value.household_id)===hid&&!x.value.deleted_at);
@@ -932,7 +968,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
       if(creating){
         const fields=kurashiProductFields_(payload);
         const group=kurashiProductGroup_(payload.household_item_id,hid,book);
-        if(scoped.some(x=>x.value.normalized_name===fields.normalized_name&&
+        if(scoped.some(x=>kurashiNormalize_(x.value.name)===kurashiNormalize_(fields.name)&&
            String(x.value.package_quantity||'')===String(fields.package_quantity||'')&&
            String(x.value.package_unit||'')===String(fields.package_unit||'')))
           kurashiFail_('DUPLICATE','同じ商品・内容量が既にあります');
@@ -956,7 +992,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
         if(keys===editKeys){
           const fields=kurashiProductFields_(payload);
           if(scoped.some(x=>String(x.value.product_id)!==productId&&
-             String(x.value.normalized_name)===fields.normalized_name&&
+             kurashiNormalize_(x.value.name)===kurashiNormalize_(fields.name)&&
              String(x.value.package_quantity||'')===String(fields.package_quantity||'')&&
              String(x.value.package_unit||'')===String(fields.package_unit||'')))
             kurashiFail_('DUPLICATE','同じ商品・内容量が既にあります');
@@ -1068,7 +1104,7 @@ function kurashiReorderProducts_(user,payload,operationId){
          !['prepared','completed'].includes(plan.status)||
          !Array.isArray(plan.entities)||plan.entities.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの保存履歴が不正です');
-      if(plan.status==='completed')return kurashiPublic_(plan);
+      if(plan.status==='completed')return kurashiReplay_('products',plan);
       if(!Array.isArray(plan.before)||plan.before.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの準備履歴が不正です');
     }else{
@@ -1215,7 +1251,7 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   return result;
 }
 function kurashiSameSchemaRow_(name,a,b,book){
-  return KURASHI_NEW_SCHEMA[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
+  return kurashiSchema_()[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
    String(kurashiCellValue_(name,k,b[k],book)??''));
 }
 // Write adjacent new rows as one Sheets call. Verify already-written rows
@@ -1244,7 +1280,7 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
   }else missing.push(entity);
  }
  if(!missing.length)return;
- const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
+ const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
  const values=missing.map(entry=>headers.map(k=>
   entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book)));
  const row=sheet.getLastRow()+1;
@@ -1271,7 +1307,7 @@ function kurashiCreateStore_(user,payload,id){
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
-    if(plan?.status==='completed')return kurashiPublic_(plan);
+    if(plan?.status==='completed')return kurashiReplay_('retail_chains',plan);
     if(!plan){
       const name=kurashiName_(payload.name);
       const normalized=kurashiNormalize_(name);
@@ -1281,7 +1317,7 @@ function kurashiCreateStore_(user,payload,id){
       const now=new Date().toISOString();
       plan={status:'prepared',action,
         entity:{chain_id:'chain-'+Utilities.getUuid(),household_id:hid,
-          canonical_name:name,normalized_name:normalized,aliases:'',version:1,updated_at:now,deleted_at:''},
+          canonical_name:name,...(!kurashiIsV2_()?{normalized_name:normalized}:{}),aliases:'',version:1,updated_at:now,deleted_at:''},
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
       kurashiPrepareOperation_(book,hid,id,check.hash,plan);
     }
@@ -1779,7 +1815,7 @@ function kurashiRenameStore_(user,payload,id){
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
-    if(plan?.status==='completed')return kurashiPublic_(plan);
+    if(plan?.status==='completed')return kurashiReplay_('retail_chains',plan);
     if(!plan){
       const chainId=String(payload.chain_id||'');
       const name=kurashiName_(payload.name),normalized=kurashiNormalize_(name);
@@ -1801,7 +1837,7 @@ function kurashiRenameStore_(user,payload,id){
       if(kurashiNormalize_(before.canonical_name)!==normalized&&!aliases.some(x=>kurashiNormalize_(x)===kurashiNormalize_(before.canonical_name)))
         aliases.push(before.canonical_name);
       const now=new Date().toISOString();
-      const next={...before,canonical_name:name,normalized_name:normalized,aliases:JSON.stringify(aliases),
+      const next={...before,canonical_name:name,...(!kurashiIsV2_()?{normalized_name:normalized}:{}),aliases:JSON.stringify(aliases),
         version:Number(before.version)+1,updated_at:now};
       plan={status:'prepared',action,before,entity:next,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};

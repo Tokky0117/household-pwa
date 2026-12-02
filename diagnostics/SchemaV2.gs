@@ -322,10 +322,11 @@ function kurashiSchemaV2Preflight(){
  * The verified backup is retained; no automatic overwrite or queue deletion.
  */
 function kurashiApplySchemaV2(){
-  if(!kurashiV2Eq_(KURASHI_NEW_SCHEMA,KURASHI_V2_TARGET))throw Error('V2_API_NOT_INSTALLED');
+  if(typeof kurashiSchemaForVersion_!=='function'||!kurashiV2Eq_(kurashiSchemaForVersion_('2'),KURASHI_V2_TARGET))throw Error('V2_API_NOT_INSTALLED');
   const lock=LockService.getScriptLock();lock.waitLock(30000);
   try{
     const book=kurashiV2TrialBook_(),p=PropertiesService.getScriptProperties();
+    if(p.getProperty('KURASHI_V2_DEPLOYMENT_VERIFIED')!=='yes')throw Error('V2_DEPLOYMENT_VERIFICATION_REQUIRED');
     if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
     if(p.getProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED')!=='yes')throw Error('DEVICE_QUEUE_VERIFICATION_REQUIRED');
     const before=kurashiV2Capture_(book),plan=kurashiPlanSchemaV2_(before,d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
@@ -361,6 +362,7 @@ function kurashiApplySchemaV2(){
       if(!KURASHI_V2_SOURCE[table]&&!kurashiV2Eq_(after[table],value))throw Error('UNEXPECTED_CHANGE:'+table);
     }
     p.deleteProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED');
+    p.deleteProperty('KURASHI_V2_DEPLOYMENT_VERIFIED');
     p.setProperty('KURASHI_SCHEMA_VERSION','2');
     const report={status:'SCHEMA_V2_READY',backupVerified:true,...plan.report};
     console.log(JSON.stringify(report));return report;

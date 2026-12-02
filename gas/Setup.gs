@@ -18,6 +18,12 @@ const KURASHI_NEW_SCHEMA = {
   change_log: ['change_id', 'sequence_no', 'household_id', 'entity_type', 'entity_id', 'action', 'occurred_at'],
   processed_operations: ['household_id', 'operation_id', 'request_hash', 'result', 'processed_at']
 };
+// v1 compatibility is retained until explicit cutover.
+const KURASHI_SCHEMA_V2 = Object.fromEntries(Object.entries(KURASHI_NEW_SCHEMA)
+  .filter(([table])=>!['users','categories'].includes(table))
+  .map(([table,headers])=>[table,headers.filter(key=>
+    !(table==='household_items'&&['category_id','sub_name','normalized_name'].includes(key))&&
+    !(['products','retail_chains'].includes(table)&&key==='normalized_name'))]));
 const KURASHI_FIXED_CATEGORIES = [
   [0, '食品・飲料', 1],
   [1, 'キッチン', 3],
@@ -32,6 +38,8 @@ function setupNewWorkbook() {
   lock.waitLock(30000);
   try {
     const props = PropertiesService.getScriptProperties();
+    if(['2','2-migrating'].includes(props.getProperty('KURASHI_SCHEMA_VERSION')))
+      throw Error('既存のv2ブックに旧初期設定は実行できません');
     const createdId = props.getProperty('KURASHI_NEW_WORKBOOK_ID');
     const configuredId = props.getProperty('SPREADSHEET_ID');
     // Never repurpose a previously configured GAS to overwrite its workbook.
