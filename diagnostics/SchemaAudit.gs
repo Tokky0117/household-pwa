@@ -1,11 +1,13 @@
 function kurashiAuditSchema() {
   const p=PropertiesService.getScriptProperties();
   const b=SpreadsheetApp.openById(p.getProperty('SPREADSHEET_ID'));
-  console.log('SCHEMA_AUDIT_META '+JSON.stringify({timezone:b.getSpreadsheetTimeZone(),scriptTimezone:Session.getScriptTimeZone(),version:p.getProperty('KURASHI_SCHEMA_VERSION')}));
-  const names=new Set([...Object.keys(KURASHI_NEW_SCHEMA),...b.getSheets().map(s=>s.getName())]);
+  const lines=[];
+  const tabName='_schema_audit';
+  lines.push('SCHEMA_AUDIT_META '+JSON.stringify({timezone:b.getSpreadsheetTimeZone(),scriptTimezone:Session.getScriptTimeZone(),version:p.getProperty('KURASHI_SCHEMA_VERSION')}));
+  const names=new Set([...Object.keys(KURASHI_NEW_SCHEMA),...b.getSheets().map(s=>s.getName()).filter(n=>n!==tabName)]);
   for(const name of names){
     const s=b.getSheetByName(name), expected=KURASHI_NEW_SCHEMA[name]||[];
-    if(!s){console.log('SCHEMA_AUDIT_TABLE '+JSON.stringify({name,missing:true}));continue;}
+    if(!s){lines.push('SCHEMA_AUDIT_TABLE '+JSON.stringify({name,missing:true}));continue;}
     const rows=s.getLastRow(),cols=s.getLastColumn(),width=Math.min(s.getMaxColumns(),Math.max(cols,expected.length));
     const out={name,rows:Math.max(0,rows-1),cols,expected,maxColumns:s.getMaxColumns(),columns:[]};
     if(width){
@@ -30,6 +32,13 @@ function kurashiAuditSchema() {
         out.statuses=statuses;
       }
     }
-    console.log('SCHEMA_AUDIT_TABLE '+JSON.stringify(out));
+    lines.push('SCHEMA_AUDIT_TABLE '+JSON.stringify(out));
   }
+  const output=lines.join('\n');
+  if(output.length>49000)throw Error('Audit exceeds single cell limit');
+  let tab=b.getSheetByName(tabName);
+  if(tab && tab.getRange('A2').getValue()!=='KURASHI_SCHEMA_AUDIT_V1')throw Error('Unexpected existing audit tab');
+  if(!tab){tab=b.insertSheet(tabName);tab.getRange('A2').setValue('KURASHI_SCHEMA_AUDIT_V1');}
+  tab.getRange('A1').setValue(output);
+  console.log('Audit saved to '+tabName+'!A1');
 }
