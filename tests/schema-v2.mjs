@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../diagnostics/SchemaV2.gs',import.meta.url),'utf8');
-const {schema,plan,compare}=new Function(source+';return {schema:KURASHI_V2_SOURCE,plan:kurashiPlanSchemaV2_,compare:kurashiRecoveryCompare_}')();
+const {schema,plan,compare,duplicates}=new Function(source+';return {schema:KURASHI_V2_SOURCE,plan:kurashiPlanSchemaV2_,compare:kurashiRecoveryCompare_,duplicates:kurashiV2DuplicateItems_}')();
 const day=d=>new Date(d.getTime()+9*3600000).toISOString().slice(0,10);
 const rows={
  households:[{household_id:'h',version:1}],
@@ -35,6 +35,20 @@ for(const [error,modify] of [
 ]){
  const f=fixture();modify(f);assert.throws(()=>plan(f,day),new RegExp(error));
 }
+const duplicateFixture=fixture();
+const duplicateHead=duplicateFixture.household_items.values[0];
+duplicateFixture.household_items.values.push(duplicateHead.map(k=>({household_item_id:'i2',household_id:'h',name:'袋 / 野菜用',is_hidden:true,version:1}[k]??'')));
+duplicateFixture.household_items.formulas.push(duplicateHead.map(()=> ''));
+let dup=duplicates(duplicateFixture);
+assert.equal(dup.duplicateGroups,1);
+assert.equal(dup.duplicateItems,2);
+assert.equal(dup.duplicates[0].items[0].linkedProducts[0].id,'p');
+assert.equal(dup.duplicates[0].items[0].historyLines,1);
+assert.equal(dup.duplicates[0].items[1].hidden,true);
+assert.throws(()=>plan(duplicateFixture,day),/DUPLICATE_ITEM_LABEL/);
+duplicateFixture.household_items.values.at(-1)[duplicateHead.indexOf('deleted_at')]='2026-01-01T00:00:00.000Z';
+assert.equal(duplicates(duplicateFixture).duplicateGroups,0);
+assert.equal(plan(duplicateFixture,day).report.rows.household_items,2);
 const before={...rows.records[0],record_date:'2026-10-24'};
 const after={...before,version:2};
 const journal={status:'prepared',action:'record.update',beforeRecord:before,record:after,beforeItems:[],expiredItems:[],items:[],sequence_no:2};

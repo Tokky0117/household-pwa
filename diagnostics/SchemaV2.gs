@@ -230,6 +230,42 @@ function kurashiV2Date_(table,key,value,calendarDay){
   if(!Number.isFinite(d.getTime()))throw Error('INVALID_DATE:'+table+'.'+key);
   return purchase?calendarDay(d):d.toISOString();
 }
+// Diagnostic only: preserve row IDs, visibility, stock, and product/history
+// references so a duplicate can be resolved deliberately rather than merged.
+function kurashiV2ItemLabel_(row){
+  return String(row.name)+(row.sub_name?' ／ '+row.sub_name:'');
+}
+function kurashiV2ItemKey_(row){
+  return kurashiV2ItemLabel_(row).normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+}
+function kurashiV2DuplicateItems_(source){
+  const get=table=>{
+    const values=source[table]?.values,headers=KURASHI_V2_SOURCE[table];
+    if(!values||!kurashiV2Eq_(values[0],headers))throw Error('SCHEMA_MISMATCH:'+table);
+    return values.slice(1).map((v,i)=>({...Object.fromEntries(headers.map((k,j)=>[k,v[j]])),sheetRow:i+2}));
+  };
+  const products=get('products'),details=get('record_items'),records=get('records');
+  const activeRecordIds=new Set(records.filter(r=>!r.deleted_at).map(r=>String(r.record_id)));
+  const groups=new Map();
+  for(const row of get('household_items')){
+    if(row.deleted_at)continue;
+    const key=kurashiV2ItemKey_(row),group=groups.get(key)||[];
+    group.push(row);groups.set(key,group);
+  }
+  const duplicates=[...groups.entries()].filter(([,rows])=>rows.length>1).map(([key,rows])=>({
+    normalizedLabel:key,items:rows.map(row=>{
+      const linked=products.filter(p=>String(p.household_item_id)===String(row.household_item_id));
+      const ids=new Set(linked.map(p=>String(p.product_id)));
+      const history=details.filter(d=>ids.has(String(d.linked_product_id)));
+      return {row:row.sheetRow,id:row.household_item_id,name:row.name,subName:row.sub_name,
+        mergedName:kurashiV2ItemLabel_(row),category:row.category_id,hidden:row.is_hidden,
+        inStock:row.in_stock,sortOrder:row.sort_order,version:row.version,
+        linkedProducts:linked.map(p=>({id:p.product_id,name:p.name,deleted:!!p.deleted_at})),
+        historyLines:history.length,activeHistoryLines:history.filter(d=>!d.deleted_at&&activeRecordIds.has(String(d.record_id))).length};
+    })
+  }));
+  return {duplicateGroups:duplicates.length,duplicateItems:duplicates.reduce((n,g)=>n+g.items.length,0),duplicates};
+}
 function kurashiPlanSchemaV2_(source,calendarDay){
   const result={},names=new Set();let merged=0,dates=0;
   const rows={};
@@ -277,9 +313,9 @@ function kurashiPlanSchemaV2_(source,calendarDay){
   for(const [table,headers] of Object.entries(KURASHI_V2_TARGET)){
     result[table]=[headers,...rows[table].map(row=>{
       if(table==='household_items'){
-        const name=String(row.name)+(row.sub_name?' ／ '+row.sub_name:'');
+        const name=kurashiV2ItemLabel_(row);
         if(!name.trim()||name.length>80||/^[=+@-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))throw Error('ITEM_NAME_REQUIRES_REVIEW');
-        const normalized=name.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+        const normalized=kurashiV2ItemKey_(row);
         if(!row.deleted_at&&names.has(normalized))throw Error('DUPLICATE_ITEM_LABEL');
         if(!row.deleted_at)names.add(normalized);
         if(row.sub_name)merged++;
@@ -313,7 +349,13 @@ function kurashiSchemaV2Preflight(){
     const book=kurashiV2TrialBook_();
     const p=PropertiesService.getScriptProperties();
     if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
-    const plan=kurashiPlanSchemaV2_(kurashiV2Capture_(book),d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
+    const source=kurashiV2Capture_(book);
+    const duplicates=kurashiV2DuplicateItems_(source);
+    if(duplicates.duplicateGroups){
+      console.log('SCHEMA_V2_DUPLICATE_ITEMS '+JSON.stringify(duplicates));
+      return {status:'BLOCKED',reason:'DUPLICATE_ITEM_LABEL',...duplicates};
+    }
+    const plan=kurashiPlanSchemaV2_(source,d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
     console.log('SCHEMA_V2_PREFLIGHT '+JSON.stringify(plan.report));return plan.report;
   }finally{lock.releaseLock()}
 }
@@ -329,7 +371,12 @@ function kurashiApplySchemaV2(){
     if(p.getProperty('KURASHI_V2_DEPLOYMENT_VERIFIED')!=='yes')throw Error('V2_DEPLOYMENT_VERIFICATION_REQUIRED');
     if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
     if(p.getProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED')!=='yes')throw Error('DEVICE_QUEUE_VERIFICATION_REQUIRED');
-    const before=kurashiV2Capture_(book),plan=kurashiPlanSchemaV2_(before,d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
+    const before=kurashiV2Capture_(book),duplicates=kurashiV2DuplicateItems_(before);
+    if(duplicates.duplicateGroups){
+      console.log('SCHEMA_V2_DUPLICATE_ITEMS '+JSON.stringify(duplicates));
+      throw Error('DUPLICATE_ITEM_LABEL');
+    }
+    const plan=kurashiPlanSchemaV2_(before,d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
     const backup=book.copy('くらしストック_試作_スキーマv2移行前_'+new Date().toISOString());
     if(backup.getId()===book.getId()||!kurashiV2Eq_(kurashiV2Capture_(backup),before))throw Error('BACKUP_VERIFICATION_FAILED');
     p.setProperty('KURASHI_V2_BACKUP_ID',backup.getId());
