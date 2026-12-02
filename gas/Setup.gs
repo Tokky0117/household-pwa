@@ -65,18 +65,8 @@ function setupNewWorkbook() {
         range.setValues([headers]);
         sheet.setFrozenRows(1);
         range.setFontWeight('bold');
-      } else if (JSON.stringify(existing) !== JSON.stringify(headers)) {
-        // Preserve non-receipt master columns when only a known trailing field is missing.
-        const first=headers.findIndex((h,i)=>existing[i]!==h);
-        const extension=headers.length-first;
-        const additive=first>=0&&
-          (name==='household_items'&&extension===1||
-           name==='receipt_name_mappings'&&extension===1||
-           name==='retail_chains'&&first===7&&extension===1)&&
-          existing.slice(first).every(value=>value==='');
-        if(!additive)throw new Error(name+': シート列が規定と一致しません。');
-        for(let i=first;i<headers.length;i++)
-          sheet.getRange(1,i+1,1,1).setValues([[headers[i]]]);
+      } else if (sheet.getLastColumn() !== headers.length || JSON.stringify(existing) !== JSON.stringify(headers)) {
+        throw new Error(name + ': シート列が規定と一致しません。明示的な移行が必要です。');
       }
     });
 
@@ -84,8 +74,15 @@ function setupNewWorkbook() {
     // Preserve it as a string even when the number is all digits.
     const users = book.getSheetByName('users');
     users.getRange(2, 4, users.getMaxRows() - 1, 1).setNumberFormat('@');
-    const records = book.getSheetByName('records');
-    records.getRange(2, 6, records.getMaxRows() - 1, 1).setNumberFormat('@');
+    // Calendar dates and timestamps are strings, not Sheets date serials.
+    for (const [name, headers] of Object.entries(KURASHI_NEW_SCHEMA)) {
+      const sheet=book.getSheetByName(name);
+      headers.forEach((key,i)=>{
+        if ((name==='records'&&key==='record_date') ||
+            ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key))
+          sheet.getRange(2,i+1,sheet.getMaxRows()-1,1).setNumberFormat('@');
+      });
+    }
 
     const categories = book.getSheetByName('categories');
     if (categories.getLastRow() === 1) {
