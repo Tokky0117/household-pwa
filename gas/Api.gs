@@ -414,30 +414,12 @@ function kurashiBook_() {
   return book;
 }
 function kurashiSheet_(name,book) {
-  const headers = KURASHI_NEW_SCHEMA[name], sheet = book.getSheetByName(name);
-  if (!headers || !sheet) kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
-  const actual = sheet.getRange(1,1,1,headers.length).getValues()[0];
-  if (JSON.stringify(actual) !== JSON.stringify(headers)) {
-    // Only explicitly supported trailing headers may be appended; never overwrite existing values.
-    const first=headers.findIndex((h,i)=>actual[i]!==h);
-    const extension=headers.length-first;
-    const allowed=name==='household_items'?extension===1:
-      name==='receipt_name_mappings'?extension===1:
-      name==='retail_chains'?first===7&&extension===1:
-      name==='record_items'?first>=14&&first<=15:
-      false;
-    if(first<0||!allowed||actual.slice(first).some(value=>value!==''))
-      kurashiFail_('SCHEMA_ERROR','保存先の列構成が不正です');
-    if(name==='record_items'){
-      const rows=sheet.getLastRow();
-      const tail=sheet.getRange(1,first+1,rows,extension);
-      if(tail.getValues().some(row=>row.some(v=>v!==''))||
-         (tail.getFormulas&&tail.getFormulas().some(row=>row.some(v=>v!==''))))
-        kurashiFail_('SCHEMA_ERROR','内容量候補の追加先に既存データがあります');
-      sheet.getRange(1,first+1,1,extension).setValues([headers.slice(first)]);
-    }else for(let i=first;i<headers.length;i++)
-      sheet.getRange(1,i+1,1,1).setValues([[headers[i]]]);
-  }
+  const headers=KURASHI_NEW_SCHEMA[name],sheet=book.getSheetByName(name);
+  if(!headers||!sheet)kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
+  // A schema change is an explicit owner-run migration, never an API side effect.
+  if(sheet.getMaxColumns()<headers.length||sheet.getLastColumn()!==headers.length||
+     JSON.stringify(sheet.getRange(1,1,1,headers.length).getValues()[0])!==JSON.stringify(headers))
+    kurashiFail_('SCHEMA_ERROR','保存先の列構成が不正です');
   return sheet;
 }
 // Sheets can coerce ISO date strings into Date cells. Normalize at the storage
@@ -466,13 +448,24 @@ function kurashiRows_(name,book) {
     .map((values,i)=>({row:i+2,value:Object.fromEntries(
       headers.map((key,j)=>[key,kurashiCellValue_(name,key,values[j],book)]))}));
 }
+// Prevent Sheets from coercing calendar days or timestamps on every write.
+function kurashiTextDateColumns_(name,sheet,row,count){
+  KURASHI_NEW_SCHEMA[name].forEach((key,i)=>{
+    if((name==='records'&&key==='record_date')||
+       ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key))
+      sheet.getRange(row,i+1,count,1).setNumberFormat('@');
+  });
+}
 function kurashiAppend_(name,entry,book) {
   const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
-  sheet.getRange(sheet.getLastRow()+1,1,1,headers.length)
+  const row=sheet.getLastRow()+1;
+  kurashiTextDateColumns_(name,sheet,row,1);
+  sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiReplace_(name,row,entry,book) {
   const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
+  kurashiTextDateColumns_(name,sheet,row,1);
   sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
@@ -566,7 +559,6 @@ function kurashiSameItemLabel_(item,name,cat,subName) {
   return label(item.name,item.sub_name)===label(name,subName);
 }
 function kurashiEnsureCategories_(book) {
-  const sheet=kurashiSheet_('categories',book);
   const rows=kurashiRows_('categories',book).map(x=>x.value);
   if(rows.length!==5&&rows.length!==6)
     kurashiFail_('SCHEMA_ERROR','カテゴリ構成を確認してください');
@@ -580,7 +572,7 @@ function kurashiEnsureCategories_(book) {
   const target=names.map((name,i)=>[i,name,orders[i]]);
   const actual=rows.map(x=>[Number(x.category_id),x.name,Number(x.fixed_order)]);
   if(JSON.stringify(actual)!==JSON.stringify(target))
-    sheet.getRange(2,1,target.length,3).setValues(target);
+    kurashiFail_('SCHEMA_ERROR','カテゴリの明示的な移行が必要です');
 }
 function kurashiSame_(a,b) {
   return kurashiSameSchemaRow_('household_items',a,b);
@@ -1255,7 +1247,9 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
  const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
  const values=missing.map(entry=>headers.map(k=>
   entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book)));
- sheet.getRange(sheet.getLastRow()+1,1,values.length,headers.length).setValues(values);
+ const row=sheet.getLastRow()+1;
+ kurashiTextDateColumns_(name,sheet,row,values.length);
+ sheet.getRange(row,1,values.length,headers.length).setValues(values);
 }
 function kurashiEnsureNewRow_(name,idField,entity,hid,book){
   const id=String(entity[idField]);
