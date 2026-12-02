@@ -40,6 +40,15 @@ export function buildV1SyncApi(v1,v2){
  s=s.replaceAll('kurashiPrepareOperation_(book,hid,id,check.hash,plan)','kurashiPrepareOperation_(book,hid,id,check.hash,plan,payload)');
  s=once(s,"function kurashiSameProduct_(a,b){\n  return KURASHI_NEW_SCHEMA.products.every(k=>String(a[k]??'')===String(b[k]??''));\n}","function kurashiSameProduct_(a,b,book){\n  return kurashiSameSchemaRow_('products',a,b,book);\n}");
  for(const call of ['kurashiSameProduct_(current[0].value,entity)','kurashiSameProduct_(current[0].value,plan.before)','kurashiSameProduct_(record.value,next)','kurashiSameProduct_(record.value,before)'])s=once(s,call,call.slice(0,-1)+',book)');
+ // The old prepared plan may itself contain a serialized date. Normalize
+ // the resulting record, not the original hash or the before image.
+ for(const line of ["    kurashiEnsureNewRow_('records','record_id',plan.record,hid,book);","  kurashiRecordTransition_('records','record_id',plan.beforeRecord,plan.record,book);"])
+  s=once(s,line,line.match(/^\s*/)[0]+"plan.record={...plan.record,record_date:kurashiV1DateCell_('records','record_date',plan.record.record_date,book)};\n"+line);
+ // Keep calendar values textual on future writes, not just during reads.
+ s=once(s,"  sheet.getRange(sheet.getLastRow()+1,1,1,headers.length)\n    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':entry[k])]);",
+ "  const row=sheet.getLastRow()+1;\n  if(name==='records')sheet.getRange(row,headers.indexOf('record_date')+1,1,1).setNumberFormat('@');\n  sheet.getRange(row,1,1,headers.length).setValues([headers.map(k=>kurashiV1DateCell_(name,k,entry[k]??'',book))]);");
+ s=once(s,"  sheet.getRange(row,1,1,headers.length)\n    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':entry[k])]);",
+ "  if(name==='records')sheet.getRange(row,headers.indexOf('record_date')+1,1,1).setNumberFormat('@');\n  sheet.getRange(row,1,1,headers.length).setValues([headers.map(k=>kurashiV1DateCell_(name,k,entry[k]??'',book))]);");
  return s;
 }
 export function buildV1SyncClient(v1,v2){
