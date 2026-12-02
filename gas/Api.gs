@@ -1922,3 +1922,80 @@ function kurashiTrialInspectPackageColumns(){
  console.log('TRIAL_SCHEMA_DIAGNOSTIC '+JSON.stringify(result));
  return result;
 }
+
+
+/** Owner-run additive repair for v99.43 trial workbooks with old trailing
+ * columns. Keep those columns and their data; never infer their meaning.
+ * This function and its helpers are excluded from the production bundle.
+ */
+function kurashiTrialPackageColumnPlan_(values,formulas,expected){
+ const head=values[0],prefix=expected.slice(0,14),candidate=expected.slice(14);
+ if(!head||candidate.length!==2||!prefix.every((key,i)=>head[i]===key))
+  throw Error('RECORD_ITEMS_PREFIX_MISMATCH');
+ const positions=candidate.map(key=>head.map((x,i)=>x===key?i+1:null).filter(x=>x!==null));
+ if(positions.every((pos,i)=>pos.length===1&&pos[0]===15+i))
+  return {mode:'ready',extraHeaders:head.slice(16)};
+ if(positions.some(pos=>pos.length))
+  throw Error('CANDIDATE_COLUMN_ALREADY_PRESENT: '+JSON.stringify(positions));
+ if(formulas.some(row=>row.some(x=>x!=='')))
+  throw Error('FORMULAS_REQUIRE_REVIEW');
+ const empty=values.every(row=>(row[14]??'')===''&&(row[15]??'')==='');
+ return {mode:empty?'fill':'insert',extraHeaders:head.slice(empty?16:14)};
+}
+function kurashiTrialMigratePackageColumns(){
+ if(ScriptApp.getScriptId()!=='1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci')
+  throw Error('WRONG_TRIAL_GAS_PROJECT');
+ const lock=LockService.getScriptLock();lock.waitLock(30000);
+ try{
+  const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+  if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_SCHEMA_VERSION')!=='1'||
+    p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')throw Error('WRONG_TRIAL_WORKBOOK');
+  const book=SpreadsheetApp.openById(id),expected=KURASHI_NEW_SCHEMA.record_items;
+  const capture=b=>Object.fromEntries(b.getSheets().map(s=>{
+   const range=s.getDataRange();return [s.getName(),{values:range.getValues(),formulas:range.getFormulas()}];
+  }));
+  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const before=capture(book);
+  for(const [name,cols] of Object.entries(KURASHI_NEW_SCHEMA)){
+   const required=name==='record_items'?cols.slice(0,14):cols;
+   if(!before[name]||!required.every((key,i)=>before[name].values[0][i]===key))
+    throw Error('SCHEMA_MISMATCH:'+name);
+  }
+  const sheet=book.getSheetByName('record_items'),original=before.record_items;
+  const plan=kurashiTrialPackageColumnPlan_(original.values,original.formulas,expected);
+  if(plan.mode==='ready'){
+   console.log('TRIAL_PACKAGE_COLUMNS_READY '+JSON.stringify({alreadyReady:true,extraHeaders:plan.extraHeaders}));
+   return 'TRIAL_PACKAGE_COLUMNS_READY';
+  }
+  // Do not alter a workbook with a pending durable operation or formulas whose
+  // references could shift on column insertion.
+  for(const row of before.processed_operations.values.slice(1)){
+   if(row.every(x=>x===''))continue;
+   let journal;try{journal=JSON.parse(String(row[3]));}catch(_){throw Error('INVALID_OPERATION_JOURNAL')}
+   if(!journal||journal.status==='prepared')throw Error('SERVER_OPERATION_RECOVERY_REQUIRED');
+  }
+  if(Object.values(before).some(t=>t.formulas.some(row=>row.some(v=>v!==''))))
+   throw Error('WORKBOOK_FORMULAS_REQUIRE_REVIEW');
+  const backup=book.copy('くらしストック_試作_内容量候補移行前_'+new Date().toISOString());
+  if(backup.getId()===id||!equal(capture(backup),before))throw Error('BACKUP_VERIFICATION_FAILED');
+  p.setProperty('KURASHI_TRIAL_PACKAGE_BACKUP_ID',backup.getId());
+  const width=Math.max(16,original.values[0].length+(plan.mode==='insert'?2:0));
+  const padded=r=>Array.from({length:width},(_,i)=>r[i]??'');
+  const target=original.values.map(r=>padded(plan.mode==='insert'?
+    [...r.slice(0,14),'','',...r.slice(14)]:r));
+  target[0][14]=expected[14];target[0][15]=expected[15];
+  if(plan.mode==='insert')sheet.insertColumnsBefore(15,2);
+  else if(sheet.getMaxColumns()<16)sheet.insertColumnsAfter(sheet.getMaxColumns(),16-sheet.getMaxColumns());
+  sheet.getRange(1,15,1,2).setValues([expected.slice(14)]);
+  SpreadsheetApp.flush();
+  const after=capture(book);
+  if(!equal(Object.keys(before).sort(),Object.keys(after).sort())||
+    Object.keys(before).some(name=>name!=='record_items'&&!equal(before[name],after[name]))||
+    !equal(after.record_items.values.map(padded),target)||
+    after.record_items.formulas.some(row=>row.some(x=>x!=='')))
+   throw Error('POST_MIGRATION_VERIFY_FAILED: backup retained');
+  const result={mode:plan.mode,backupVerified:true,existingRowsPreserved:true,extraHeaders:plan.extraHeaders};
+  console.log('TRIAL_PACKAGE_COLUMNS_READY '+JSON.stringify(result));
+  return 'TRIAL_PACKAGE_COLUMNS_READY';
+ }finally{lock.releaseLock()}
+}
