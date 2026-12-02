@@ -366,3 +366,92 @@ function kurashiApplySchemaV2(){
     console.log(JSON.stringify(report));return report;
   }finally{lock.releaseLock()}
 }
+
+/** Read-only prepared-operation comparison for the v1 production or trial
+ * workbook. Reports column names and comparison outcomes, never row values,
+ * operation IDs, or receipt contents. Does not retry or modify any journal.
+ */
+function kurashiRecoveryCompare_(source,calendarDay){
+  const rows={};
+  for(const [table,t] of Object.entries(source)){
+    if(!KURASHI_V2_SOURCE[table])continue;
+    const head=t.values[0],expected=KURASHI_V2_SOURCE[table];
+    if(!kurashiV2Eq_(head,expected)&&!(table==='record_items'&&kurashiV2Eq_(head,expected.slice(0,14))))
+      throw Error('SCHEMA_MISMATCH:'+table);
+    rows[table]={head,entries:t.values.slice(1).map(r=>Object.fromEntries(head.map((k,i)=>[k,r[i]])))};
+  }
+  if(!rows.processed_operations||!rows.change_log)throw Error('JOURNAL_MISSING');
+  const pending=[],statuses={};
+  for(const row of rows.processed_operations.entries){
+    const plan=JSON.parse(String(row.result));
+    statuses[plan.status]=(statuses[plan.status]||0)+1;
+    if(plan.status==='prepared')pending.push({row,plan});
+  }
+  const reports=pending.map(({row,plan})=>{
+    const comparisons=[];
+    function check(table,before,after){
+      if(!after||!rows[table])throw Error('INVALID_PLAN:'+table);
+      const {head,entries}=rows[table],id=head[0];
+      if(!after[id]||(before&&String(before[id])!==String(after[id])))throw Error('INVALID_PLAN_ID:'+table);
+      const matches=entries.filter(x=>String(x[id])===String(after[id]));
+      if(matches.length!==1){
+        comparisons.push({table,state:matches.length?'duplicate':before?'missing-update':'not-written'});return;
+      }
+      const actual=matches[0];
+      function differences(expected,normalize){
+        if(!expected)return null;
+        return head.filter(key=>{
+          const a=actual[key]??'',b=expected[key]??'';
+          if(!normalize)return String(a)!==String(b);
+          try{return String(kurashiV2Date_(table,key,a,calendarDay))!==String(kurashiV2Date_(table,key,b,calendarDay));}
+          catch(_){return true}
+        });
+      }
+      const rawBefore=differences(before,false),rawAfter=differences(after,false),
+        normalizedBefore=differences(before,true),normalizedAfter=differences(after,true);
+      comparisons.push({table,state:!normalizedAfter.length?'after':normalizedBefore&&!normalizedBefore.length?'before':'conflict',
+        rawBefore,rawAfter,normalizedBefore,normalizedAfter});
+    }
+    const one={
+      'item.create':'household_items','item.update':'household_items','product.create':'products','product.update':'products',
+      'store.create':'retail_chains','store.rename':'retail_chains','store.delete':'retail_chains','store.alias.upsert':'retail_chains',
+      'alias.upsert':'receipt_name_mappings','alias.link':'receipt_name_mappings','record.item.link':'record_items'
+    };
+    if(one[plan.action])check(one[plan.action],plan.before,plan.entity);
+    else if(['item.reorder','product.reorder'].includes(plan.action)){
+      if(!Array.isArray(plan.before)||!Array.isArray(plan.entities)||plan.before.length!==plan.entities.length)throw Error('INVALID_REORDER_PLAN');
+      const table=plan.action==='item.reorder'?'household_items':'products';
+      const id=rows[table].head[0];
+      for(const after of plan.entities){
+        const before=plan.before.find(x=>String(x[id])===String(after[id]));
+        if(!before)throw Error('REORDER_BEFORE_MISSING');
+        check(table,before,after);
+      }
+    }else if(['record.create','record.update','record.delete'].includes(plan.action)){
+      check('records',plan.beforeRecord,plan.record);
+      if((plan.beforeItems||[]).length!==(plan.expiredItems||[]).length)throw Error('INVALID_RECORD_PLAN');
+      for(let i=0;i<(plan.beforeItems||[]).length;i++)check('record_items',plan.beforeItems[i],plan.expiredItems[i]);
+      for(const after of plan.aliases||[])check('receipt_name_mappings',null,after);
+      for(const change of plan.aliasUpdates||[])check('receipt_name_mappings',change.before,change.after);
+      for(const after of plan.items||[])check('record_items',null,after);
+    }else throw Error('UNKNOWN_ACTION');
+    const logs=rows.change_log.entries.filter(x=>String(x.change_id)===String(row.operation_id));
+    return {action:plan.action,comparisons,changeLogMatches:logs.length,
+      changeLogSequenceMatches:logs.length===1&&Number(logs[0].sequence_no)===Number(plan.sequence_no),
+      changeLogHouseholdMatches:logs.length===1&&String(logs[0].household_id)===String(row.household_id),
+      changeLogActionMatches:logs.length===1&&logs[0].action===plan.action};
+  });
+  return {statuses,pending:reports};
+}
+function kurashiInspectPreparedOperations(){
+  const allowed=[KURASHI_V2_TRIAL_SCRIPT,'1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn'];
+  if(!allowed.includes(ScriptApp.getScriptId()))throw Error('WRONG_SCRIPT');
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+    if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('WRONG_WORKBOOK');
+    const book=SpreadsheetApp.openById(id);
+    const result=kurashiRecoveryCompare_(kurashiV2Capture_(book),d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
+    console.log('PREPARED_RECOVERY_REPORT '+JSON.stringify(result));return result;
+  }finally{lock.releaseLock()}
+}
