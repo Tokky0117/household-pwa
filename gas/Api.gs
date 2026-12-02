@@ -432,23 +432,41 @@ function kurashiSheet_(name,book) {
   }
   return sheet;
 }
+// Sheets can coerce ISO date strings into Date cells. Normalize at the storage
+// boundary, not by altering existing rows or by dropping the recovery journal.
+// A purchase date is a calendar day in the workbook timezone; audit timestamps
+// are instants. Keep arbitrary text fields untouched.
+function kurashiCellValue_(table,key,value,book){
+ const isDate=Object.prototype.toString.call(value)==='[object Date]';
+ const iso=typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value);
+ if(table==='records'&&key==='record_date'&&(isDate||iso)){
+  const date=isDate?value:new Date(value);
+  if(Number.isFinite(date.getTime()))
+   return Utilities.formatDate(date,book?.getSpreadsheetTimeZone?.()||'Asia/Tokyo','yyyy-MM-dd');
+ }
+ if(['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key)&&(isDate||iso)){
+  const date=isDate?value:new Date(value);
+  if(Number.isFinite(date.getTime()))return date.toISOString();
+ }
+ return value;
+}
 function kurashiRows_(name,book) {
   const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
   const n=sheet.getLastRow()-1;
   if (n<=0) return [];
   return sheet.getRange(2,1,n,headers.length).getValues()
     .map((values,i)=>({row:i+2,value:Object.fromEntries(
-      headers.map((name,j)=>[name,values[j]]))}));
+      headers.map((key,j)=>[key,kurashiCellValue_(name,key,values[j],book)]))}));
 }
 function kurashiAppend_(name,entry,book) {
   const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
   sheet.getRange(sheet.getLastRow()+1,1,1,headers.length)
-    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':entry[k])]);
+    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiReplace_(name,row,entry,book) {
   const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
   sheet.getRange(row,1,1,headers.length)
-    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':entry[k])]);
+    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiPublic_(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -557,8 +575,7 @@ function kurashiEnsureCategories_(book) {
     sheet.getRange(2,1,target.length,3).setValues(target);
 }
 function kurashiSame_(a,b) {
-  const keys=KURASHI_NEW_SCHEMA.household_items;
-  return keys.every(k=>String(a[k]??'')===String(b[k]??''));
+  return kurashiSameSchemaRow_('household_items',a,b);
 }
 function kurashiDigest_(action,payload) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
@@ -847,7 +864,7 @@ function kurashiReorderItems_(user,payload,operationId){
  * old group's household_item_order are harmless and existing relative order stays.
  * Prepared journal + before/after row enable exact-operation crash recovery. */
 function kurashiSameProduct_(a,b){
-  return KURASHI_NEW_SCHEMA.products.every(k=>String(a[k]??'')===String(b[k]??''));
+  return kurashiSameSchemaRow_('products',a,b);
 }
 function kurashiProductFields_(payload){
   const name=kurashiName_(payload.name);
@@ -1197,8 +1214,9 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   },book);
   return result;
 }
-function kurashiSameSchemaRow_(name,a,b){
-  return KURASHI_NEW_SCHEMA[name].every(k=>String(a[k]??'')===String(b[k]??''));
+function kurashiSameSchemaRow_(name,a,b,book){
+  return KURASHI_NEW_SCHEMA[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
+   String(kurashiCellValue_(name,k,b[k],book)??''));
 }
 // Write adjacent new rows as one Sheets call. Verify already-written rows
 // before retrying a partially completed journaled operation; never duplicate
@@ -1221,14 +1239,14 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
    if(name!=='record_items'&&name!=='receipt_name_mappings'&&
       String(existing.value.household_id)!==hid)
     kurashiFail_('RECOVERY_CONFLICT','保存先が一致しません');
-   if(!kurashiSameSchemaRow_(name,existing.value,entity))
+   if(!kurashiSameSchemaRow_(name,existing.value,entity,book))
     kurashiFail_('RECOVERY_CONFLICT','保存途中の行内容が一致しません');
   }else missing.push(entity);
  }
  if(!missing.length)return;
  const sheet=kurashiSheet_(name,book),headers=KURASHI_NEW_SCHEMA[name];
  const values=missing.map(entry=>headers.map(k=>
-  entry[k]===undefined||entry[k]===null?'':entry[k]));
+  entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book)));
  sheet.getRange(sheet.getLastRow()+1,1,values.length,headers.length).setValues(values);
 }
 function kurashiEnsureNewRow_(name,idField,entity,hid,book){
@@ -1238,7 +1256,7 @@ function kurashiEnsureNewRow_(name,idField,entity,hid,book){
     name!=='record_items'&&name!=='receipt_name_mappings'&&String(x.value.household_id)!==hid))
     kurashiFail_('RECOVERY_CONFLICT','保存行IDが重複しています');
   if(matches.length){
-    if(!kurashiSameSchemaRow_(name,matches[0].value,entity))
+    if(!kurashiSameSchemaRow_(name,matches[0].value,entity,book))
       kurashiFail_('RECOVERY_CONFLICT','保存途中の行内容が一致しません');
   }else kurashiAppend_(name,entity,book);
 }
@@ -1423,8 +1441,8 @@ function kurashiCreateRecord_(user,payload,id){
 function kurashiRecordTransition_(name,idField,before,after,book){
  const found=kurashiRows_(name,book).filter(x=>String(x.value[idField])===String(after[idField]));
  if(found.length!==1)kurashiFail_('RECOVERY_CONFLICT','更新対象の行が見つかりません');
- if(kurashiSameSchemaRow_(name,found[0].value,after))return;
- if(!kurashiSameSchemaRow_(name,found[0].value,before))
+ if(kurashiSameSchemaRow_(name,found[0].value,after,book))return;
+ if(!kurashiSameSchemaRow_(name,found[0].value,before,book))
    kurashiFail_('RECOVERY_CONFLICT','更新途中の行内容が一致しません');
  kurashiReplace_(name,found[0].row,after,book);
 }

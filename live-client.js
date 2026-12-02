@@ -29,12 +29,20 @@
  const confirmedProductId=id=>id&&Object.prototype.hasOwnProperty.call(workspace.productIdMap||{},id)?workspace.productIdMap[id]:id;
  function canonicalReceiptDraft(draft){
   if(!draft||!Array.isArray(draft.items))return draft;
-  return {...draft,items:draft.items.map(line=>{
+  return {...draft,date:canonicalPurchaseDate(draft.date),items:draft.items.map(line=>{
    const id=confirmedProductId(line.productId);
    return id===line.productId?line:{...line,productId:id};
   })};
  }
 
+ // Compatibility for pre-fix cached snapshots and completed legacy responses.
+ // Japan is UTC+09:00 throughout the supported purchase-date range (2000-2100).
+ // Never change the immutable queued request or its operation ID/hash.
+ function canonicalPurchaseDate(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return value;
+  const ms=Date.parse(value);
+  return Number.isFinite(ms)?new Date(ms+9*3600000).toISOString().slice(0,10):value;
+ }
  const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;
  const notify=()=>{const snap=project();for(const cb of listeners){
   try{cb(state(),snap)}catch(e){console.error('Kurashi listener error',e)}
@@ -99,6 +107,7 @@
       r.household_id!==data.household_id||recordIds.has(r.record_id)||
       !positiveVersion(r.version))
     invalidSnapshot('records.rows',source);
+   r.record_date=canonicalPurchaseDate(r.record_date);
    recordIds.add(r.record_id);
   }
   const detailIds=new Set();
@@ -187,7 +196,7 @@
    products:doc.base.products.map(p=>({...p})),
    retail_chains:doc.base.retail_chains.map(s=>({...s})),
    receipt_name_mappings:(doc.base.receipt_name_mappings||[]).map(a=>({...a})),
-   records:(doc.base.records||[]).map(r=>({...r})),
+   records:(doc.base.records||[]).map(r=>({...r,record_date:canonicalPurchaseDate(r.record_date)})),
    record_items:(doc.base.record_items||[]).map(i=>({...i}))};
   // Pending OCR evidence stays in the queue; projected rows reference an alias.
   const receiptAlias=(chainId,raw,itemId)=>{
@@ -1379,6 +1388,7 @@
     throw Error('QUEUE_CHANGED');
    if(!ws.base)throw Error('HOUSEHOLD_CHANGED');
    const recordAction=['record.create','record.update','record.delete'].includes(plan.action);
+   if(recordAction)result.record={...result.record,record_date:canonicalPurchaseDate(result.record.record_date)};
    const entities=recordAction?[result.record,...result.items]:
     ['item.reorder','product.reorder'].includes(plan.action)?
      result.entities:[result.entity];

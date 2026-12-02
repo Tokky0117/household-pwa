@@ -60,13 +60,13 @@ function fixture(code) {
   };
   const context=vm.createContext({
     SpreadsheetApp:{openById:id=>{assert.equal(id,'new-book');return {
-      getSheetByName:name=>db[name]?sheet(name):null
+      getSheetByName:name=>db[name]?sheet(name):null,getSpreadsheetTimeZone:()=> 'Asia/Tokyo'
     }}},
     LockService:{getScriptLock:()=>({
       tryLock:()=>!locked&&(locked=true),releaseLock:()=>{locked=false}
     })},
     PropertiesService:{getScriptProperties:()=>({getProperty:key=>props[key]??'',setProperty:(key,value)=>{props[key]=value}})},
-    Utilities:{getUuid:()=>String(++uuid).padStart(6,'0'),
+    Utilities:{formatDate:(date,zone,format)=>{assert.equal(zone,'Asia/Tokyo');assert.equal(format,'yyyy-MM-dd');return new Date(date.getTime()+9*3600000).toISOString().slice(0,10)},getUuid:()=>String(++uuid).padStart(6,'0'),
       DigestAlgorithm:{SHA_256:1},
       computeDigest:(_,text)=>Array.from(text).map(c=>c.charCodeAt(0)&255)},
     UrlFetchApp:{fetch:()=>({
@@ -81,7 +81,7 @@ function fixture(code) {
       createTextOutput:text=>({setMimeType:()=>({text})})}
   });
   vm.runInContext(setup+'\n'+code,context);
-  return {db,failItemWriteAfter(n){failAfterSheet='household_items';failAfterWrites=n},failProductWriteAfter(n){failAfterSheet='products';failAfterWrites=n},failRecordItemWriteAfter(n){failAfterSheet='record_items';failAfterWrites=n},
+  return {db,failItemWriteAfter(n){failAfterSheet='household_items';failAfterWrites=n},failProductWriteAfter(n){failAfterSheet='products';failAfterWrites=n},failRecordItemWriteAfter(n){failAfterSheet='record_items';failAfterWrites=n},failRecordWriteAfter(n){failAfterSheet='records';failAfterWrites=n},
     failStoreWriteAfter(n){failAfterSheet='retail_chains';failAfterWrites=n},call:(action,payload={},operation_id=null,id_token='')=>{
     const req={action,payload,id_token,...(operation_id?{operation_id}:{})};
     return JSON.parse(context.doPost({postData:{contents:JSON.stringify(req)}}).text);
@@ -1045,6 +1045,18 @@ assert.equal(recordFixture.call('bootstrap').data.record_items.length,3);
 
 /* Multi-line record updates/deletes must preserve journal recovery and
  * remove the replaced rows from the active catalogue, including price data. */
+// Reproduce Apps Script getValues() returning real Date objects, including
+// a purchase date whose UTC day is one day earlier than its Japanese day.
+const coerceDateCells=(fixture,table)=>{
+ const rows=fixture.db[table],headers=rows[0];
+ for(const row of rows.slice(1))for(const key of ['record_date','created_at','updated_at','deleted_at']){
+  const j=headers.indexOf(key);if(j<0||!row[j]||typeof row[j]!=='string')continue;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(row[j]))row[j]=new Date(row[j]+'T00:00:00+09:00');
+  else if(/^\d{4}-\d{2}-\d{2}T/.test(row[j]))row[j]=new Date(row[j]);
+ }
+};
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
+assert.equal(recordFixture.call('bootstrap').data.records.find(r=>r.record_id===receiptSaved.data.record.record_id).record_date,'2026-10-14','JST purchase date survives Sheets Date coercion');
 const editPayload={record_id:receiptSaved.data.record.record_id,version:1,
  chain_id:newChainId,record_date:'2026-10-15',
  items:[{raw_name:'修正した商品',linked_product_id:productForPrice.product_id,
@@ -1055,6 +1067,7 @@ const partialUpdate=recordFixture.call('record.update',editPayload,
 assert.equal(partialUpdate.ok,false,'simulate crash after record parent write');
 assert.equal(recordFixture.call('bootstrap').error.code,'RECOVERY_REQUIRED',
  'unfinished receipt edit cannot expose partial new state');
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
 const editRecovered=recordFixture.call('record.update',editPayload,
  'op-record-update-retry-abcdefghijk');
 assert.equal(editRecovered.ok,true,'same edit ID completes existing prepared transaction');
@@ -1088,6 +1101,16 @@ assert.equal(recordFixture.db.receipt_name_mappings.filter(row=>
  row[2]===aliasInput.chain_id&&row[3]===aliasInput.raw_alias.normalize('NFKC').toLowerCase()).length,1,
  'same OCR alias is not inserted twice');
 const removePayload={record_id:receiptSaved.data.record.record_id,version:2};
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
+recordFixture.failRecordWriteAfter(0);
+assert.equal(recordFixture.call('record.delete',removePayload,'op-record-delete-abcdefghijk').ok,false);
+const deleteJournal=recordFixture.db.processed_operations.find(row=>row[1]==='op-record-delete-abcdefghijk');
+const oldPlan=JSON.parse(deleteJournal[3]);
+// Simulate the old deployed journal: the Date had been JSON-serialized as UTC.
+oldPlan.beforeRecord.record_date='2026-10-14T15:00:00.000Z';
+oldPlan.record.record_date=oldPlan.beforeRecord.record_date;
+deleteJournal[3]=JSON.stringify(oldPlan);
+assert.equal(recordFixture.call('bootstrap').error.code,'RECOVERY_REQUIRED');
 const deletedRecord=recordFixture.call('record.delete',removePayload,
  'op-record-delete-abcdefghijk');
 assert.equal(deletedRecord.ok,true);
@@ -1111,6 +1134,7 @@ assert.equal(interruptedRecord.call('record.create',crashPayload,
  'simulate failure after parent and first child');
 assert.equal(interruptedRecord.call('bootstrap').error.code,'RECOVERY_REQUIRED',
  'pending record journal prevents reading partly written rows');
+coerceDateCells(interruptedRecord,'records');coerceDateCells(interruptedRecord,'record_items');
 const repaired=interruptedRecord.call('record.create',crashPayload,
  'op-record-crash-parts-abcdef12345');
 assert.equal(repaired.ok,true,'exact request safely resumes incomplete record');
