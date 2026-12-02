@@ -1,0 +1,74 @@
+name: Install production V2 read-only diagnostic (editor only)
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths: ['.github/workflows/production-v2-diagnostic-install.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate diagnostic and install in production editor only
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          cp diagnostics/ProductionV2ReadOnly.gs "$RUNNER_TEMP/diagnostic.js"
+          node --check "$RUNNER_TEMP/diagnostic.js"
+          dir="$RUNNER_TEMP/production-v2"
+          mkdir -p "$dir"
+          cd "$dir"
+          printf '%s' '{"scriptId":"1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn","rootDir":"."}' > .clasp.json
+          npx --yes @google/clasp@3 pull
+          test -f appsscript.json
+          grep -q 'KURASHI_NEW_SCHEMA' Api.js Api.gs 2>/dev/null || grep -q 'KURASHI_NEW_SCHEMA' Api.js 2>/dev/null || grep -q 'KURASHI_NEW_SCHEMA' Api.gs
+          cp -a "$dir" "$dir-before"
+          node - <<'NODE'
+          const fs=require('fs');
+          const norm=s=>s.replace(/\r\n/g,'\n').trimEnd();
+          const src=fs.readFileSync(process.env.GITHUB_WORKSPACE+'/diagnostics/ProductionV2ReadOnly.gs','utf8');
+          const matches=fs.readdirSync('.').filter(f=>/^ProductionV2ReadOnly\.(js|gs)$/.test(f));
+          if(matches.length>1)throw Error('Duplicate diagnostic source');
+          if(matches.length===1){
+            if(norm(fs.readFileSync(matches[0],'utf8'))!==norm(src))throw Error('Existing diagnostic differs; refuse overwrite');
+          }else{
+            for(const f of fs.readdirSync('.').filter(f=>/\.(js|gs)$/.test(f))){
+              if(fs.readFileSync(f,'utf8').includes('kurashiInspectProductionV2ReadOnly'))throw Error('Diagnostic function already exists elsewhere');
+            }
+            fs.writeFileSync('ProductionV2ReadOnly.js',src);
+          }
+          NODE
+          npx --yes @google/clasp@3 push --force
+          verify="$RUNNER_TEMP/production-v2-verify"
+          mkdir -p "$verify"
+          cp .clasp.json "$verify/"
+          cd "$verify"
+          npx --yes @google/clasp@3 pull
+          node - "$dir-before" <<'NODE'
+          const fs=require('fs');
+          const norm=s=>s.replace(/\r\n/g,'\n').trimEnd();
+          const before=process.argv[2];
+          const isExisting=f=>!f.startsWith('.')&&!/^ProductionV2ReadOnly\.(js|gs)$/.test(f);
+          const a=fs.readdirSync(before).filter(isExisting).sort();
+          const b=fs.readdirSync('.').filter(isExisting).sort();
+          if(JSON.stringify(a)!==JSON.stringify(b))throw Error('Existing file set changed');
+          for(const f of a)if(norm(fs.readFileSync(f,'utf8'))!==norm(fs.readFileSync(before+'/'+f,'utf8')))throw Error('Existing source changed: '+f);
+          const matches=fs.readdirSync('.').filter(f=>/^ProductionV2ReadOnly\.(js|gs)$/.test(f));
+          if(matches.length!==1||norm(fs.readFileSync(matches[0],'utf8'))!==norm(fs.readFileSync(process.env.GITHUB_WORKSPACE+'/diagnostics/ProductionV2ReadOnly.gs','utf8')))throw Error('Diagnostic verification failed');
+          NODE
+          echo 'Production editor diagnostic installed; existing source unchanged. No deployment or Sheets operation performed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
