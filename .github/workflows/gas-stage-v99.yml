@@ -157,7 +157,7 @@ jobs:
           const fs=require('node:fs');
           const x=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/v99-bootstrap.json','utf8'));
           if(x?.ok!==true||x.data?.household_flat_ready!==true||!Array.isArray(x.data.household_items))
-            throw Error('Trial is not migrated or pending server recovery. Owner action required.');
+            throw Error('Trial bootstrap not ready: '+JSON.stringify({code:typeof x?.error?.code==='string'?x.error.code:'UNKNOWN',flat:x?.data?.household_flat_ready===true,items:Array.isArray(x?.data?.household_items)}));
           NODE
           }
           check_ready
@@ -165,8 +165,13 @@ jobs:
           npx --yes @google/clasp@3 update-deployment "$TARGET_DEPLOYMENT_ID"
           npx --yes @google/clasp@3 list-deployments "$GAS_SCRIPT_ID_NEW" > "$RUNNER_TEMP/deployments-after.txt"
           grep -Fq "$TARGET_DEPLOYMENT_ID" "$RUNNER_TEMP/deployments-after.txt"
-          check_ready
-          echo 'Existing migrated trial GAS deployment updated and bootstrap verified. No workbook migration was run.' >> "$GITHUB_STEP_SUMMARY"
+          ready=false
+          for attempt in 1 2 3; do
+            if check_ready; then ready=true; break; fi
+            sleep 4
+          done
+          test "$ready" = true
+          echo 'Existing migrated trial GAS deployment updated and bootstrap verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove local credentials
         if: always()
         shell: bash
