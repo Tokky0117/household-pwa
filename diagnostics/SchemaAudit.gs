@@ -4,7 +4,7 @@ function kurashiAuditSchema() {
   const lines=[];
   const tabName='_schema_audit';
   lines.push('SCHEMA_AUDIT_META '+JSON.stringify({timezone:b.getSpreadsheetTimeZone(),scriptTimezone:Session.getScriptTimeZone(),version:p.getProperty('KURASHI_SCHEMA_VERSION')}));
-  const active=p.getProperty('KURASHI_SCHEMA_VERSION')==='2'?KURASHI_SCHEMA_V2:KURASHI_NEW_SCHEMA;
+  const active=p.getProperty('KURASHI_SCHEMA_VERSION')==='2'?KURASHI_NEW_SCHEMA:KURASHI_V2_SOURCE;
   const names=new Set([...Object.keys(active),...b.getSheets().map(s=>s.getName()).filter(n=>n!==tabName)]);
   for(const name of names){
     const s=b.getSheetByName(name), expected=active[name]||[];
@@ -85,7 +85,7 @@ function kurashiRepairTrialSchema(){
  const capture=book=>Object.fromEntries(book.getSheets().map(s=>[s.getName(),{v:s.getDataRange().getValues(),f:s.getDataRange().getFormulas()}]));
  const before=capture(b),extras={household_items:['stock_management_enabled'],products:['merged_into_product_id','category_id','stock_enabled','in_stock','memo','display_group','sort_order','is_hidden','migrated_from_household_item_id','list_mode'],record_items:['purchase_package_quantity','purchase_package_unit','price_eligible','purchase_size_quantity','purchase_size_unit']};
  const jobs=[];
- for(const [name,expected] of Object.entries(KURASHI_NEW_SCHEMA)){
+ for(const [name,expected] of Object.entries(KURASHI_V2_SOURCE)){
  const t=before[name];if(!t)throw Error('MISSING '+name);
  if(t.f.some(row=>row.some(Boolean)))throw Error('FORMULA '+name);
  if(eq(t.v[0],expected))continue;

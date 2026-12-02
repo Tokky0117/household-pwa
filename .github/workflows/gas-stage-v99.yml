@@ -169,12 +169,12 @@ jobs:
           check_ready() {
             curl --fail --silent --show-error --location --max-time 35 \
               -H 'Content-Type: text/plain;charset=utf-8' \
-              --data '{"action":"bootstrap","payload":{}}' "$endpoint" \
+              --data '{"action":"bootstrap","payload":{},"client_schema_version":2}' "$endpoint" \
               --output "$RUNNER_TEMP/v99-bootstrap.json"
             node - <<'NODE'
           const fs=require('node:fs');
           const x=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/v99-bootstrap.json','utf8'));
-          if(x?.ok!==true||x.data?.household_flat_ready!==true||!Array.isArray(x.data.household_items))
+          if(x?.ok!==true||x.data?.schema_version!==2||x.data?.household_flat_ready!==true||!Array.isArray(x.data.household_items))
             throw Error('Trial bootstrap not ready: '+JSON.stringify({code:typeof x?.error?.code==='string'?x.error.code:'UNKNOWN',flat:x?.data?.household_flat_ready===true,items:Array.isArray(x?.data?.household_items)}));
           NODE
           }

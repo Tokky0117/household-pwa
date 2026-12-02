@@ -29,7 +29,7 @@ const reviewModel=readFileSync(new URL('../receipt-review-model.js',import.meta.
 const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA',{});
 
 const schemaV2=vm.runInNewContext(setup+'; KURASHI_SCHEMA_V2',{});
-function fixture(code,version=1) {
+function fixture(code,version=2) {
   const db=Object.fromEntries(Object.entries(version===2?schemaV2:schema).map(([name,heads])=>[name,[Array.from(heads)]]));
   db.households.push(['household-one','くらしストック',1,'']);
   if(version===1)db.categories.push([0,'食品・飲料',1],[1,'キッチン',3],[2,'洗面・風呂',4],[3,'洗濯・掃除',5],[4,'その他',6],[5,'調味料',2]);
@@ -119,6 +119,16 @@ assert.equal(v2.call('product.create',{...v2ProductPayload,name:'商品a'},'op-v
 const v2Store=v2.call('store.create',{name:'店舗Ａ'},'op-v2-store-create-12345678').data.entity;
 assert.equal(Object.hasOwn(v2Store,'normalized_name'),false);
 assert.equal(v2.call('store.rename',{chain_id:v2Store.chain_id,name:'店舗B',previous_name:'店舗Ａ'},'op-v2-store-rename-12345678').ok,true);
+const oldPayload={name:'履歴の袋',sub_name:'保存用',category_id:1};
+const oldOp='op-v1-completed-item-1234567';
+const oldResult=JSON.stringify({status:'completed',action:'item.create',entity:{household_item_id:'item-legacy-123',household_id:'household-one',name:'履歴の袋',sub_name:'保存用',category_id:1,normalized_name:'履歴の袋',version:1},sequence_no:1});
+const oldHash=Array.from(JSON.stringify({action:'item.create',payload:oldPayload})).map(c=>(c.charCodeAt(0)&255).toString(16).padStart(2,'0')).join('');
+v2.db.processed_operations.push(['household-one',oldOp,oldHash,oldResult,'']);
+const replay=v2.call('item.create',oldPayload,oldOp);
+assert.equal(replay.ok,true,JSON.stringify(replay));
+assert.equal(replay.data.entity.name,'履歴の袋 ／ 保存用');
+assert.equal(Object.hasOwn(replay.data.entity,'sub_name'),false);
+assert.equal(v2.db.processed_operations.at(-1)[3],oldResult);
 const oldJournalLength=v2.db.processed_operations.length;
 assert.equal(v2.call('item.create',{name:'旧操作',category_id:4},'op-v2-legacy-new-123456789').error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
 assert.equal(v2.call('item.create',{name:'旧端末'},'op-v2-stale-client-12345678','',{schema_version:1,client_schema_version:2}).error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
@@ -153,14 +163,14 @@ const aliasText=(f,line)=>line.non_ocr_name||line.raw_name||f.call('bootstrap').
  a.receipt_name_id===line.receipt_name_id)?.ocr_name||'';
 
 assert.equal(temp.call('bootstrap').ok,true,'initial anonymous read');
-assert.equal(temp.db.users.length,1,'anonymous does not register a fake user');
-const create=temp.call('item.create',{name:'牛乳',category_id:0},'op-create-abcdefghijklmn');
+assert.equal(Object.hasOwn(temp.db,'users'),false,'retired user sheet is absent');
+const create=temp.call('item.create',{name:'牛乳'},'op-create-abcdefghijklmn');
 assert.equal(create.ok,true,'anonymous item create');
 assert.equal(create.data.entity.in_stock,false,'new items initially not in stock');
 const id=create.data.entity.household_item_id;
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:0},'op-create-abcdefghijklmn').data.entity.household_item_id,id,'no duplicate replay');
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:0},'op-other-abcdefghijklmn').error.code,'DUPLICATE','same name cannot be created again');
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:4},'op-cross-cat-abcdefghijklmn').error.code,'DUPLICATE','same display name cannot repeat across categories');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-create-abcdefghijklmn').data.entity.household_item_id,id,'no duplicate replay');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-other-abcdefghijklmn').error.code,'DUPLICATE','same name cannot be created again');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-cross-cat-abcdefghijklmn').error.code,'DUPLICATE','same display name cannot repeat across categories');
 const stockUpdate=temp.call('item.update',{household_item_id:id,version:1,in_stock:true},'op-stock-abcdefghijklmn');
 if(!stockUpdate.ok)console.error('SCHEMA_NAME_DEBUG_STOCK',JSON.stringify(stockUpdate));
 assert.equal(stockUpdate.ok,true,'anonymous stock update');
@@ -171,24 +181,24 @@ assert.equal(temp.db.processed_operations.length,3,'two successful operations');
 
 
 const legacyCategories=fixture(api);
-legacyCategories.db.categories.splice(1,6,[0,'飲食',1],[1,'キッチン',2],[2,'洗面・風呂',3],[3,'洗濯・掃除',4],[4,'その他',5]);
-assert.equal(legacyCategories.call('bootstrap').error.code,'SCHEMA_ERROR','legacy categories require an explicit migration');
-assert.equal(legacyCategories.db.categories[1][1],'飲食','bootstrap never renames categories');
+legacyCategories.db.categories=[['category_id','name','fixed_order']];
+assert.equal(legacyCategories.call('bootstrap').error.code,'SCHEMA_ERROR','v2 rejects retired active tables');
+assert.equal(legacyCategories.db.categories.length,1,'bootstrap never mutates old tables');
 const groupFixture=fixture(api);
-assert.equal(groupFixture.call('bootstrap').data.categories.length,6);
-const vegetable=groupFixture.call('item.create',{name:'袋',sub_name:'野菜用',category_id:1},
+assert.equal(Object.hasOwn(groupFixture.call('bootstrap').data,'categories'),false);
+const vegetable=groupFixture.call('item.create',{name:'袋 ／ 野菜用'},
  'op-sub-vegetable-abcdefghijkl').data.entity;
-const garbage=groupFixture.call('item.create',{name:'袋',sub_name:'生ごみ用',category_id:1},
+const garbage=groupFixture.call('item.create',{name:'袋 ／ 生ごみ用'},
  'op-sub-garbage-abcdefghijkl').data.entity;
 assert.notEqual(vegetable.household_item_id,garbage.household_item_id,'different sub-names remain separate items');
-assert.equal(groupFixture.call('item.create',{name:'袋',sub_name:'野菜用',category_id:1},
+assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用'},
  'op-sub-duplicate-abcdefghijkl').error.code,'DUPLICATE','same category, name and sub-name cannot repeat');
 assert.equal(groupFixture.call('item.update',{household_item_id:vegetable.household_item_id,
  version:1,in_stock:true},'op-sub-stock-abcdefghijkl').ok,true,
  'one child stock updates separately');
 assert.equal(groupFixture.call('bootstrap').data.household_items.find(i=>
  i.household_item_id===garbage.household_item_id).in_stock,false,'sibling remains out of stock');
-assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用',category_id:4},'op-combined-label-abcdefghijkl').error.code,'DUPLICATE','legacy sub-name and combined display label agree');
+assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用'},'op-combined-label-abcdefghijkl').error.code,'DUPLICATE','legacy sub-name and combined display label agree');
 const tiedProduct=groupFixture.call('product.create',{name:'野菜用保存袋50枚',
  package_quantity:50,package_unit:'枚',household_item_id:vegetable.household_item_id},
  'op-sub-product-abcdefghijkl');
@@ -196,34 +206,27 @@ assert.equal(tiedProduct.ok,true,'product links to individual sub-name item');
 assert.equal(tiedProduct.data.entity.household_item_id,vegetable.household_item_id,
  'product must not link to a synthesized group');
 assert.equal(groupFixture.call('item.update',{household_item_id:vegetable.household_item_id,
- version:2,name:'袋',sub_name:'食品保存用',category_id:1},
+ version:2,name:'袋 ／ 食品保存用'},
  'op-sub-edit-abcdefghijkl').ok,true,'sub-name change preserves item ID');
 assert.equal(groupFixture.call('bootstrap').data.products.find(p=>
  p.product_id===tiedProduct.data.entity.product_id).household_item_id,vegetable.household_item_id,
  'editing sub-name does not rewrite product ownership');
-assert.equal(groupFixture.call('item.create',{name:'醤油',category_id:5,sub_name:''},
+assert.equal(groupFixture.call('item.create',{name:'醤油'},
  'op-sub-seasoning-abcdefghijkl').ok,true,'seasoning category accepts items');
-const ordinary=groupFixture.call('item.create',{name:'ラップ',category_id:1,sub_name:''},
+const ordinary=groupFixture.call('item.create',{name:'ラップ'},
  'op-sub-ordinary-abcdefghijkl').data.entity;
 const groupRows=groupFixture.call('bootstrap').data.household_items;
-const mixedOrder=[ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id];
+const mixedOrder=[ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id,...groupRows.filter(x=>![ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id].includes(x.household_item_id)).map(x=>x.household_item_id)];
 const mixedReorder=groupFixture.call('item.reorder',{
- category_id:1,household_item_ids:mixedOrder,
+ household_item_ids:mixedOrder,
  versions:mixedOrder.map(itemId=>Number(groupRows.find(row=>row.household_item_id===itemId).version))
 },'op-sub-mixed-reorder-abcdefghijkl');
 assert.equal(mixedReorder.ok,true,'collapsed group members can be reordered alongside an ordinary item');
 const reordered=groupFixture.call('bootstrap').data.household_items;
 assert.deepEqual(mixedOrder.map(itemId=>Number(reordered.find(x=>x.household_item_id===itemId).sort_order)),
- [1,2,3],'reorder preserves complete child sequence including an ordinary item');
+ [1,2,3,4],'reorder preserves complete household sequence');
 
-const googleCode=api.replace(
-  "const KURASHI_AUTH_MODE = 'temporary-household';",
-  "const KURASHI_AUTH_MODE = 'google';");
-assert.notEqual(googleCode,api,'flag can be switched back');
-const signed=fixture(googleCode);
-assert.equal(signed.call('bootstrap').error.code,'UNAUTHORIZED','Google mode refuses no-token access');
-assert.equal(signed.call('bootstrap',{},null,'header.payload.signature').ok,true,'verified Google token still works');
-assert.equal(signed.db.users.length,2,'verified account is bound to household');
+assert.ok(!api.includes('kurashiAuthenticate_'),'unused Google authentication code is absent from v2 API');
 
 assert.ok(client.includes('authRequired=true'),'client supports auth restoration');
 assert.ok(client.includes("document.addEventListener('DOMContentLoaded'"),'automatic initial load');
@@ -531,10 +534,10 @@ assert.ok(liveSettings.querySelector('.settings-version-row'),
 
 // New item IDs can be referenced by edits/hides before the first GAS save.
 online=false;
-const draft=await c.window.KurashiLive.save('item.create',{name:'試作テスト品',category_id:1});
+const draft=await c.window.KurashiLive.save('item.create',{name:'試作テスト品'});
 assert.match(draft.household_item_id,/^local-/);
 await c.window.KurashiLive.save('item.update',{
- household_item_id:draft.household_item_id,name:'試作テスト品・更新',category_id:1,version:1
+ household_item_id:draft.household_item_id,name:'試作テスト品・更新',version:1
 });
 await c.window.KurashiLive.save('item.update',{
  household_item_id:draft.household_item_id,is_hidden:true,version:1
@@ -574,13 +577,13 @@ assert.equal(temp.call('bootstrap').data.household_items.find(x=>x.household_ite
 d.window.close();
 
 // GAS reorder: validation, version check, canonical order, and idempotency.
-const extraA=temp.call('item.create',{name:'パン',category_id:0},'op-reorder-create-a-abcdef12345');
-const extraB=temp.call('item.create',{name:'米',category_id:0},'op-reorder-create-b-abcdef12345');
+const extraA=temp.call('item.create',{name:'パン'},'op-reorder-create-a-abcdef12345');
+const extraB=temp.call('item.create',{name:'米'},'op-reorder-create-b-abcdef12345');
 assert.equal(extraA.ok,true);assert.equal(extraB.ok,true);
 const all=temp.call('bootstrap').data;
 const byId=new Map(all.household_items.map(x=>[x.household_item_id,x]));
 const order1=[extraB.data.entity.household_item_id,id,extraA.data.entity.household_item_id];
-const reorder1={category_id:0,household_item_ids:order1,
+const reorder1={household_item_ids:order1,
  versions:order1.map(id=>Number(byId.get(id).version))};
 const saved=temp.call('item.reorder',reorder1,'op-reorder-first-abcdef12345');
 assert.equal(saved.ok,true,'batch reorder committed');
@@ -659,13 +662,12 @@ assert.equal(temp.db.processed_operations.length,beforeRetry,
 // GAS partial multi-row write: one row applied, next row failed. Exact same
 // operation ID resumes from prepared before/after journal without losing data.
 const interrupted=fixture(api);
-const x=interrupted.call('item.create',{name:'A',category_id:0},'op-partial-create-a-abcdef12345');
-const y=interrupted.call('item.create',{name:'B',category_id:0},'op-partial-create-b-abcdef12345');
-const z=interrupted.call('item.create',{name:'C',category_id:0},'op-partial-create-c-abcdef12345');
+const x=interrupted.call('item.create',{name:'A'},'op-partial-create-a-abcdef12345');
+const y=interrupted.call('item.create',{name:'B'},'op-partial-create-b-abcdef12345');
+const z=interrupted.call('item.create',{name:'C'},'op-partial-create-c-abcdef12345');
 assert.equal(x.ok,true);assert.equal(y.ok,true);assert.equal(z.ok,true);
 const reversed=[z.data.entity,y.data.entity,x.data.entity];
-const partialPayload={category_id:0,
- household_item_ids:reversed.map(e=>e.household_item_id),
+const partialPayload={household_item_ids:reversed.map(e=>e.household_item_id),
  versions:reversed.map(e=>Number(e.version))};
 interrupted.failItemWriteAfter(1);
 const broken=interrupted.call('item.reorder',partialPayload,'op-reorder-partial-abcdef12345');
@@ -739,7 +741,7 @@ await waitFor(()=>pendingCreate.window.KurashiLive.state().loaded,
  'pending-create reorder session bootstrapped');
 online=false;
 const fresh=await pendingCreate.window.KurashiLive.save('item.create',{
- name:'作成前並び替えテスト',category_id:0
+ name:'作成前並び替えテスト'
 });
 assert.match(fresh.household_item_id,/^local-/);
 const remaining=[...pendingCreate.window.document.querySelectorAll('.swipe-item[data-item-id]')]
@@ -779,9 +781,9 @@ console.log('v46 UI forms + IndexedDB reorder + queued create/reorder + crash re
 // Product master: server-side validation, replay, optimistic offline queue,
 // temporary product-ID substitution, linkage, edit, and conflict recovery.
 const productFixture=fixture(api);
-const itA=productFixture.call('item.create',{name:'飲料',category_id:0},
+const itA=productFixture.call('item.create',{name:'飲料'},
  'op-product-item-a-abcdefghijklmnop').data.entity;
-const itB=productFixture.call('item.create',{name:'食品',category_id:0},
+const itB=productFixture.call('item.create',{name:'食品'},
  'op-product-item-b-abcdefghijklmnop').data.entity;
 const createProductPayload={name:'無糖茶',package_quantity:500,
  package_unit:'mL',household_item_id:itA.household_item_id};
@@ -826,7 +828,7 @@ await waitFor(()=>productSession.window.KurashiLive.state().loaded,
  'product queue ready');
 online=false;
 const localItem=await productSession.window.KurashiLive.save('item.create',
- {name:'仮ID商品用日用品',category_id:4});
+ {name:'仮ID商品用日用品'});
 const localProduct=await productSession.window.KurashiLive.save('product.create',
  {name:'テスト商品',package_quantity:3,package_unit:'本',
  household_item_id:localItem.household_item_id});
@@ -927,7 +929,7 @@ console.log('v54: product API + durable offline queue + actual v46 create/edit/u
 
 // Product ordering uses the same transaction queue and idempotent GAS journal.
 const orderServer=fixture(api);
-const orderGroup=orderServer.call('item.create',{name:'商品並び替え',category_id:0},
+const orderGroup=orderServer.call('item.create',{name:'商品並び替え'},
  'op-product-order-group-abcdef12345').data.entity.household_item_id;
 const productCreate=(label)=>orderServer.call('product.create',{
  household_item_id:orderGroup,name:label,package_quantity:null,package_unit:null},
@@ -1115,7 +1117,7 @@ const unlinkShelfEdit=unlinkedShelfFixture.call('record.update',{
 },'op-update-shelf-no-product-abcdef12345');
 if(!unlinkShelfEdit.ok)console.error('SCHEMA_NAME_DEBUG_SHELF',JSON.stringify(unlinkShelfEdit));
 assert.equal(unlinkShelfEdit.ok,true,'Unlinked shelf remains editable');
-const itemForPrice=recordFixture.call('item.create',{name:'値札グループ',category_id:0},
+const itemForPrice=recordFixture.call('item.create',{name:'値札グループ'},
  'op-record-item-price-abcdef12345').data.entity;
 const productForPrice=recordFixture.call('product.create',{
  name:'値札商品',package_quantity:500,package_unit:'mL',
@@ -1754,7 +1756,7 @@ assert.equal(unnamedEdited.data.items[0].line_total_tax_included,300);
 assert.equal(unnamedEdited.data.items[0].non_ocr_name,'');
 assert.equal(unnamedFixture.call('bootstrap').data.receipt_name_mappings.length,0);
 
-const unnamedGroup=unnamedFixture.call('item.create',{name:'未命名価格比較テスト',category_id:0},
+const unnamedGroup=unnamedFixture.call('item.create',{name:'未命名価格比較テスト'},
  'op-unnamed-item-create-abcdef12345').data.entity.household_item_id;
 const unnamedProduct=unnamedFixture.call('product.create',{
  name:'金額が比較できる登録商品',household_item_id:unnamedGroup,
@@ -1937,7 +1939,7 @@ console.log('stage4: explicit bulk confirmation, dedupe, ambiguous skip and mult
 
 /* COSTCO KitKat: receipt's printed spelling remains historical raw_name,
  * while the canonical master belongs to the household's "チョコ" item. */
-const chocCreated=temp.call('item.create',{name:'チョコ',category_id:0},
+const chocCreated=temp.call('item.create',{name:'チョコ'},
  'op-v61-chocolate-group-create-abcdefghijklmn');
 assert.equal(chocCreated.ok,true);
 const chocId=chocCreated.data.entity.household_item_id;
@@ -2768,7 +2770,7 @@ assert.equal(aliasUI.window.KurashiLive.state().queued,0,
 aliasUI.window.close();
 console.log('v86.1: OCR alias list, shared picker, IME, confirmation, unlink and history preservation OK');
 /* The preview receipt schema is intentionally compact. Master tables are retained. */
-assert.equal(Object.keys(schema).length,11,'unused receipt_rules sheet is absent');
+assert.equal(Object.keys(schema).length,9,'unused receipt_rules sheet is absent');
 for(const column of ['raw_name','category_id','price_eligible','inferred_name'])
  assert.ok(!schema.record_items.includes(column),'legacy receipt column removed: '+column);
 assert.ok(!schema.records.includes('raw_store_name'),'raw store name is removed');
@@ -3465,7 +3467,7 @@ await waitFor(()=>!purgePhone.window.KurashiLive.state().syncing,
 purgePhone.window.document.querySelector('[data-act="pendingOperationsReview"]').click();
 const staleReview=purgePhone.window.KurashiLive.pendingOperationReview();
 await purgePhone.window.KurashiLive.save('item.create',{
- name:'破棄前に追加された日用品',category_id:4
+ name:'破棄前に追加された日用品'
 });
 assert.equal(purgePhone.window.KurashiLive.state().queued,4);
 await assert.rejects(

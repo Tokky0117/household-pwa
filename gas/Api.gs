@@ -7,20 +7,16 @@
  * レシート親・明細の複数行更新と商品別名は既存操作ジャーナルで保存・再送復旧する。
  * 商品の並び替えは、関連商品の更新前に全行を処理履歴へ記録してから実行する。
  */
-// Temporary shared household mode. To restore sign-in, change to 'google'.
-// This temporarily allows anyone with the endpoint URL to read/write.
-const KURASHI_AUTH_MODE = 'temporary-household';
-let kurashiRequestVersion_=null;
+// Existing shared-household access model; no unused Google-auth table.
 function kurashiSchemaVersion_(){return String(PropertiesService.getScriptProperties().getProperty('KURASHI_SCHEMA_VERSION')||'')}
 function kurashiSchemaForVersion_(version){
-  if(String(version)==='1')return KURASHI_NEW_SCHEMA;
-  if(String(version)==='2')return KURASHI_SCHEMA_V2;
+  if(String(version)==='2')return KURASHI_NEW_SCHEMA;
   kurashiFail_('SCHEMA_CUTOVER_REQUIRED','データ構造の切替中です');
 }
 function kurashiSchema_(){return kurashiSchemaForVersion_(kurashiSchemaVersion_())}
-function kurashiIsV2_(){return kurashiSchemaVersion_()==='2'}
+// Old completed journal results may contain retired columns. Preserve the
+// original journal and request digest, projecting only the response.
 function kurashiReplay_(table,plan){
-  if(!kurashiIsV2_())return kurashiPublic_(plan);
   const result={...plan};
   const convert=row=>{
     const value=table==='household_items'?{...row,name:String(row.name)+(row.sub_name?' ／ '+row.sub_name:'')}:row;
@@ -41,16 +37,10 @@ function doPost(e) {
     const input = JSON.parse(String(e && e.postData && e.postData.contents || ''));
     if (!input || typeof input !== 'object' || Array.isArray(input))
       kurashiFail_('BAD_REQUEST','入力形式が不正です');
-    if(input.action!=='bootstrap')kurashiRequestVersion_=String(input.schema_version??'1');
-    if(kurashiIsV2_()&&Number(input.client_schema_version)!==2)
+    if(Number(input.client_schema_version)!==2||
+       (input.action!=='bootstrap'&&Number(input.schema_version)!==2))
       kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','アプリを更新してください。未反映の操作は保持されています');
-    const token = String(input.id_token || '');
-    if(kurashiIsV2_()&&KURASHI_AUTH_MODE!=='temporary-household')kurashiFail_('CONFIG_REQUIRED','v2の認証方式を確認してください');
-    const user = KURASHI_AUTH_MODE === 'temporary-household'
-      ? kurashiTemporaryHousehold_()
-      : KURASHI_AUTH_MODE === 'google'
-        ? kurashiAuthenticate_(token)
-        : kurashiFail_('CONFIG_REQUIRED','認証設定が不正です');
+    const user=kurashiTemporaryHousehold_();
     const action = String(input.action || '');
     const payload = input.payload === undefined ? {} : input.payload;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
@@ -89,7 +79,7 @@ function doPost(e) {
       code:err && err.kurashiCode || 'SERVER_ERROR',
       message:err && err.kurashiCode ? err.message : '処理できませんでした'
     }});
-  }finally{kurashiRequestVersion_=null}
+  }
 }
 function kurashiReply_(data) {
   return ContentService.createTextOutput(JSON.stringify(data))
@@ -110,337 +100,15 @@ function kurashiTemporaryHousehold_() {
     userId:'temporary-household'};
 }
 
-function kurashiAuthenticate_(idToken) {
-  if (!idToken || idToken.length > 8192 || idToken.split('.').length !== 3)
-    kurashiFail_('UNAUTHORIZED','Googleログインが必要です');
-  const clientId = PropertiesService.getScriptProperties().getProperty('GOOGLE_CLIENT_ID');
-  if (!clientId) kurashiFail_('CONFIG_REQUIRED','Google認証の設定が未完了です');
-  // Server-to-Google verification: never send this token to a third-party server,
-  // log it, or attach it to a client-facing URL.
-  let response;
-  try {
-    response = UrlFetchApp.fetch(
-      'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken),
-      {muteHttpExceptions:true,followRedirects:false});
-  } catch (_) {
-    kurashiFail_('AUTH_UNAVAILABLE','Google認証を確認できません');
-  }
-  if (response.getResponseCode() !== 200)
-    kurashiFail_('UNAUTHORIZED','Googleログインを確認できません');
-  let claims;
-  try { claims = JSON.parse(response.getContentText()); }
-  catch (_) { kurashiFail_('UNAUTHORIZED','Googleログインを確認できません'); }
-  if (claims.aud !== clientId ||
-      !['accounts.google.com','https://accounts.google.com'].includes(claims.iss) ||
-      !/^[0-9]+$/.test(String(claims.sub || '')) ||
-      Number(claims.exp) <= Math.floor(Date.now() / 1000))
-    kurashiFail_('UNAUTHORIZED','Googleログインを確認できません');
-  const book = kurashiBook_();
-  let matches = kurashiRows_('users',book).filter(x=>
-    String(x.value.auth_subject) === String(claims.sub));
-  // The two household accounts are approved by the owner using a script
-  // property; their Google-verified emails are used ONLY for initial binding.
-  // Subsequent requests authenticate using immutable Google "sub".
-  if (matches.length === 0) {
-    const email=String(claims.email||'').toLowerCase();
-    const approved=String(PropertiesService.getScriptProperties()
-      .getProperty('HOUSEHOLD_MEMBER_EMAILS')||'').split(',')
-      .map(s=>s.trim().toLowerCase()).filter(Boolean);
-    if (approved.length<1 || approved.length>2 || new Set(approved).size!==approved.length ||
-        !email || !approved.includes(email) ||
-        (claims.email_verified!==true && claims.email_verified!=='true'))
-      kurashiFail_('FORBIDDEN','この家庭にはアクセスできません');
-    const lock=LockService.getScriptLock();
-    if (!lock.tryLock(20000)) kurashiFail_('BUSY','ログインが混み合っています');
-    try {
-      const users=kurashiRows_('users',book);
-      if (users.some(x=>String(x.value.auth_subject)===String(claims.sub))) {
-        matches=users.filter(x=>String(x.value.auth_subject)===String(claims.sub));
-      } else {
-        if (users.length>=approved.length || users.some(x=>String(x.value.user_id)==='')) 
-          kurashiFail_('FORBIDDEN','利用者の登録を確認できません');
-        const homes=kurashiRows_('households',book);
-        if (homes.length!==1 || !homes[0].value.household_id)
-          kurashiFail_('FORBIDDEN','家庭の設定が不正です');
-        const value={user_id:'user-'+Utilities.getUuid(),
-          household_id:String(homes[0].value.household_id),
-          display_name:'利用者',auth_subject:String(claims.sub)};
-        kurashiAppend_('users',value,book);
-        matches=[{value:value}];
-      }
-    } finally { lock.releaseLock(); }
-  }
-  if (matches.length !== 1)
-    kurashiFail_('FORBIDDEN','この家庭にはアクセスできません');
-  const member = matches[0].value;
-  if (!member.user_id || !member.household_id)
-    kurashiFail_('FORBIDDEN','家庭の設定が不正です');
-  const households = kurashiRows_('households',book).filter(x=>
-    String(x.value.household_id) === String(member.household_id));
-  if (households.length !== 1)
-    kurashiFail_('FORBIDDEN','家庭の設定が不正です');
-  return {book:book, householdId:String(member.household_id),userId:String(member.user_id)};
-}
-
-// Idempotent trial-only transition from the validated 11-sheet v0.93 schema.
-// No rows are cleared. The old branch_name column is dropped only when empty.
-const KURASHI_PRENAME_SCHEMA={
- retail_chains:{old:'stores',headers:['chain_id','household_id','canonical_name','normalized_name','aliases','version','updated_at']},
- household_items:{old:'item_groups',headers:['item_group_id','household_id','category_id','name','normalized_name','in_stock','sort_order','is_hidden','version','created_at','updated_at','deleted_at','sub_name']},
- products:{old:'products',headers:['product_id','household_id','item_group_id','name','normalized_name','package_quantity','package_unit','item_group_order','version','created_at','updated_at','deleted_at']},
- receipt_name_mappings:{old:'product_aliases',headers:['alias_id','product_id','chain_id','normalized_alias','version','updated_at','ocr_name']},
- records:{old:'records',headers:['record_id','household_id','record_type','chain_id','branch_name','record_date','created_at','updated_at','version','deleted_at']},
- record_items:{old:'record_items',headers:['record_item_id','record_id','line_order','product_id','quantity','amount_tax_included','created_at','updated_at','version','deleted_at','alias_id','confirmed_name','suggested_product_name','suggestion_kind']}
-};
-// Earlier trial workbooks still have 12 sheets / obsolete receipt columns.
-// This stage must finish before the v94 naming transition. Never called by doPost.
-const KURASHI_PRE_SIMPLIFICATION_SCHEMA={
- records:['record_id','household_id','record_type','chain_id','branch_name','raw_store_name','record_date','created_at','updated_at','version','deleted_at'],
- record_items:['record_item_id','record_id','line_order','raw_name','product_id','quantity','amount_tax_included','category_id','price_eligible','created_at','updated_at','version','deleted_at','alias_id','confirmed_name','inferred_name','suggested_product_name','suggestion_kind'],
- receipt_rules:['rule_id','chain_id','pattern','priority','enabled','version','updated_at']
-};
-const KURASHI_TRIAL_REMOVE_COLUMNS={
- records:['raw_store_name'],
- record_items:['raw_name','category_id','price_eligible','inferred_name']
-};
-function kurashiTrialLegacyReceiptCutover_(book,options={}){
- const oldTables=['households','users','categories','stores','item_groups',
-  'products','product_aliases','records','record_items','change_log','processed_operations'];
- const actual=book.getSheets().map(x=>x.getName()).sort();
- const expected=oldTables.slice().sort();
- const withRules=oldTables.concat('receipt_rules').sort();
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
- // A fully/partially renamed 11-sheet workbook is checked by the next phase.
- if(!same(actual,expected)&&!same(actual,withRules)){
-  if(!book.getSheetByName('receipt_rules')&&actual.length===11)return options.dryRun?[]:false;
-  kurashiFail_('SCHEMA_ERROR','試作の12→11整理対象とシート構成が一致しません');
- }
- const jobs=[];
- for(const name of ['records','record_items']){
-  const sheet=book.getSheetByName(name);
-  const heads=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
-  const original=KURASHI_PRE_SIMPLIFICATION_SCHEMA[name];
-  const removable=KURASHI_TRIAL_REMOVE_COLUMNS[name];
-  const missing=removable.filter(k=>!heads.includes(k));
-  const expectedHeads=original.filter(k=>!missing.includes(k));
-  if(!same(heads,expectedHeads))
-   kurashiFail_('SCHEMA_ERROR',name+'に予期しない列・見出しがあります');
-  const pending=removable.filter(k=>heads.includes(k));
-  if(pending.length)jobs.push({name,columns:pending});
- }
- const rules=book.getSheetByName('receipt_rules');
- if(rules){
-  const heads=rules.getRange(1,1,1,rules.getLastColumn()).getValues()[0];
-  if(!same(heads,KURASHI_PRE_SIMPLIFICATION_SCHEMA.receipt_rules)||rules.getLastRow()>1)
-   kurashiFail_('SCHEMA_ERROR','削除前のreceipt_rulesには予期しない見出しまたはデータがあります');
-  jobs.push({name:'receipt_rules',deleteSheet:true});
- }
- if(jobs.length){
-  const journal=book.getSheetByName('processed_operations');
-  const head=journal.getRange(1,1,1,journal.getLastColumn()).getValues()[0];
-  if(!same(head,KURASHI_NEW_SCHEMA.processed_operations))
-   kurashiFail_('SCHEMA_ERROR','操作履歴の見出しが一致しません');
-  const count=journal.getLastRow()-1;
-  if(count>0)for(const row of journal.getRange(2,4,count,1).getValues()){
-   let state;
-   try{state=JSON.parse(String(row[0]||''))}
-   catch(_){kurashiFail_('RECOVERY_CONFLICT','操作履歴を確認できません')}
-   if(state?.status==='prepared')kurashiFail_('RECOVERY_REQUIRED','保存途中の操作があります');
-  }
-  const masters=['households','users','categories','stores','item_groups','products','product_aliases','change_log'];
-  for(const name of masters){
-   const sheet=book.getSheetByName(name);
-   const expected=KURASHI_PRENAME_SCHEMA[name==='stores'?'retail_chains':
-    name==='item_groups'?'household_items':name==='product_aliases'?'receipt_name_mappings':name]?.headers||
-    KURASHI_NEW_SCHEMA[name];
-   const heads=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
-   if(!same(heads,expected))kurashiFail_('SCHEMA_ERROR',name+'の見出しを確認できません');
-  }
-  const recordSheet=book.getSheetByName('records');
-  const branchCol=recordSheet.getRange(1,1,1,recordSheet.getLastColumn()).getValues()[0].indexOf('branch_name')+1;
-  const rows=recordSheet.getLastRow()-1;
-  if(rows>0&&recordSheet.getRange(2,branchCol,rows,1).getValues().some(x=>String(x[0]||'').trim()))
-   kurashiFail_('SCHEMA_ERROR','保存済み支店名があるため削除を保留しました');
- }
- if(options.dryRun)return jobs.map(job=>({table:job.name,columns:job.columns||[],deleteSheet:!!job.deleteSheet}));
- for(const job of jobs){
-  if(job.deleteSheet){book.deleteSheet(book.getSheetByName(job.name));continue}
-  const sheet=book.getSheetByName(job.name);
-  const heads=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
-  const indexes=job.columns.map(x=>heads.indexOf(x)+1).sort((a,b)=>b-a);
-  for(const c of indexes)sheet.deleteColumn(c);
- }
- return !!jobs.length;
-}
-
-function kurashiEnsureTrialNaming_(book,options={}){
- // Fail closed before any write unless the entire workbook has exactly the
- // expected eleven v46/v94 tables. The legacy 12-table cleanup is separate.
- const expectedNames=Object.keys(KURASHI_NEW_SCHEMA).map(name=>{
-  const old=KURASHI_PRENAME_SCHEMA[name];
-  return old&&old.old!==name&&book.getSheetByName(old.old)?old.old:name;
- }).sort();
- const actualNames=book.getSheets().map(sheet=>sheet.getName()).sort();
- if(JSON.stringify(actualNames)!==JSON.stringify(expectedNames))
-  kurashiFail_('SCHEMA_ERROR','11シート構成が一致しません。先に旧スキーマ整理を確認してください');
- for(const name of Object.keys(KURASHI_NEW_SCHEMA)){
-  const spec=KURASHI_PRENAME_SCHEMA[name];
-  const sheet=book.getSheetByName(spec&&book.getSheetByName(spec.old)?spec.old:name);
-  if(!sheet)kurashiFail_('SCHEMA_ERROR',name+'がありません');
-  const expected=KURASHI_NEW_SCHEMA[name],old=spec?.headers;
-  const last=sheet.getLastColumn();
-  const allowedLengths=old?[old.length,expected.length]:[expected.length];
-  if(!allowedLengths.includes(last))
-   kurashiFail_('SCHEMA_ERROR',name+'に予期しない追加列があります');
-  if(!spec){
-   const actual=sheet.getRange(1,1,1,last).getValues()[0];
-   if(JSON.stringify(actual)!==JSON.stringify(expected))
-    kurashiFail_('SCHEMA_ERROR',name+'の見出しが一致しません');
-  }
- }
- const keys=Object.keys(KURASHI_PRENAME_SCHEMA),jobs=[];
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
- for(const name of keys){
-  const old=KURASHI_PRENAME_SCHEMA[name],oldSheet=old.old!==name?book.getSheetByName(old.old):null;
-  const newSheet=book.getSheetByName(name);
-  if(oldSheet&&newSheet||!oldSheet&&!newSheet)
-   kurashiFail_('SCHEMA_ERROR','名前変更前のシート構成を特定できません');
-  const sheet=oldSheet||newSheet,target=KURASHI_NEW_SCHEMA[name];
-  const current=sheet.getRange(1,1,1,Math.max(old.headers.length,target.length)).getValues()[0];
-  const oldHeaders=current.slice(0,old.headers.length);
-  const newHeaders=current.slice(0,target.length);
-  if(same(newHeaders,target)&&current.slice(target.length).every(x=>x==='')){
-   if(oldSheet)jobs.push({sheet,name,renameOnly:true});
-   continue;
-  }
-  if(!same(oldHeaders,old.headers)||current.slice(old.headers.length).some(x=>x!==''))
-   kurashiFail_('SCHEMA_ERROR',name+'に未知の列構成があります');
-  if(name==='records'){
-   const count=sheet.getLastRow()-1;
-   if(count>0&&sheet.getRange(2,5,count,1).getValues().some(row=>String(row[0]||'').trim()))
-    kurashiFail_('SCHEMA_ERROR','保存済み支店名があるため削除せず停止しました');
-  }
-  jobs.push({sheet,name,renameOnly:false});
- }
- if(!jobs.length)return options.dryRun?[]:false;
- // Never alter a workbook with a half-prepared durable operation.
- const journal=book.getSheetByName('processed_operations');
- if(!journal)kurashiFail_('SCHEMA_ERROR','操作履歴シートがありません');
- const count=journal.getLastRow()-1;
- if(count>0){
-  for(const row of journal.getRange(2,4,count,1).getValues()){
-   let state;
-   try{state=JSON.parse(String(row[0]||''))}
-   catch(_){kurashiFail_('RECOVERY_CONFLICT','操作履歴を確認できません')}
-   if(state?.status==='prepared')
-    kurashiFail_('RECOVERY_REQUIRED','保存途中の操作があるため移行を保留しました');
-  }
- }
- if(options.dryRun)return jobs.map(job=>({table:job.name,rename:KURASHI_PRENAME_SCHEMA[job.name].old!==job.name,headers:!job.renameOnly}));
- for(const job of jobs){
-  const old=KURASHI_PRENAME_SCHEMA[job.name];
-  if(old.old!==job.name)job.sheet.setName(job.name);
-  if(job.renameOnly)continue;
-  if(job.name==='records')job.sheet.deleteColumn(5);
-  const target=KURASHI_NEW_SCHEMA[job.name];
-  job.sheet.getRange(1,1,1,target.length).setValues([target]);
- }
- return true;
-}
-// Trial migration functions are callable only by an authenticated Apps
-// Script API execution or by the owner in the script editor. Never via doPost.
-// The dedicated GitHub Action verifies the exact trial script before executing.
-function kurashiTrialNamingBook_(){
- const props=PropertiesService.getScriptProperties();
- const id=props.getProperty('SPREADSHEET_ID');
- if(!id||id!==props.getProperty('KURASHI_NEW_WORKBOOK_ID')||
-    props.getProperty('KURASHI_SCHEMA_VERSION')!=='1')
-   throw Error('試作シートIDを確認してください。命名切替は実行しません');
- return SpreadsheetApp.openById(id);
-}
-function kurashiTrialNamingPreflight(){
- const book=kurashiTrialNamingBook_();
- const legacy=kurashiTrialLegacyReceiptCutover_(book,{dryRun:true});
- const plan=legacy.length?[]:kurashiEnsureTrialNaming_(book,{dryRun:true});
- const report={status:legacy.length?'READY_AFTER_USER_CHECK':plan.length?'READY_AFTER_USER_CHECK':'ALREADY_COMPLETE',
-  stage:legacy.length?'legacy_12_to_11':plan.length?'v94_names':'complete',
-  changes:legacy.length?legacy:plan};
- console.log(JSON.stringify(report));
- return report;
-}
-function kurashiApplyTrialNamingCutover(){
- const props=PropertiesService.getScriptProperties();
- if(props.getProperty('KURASHI_TRIAL_NAMING_APPROVAL')!=='APPLY_TRIAL_SCHEMA')
-  throw Error('明示的な試作スキーマ切替承認がありません。変更しません');
- return kurashiTrialNamingCutoverCore_();
-}
-// Only an authenticated Apps Script API execution in the verified NEW script
-// may run these CI entrypoints. The public web-app dispatch never exposes them.
-function kurashiTrialNamingPreflightForCi(){
- return JSON.stringify(kurashiTrialNamingPreflight());
-}
-function kurashiApplyTrialNamingCutoverForCi(approval){
- if(approval!=='APPLY_TRIAL_SCHEMA')
-  throw Error('明示的な移行承認がありません');
- return JSON.stringify(kurashiTrialNamingCutoverCore_());
-}
-function kurashiTrialNamingCutoverCore_(){
- const lock=LockService.getScriptLock();
- lock.waitLock(30000);
- try{
-  const book=kurashiTrialNamingBook_();
-  const legacy=kurashiTrialLegacyReceiptCutover_(book,{dryRun:true});
-  const plan=legacy.length?[]:kurashiEnsureTrialNaming_(book,{dryRun:true});
-  if(!legacy.length&&!plan.length)return {status:'ALREADY_COMPLETE'};
-  const backupName='くらしストック_試作_スキーマ変更前_'+Utilities.formatDate(new Date(),'Asia/Tokyo','yyyyMMdd_HHmmss');
-  // SpreadsheetApp uses the existing Sheets authorization; no Drive API
-  // connector or expanded Drive scope is needed to copy all worksheet data.
-  const backup=SpreadsheetApp.create(backupName);
-  if(!backup||!backup.getId())throw Error('バックアップ用Sheetsを作成できません');
-  const placeholder=backup.getSheets()[0];
-  for(const source of book.getSheets()){
-   const copy=source.copyTo(backup);
-   copy.setName(source.getName());
-   if(copy.getLastRow()!==source.getLastRow()||
-      copy.getLastColumn()!==source.getLastColumn())
-    throw Error('バックアップの行数・列数が一致しません。変更しません');
-   const last=source.getLastRow(),width=source.getLastColumn();
-   if(last>0&&width>0){
-    const a=source.getRange(1,1,last,width).getValues();
-    const b=copy.getRange(1,1,last,width).getValues();
-    if(JSON.stringify(a)!==JSON.stringify(b))
-     throw Error('バックアップのデータが一致しません。変更しません');
-   }
-  }
-  if(placeholder)backup.deleteSheet(placeholder);
-  if(backup.getSheets().length!==book.getSheets().length)
-   throw Error('バックアップのシート数が一致しません。変更しません');
-  // Every stage revalidates the sheet headers before writing.
-  if(legacy.length)kurashiTrialLegacyReceiptCutover_(book);
-  kurashiEnsureTrialNaming_(book);
-  if(kurashiTrialLegacyReceiptCutover_(book,{dryRun:true}).length||
-     kurashiEnsureTrialNaming_(book,{dryRun:true}).length)
-   throw Error('スキーマ移行が未完了です。バックアップを確認してください');
-  const result={status:'SCHEMA_NAMING_UPDATED_11_TABLES',backupCreated:true};
-  console.log(JSON.stringify(result));
-  return result;
- }finally{lock.releaseLock()}
-}
 function kurashiBook_() {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
   if (!id || id !== props.getProperty('KURASHI_NEW_WORKBOOK_ID'))
     kurashiFail_('CONFIG_REQUIRED','新しいSheetの初期設定が未完了です');
-  const version=kurashiSchemaVersion_();
-  kurashiSchemaForVersion_(version);
-  if(kurashiRequestVersion_!==null&&kurashiRequestVersion_!==version)
-    kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','データ構造が変更されました。未反映の操作を保持したまま停止しました');
+  kurashiSchema_();
   const book=SpreadsheetApp.openById(id);
-  if(version==='2'&&(book.getSheetByName('users')||book.getSheetByName('categories')))
+  if(book.getSheetByName('users')||book.getSheetByName('categories'))
     kurashiFail_('SCHEMA_ERROR','旧シートが残っています');
-  // Never alter persistent Sheets as a side effect of an API read or save.
-  if(['retail_chains','household_items','receipt_name_mappings'].some(name=>!book.getSheetByName(name)))
-    kurashiFail_('SCHEMA_CUTOVER_REQUIRED','試作Sheetsの命名切替が未完了です。切替中は利用を停止してください');
   return book;
 }
 function kurashiSheet_(name,book) {
@@ -522,15 +190,13 @@ function kurashiBootstrap_(user) {
       });
     if (pending) kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
     Object.keys(kurashiSchema_()).forEach(name=>kurashiSheet_(name,book));
-    if(!kurashiIsV2_())kurashiEnsureCategories_(book);
     // Workbook title is owner-managed. Bootstrap must never
     // relabel an existing production workbook as a trial workbook.
     return {
       household_id:hid,
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
-      schema_version:Number(kurashiSchemaVersion_()),
-      supported_schema_versions:[1,2],
-      ...(!kurashiIsV2_()?{categories:kurashiRows_('categories',book).map(x=>kurashiPublic_(x.value))}:{}),
+      schema_version:2,
+      supported_schema_versions:[2],
       household_items:kurashiRows_('household_items',book)
         .filter(x=>String(x.value.household_id)===hid)
         .map(x=>kurashiPublic_(x.value)),
@@ -579,33 +245,8 @@ function kurashiName_(name) {
     kurashiFail_('BAD_REQUEST','日用品名を確認してください');
   return trimmed;
 }
-function kurashiSubName_(value) {
-  if(value===undefined||value===null||value==='')return '';
-  if(typeof value!=='string')kurashiFail_('BAD_REQUEST','サブ情報を確認してください');
-  const name=value.trim();
-  if(name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))
-    kurashiFail_('BAD_REQUEST','サブ情報を確認してください');
-  return name;
-}
-function kurashiSameItemLabel_(item,name,cat,subName) {
-  const label=(n,s)=>kurashiNormalize_(String(n)+(s?' ／ '+s:''));
-  return label(item.name,item.sub_name)===label(name,subName);
-}
-function kurashiEnsureCategories_(book) {
-  const rows=kurashiRows_('categories',book).map(x=>x.value);
-  if(rows.length!==5&&rows.length!==6)
-    kurashiFail_('SCHEMA_ERROR','カテゴリ構成を確認してください');
-  const old=['飲食','キッチン','洗面・風呂','洗濯・掃除','その他'];
-  const names=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
-  const orders=[1,3,4,5,6,2];
-  if(rows.some((x,i)=>Number(x.category_id)!==i||
-     ![old[i],names[i]].includes(String(x.name))||
-     ![i+1,orders[i]].includes(Number(x.fixed_order))))
-    kurashiFail_('SCHEMA_ERROR','既存カテゴリの内容が想定外です');
-  const target=names.map((name,i)=>[i,name,orders[i]]);
-  const actual=rows.map(x=>[Number(x.category_id),x.name,Number(x.fixed_order)]);
-  if(JSON.stringify(actual)!==JSON.stringify(target))
-    kurashiFail_('SCHEMA_ERROR','カテゴリの明示的な移行が必要です');
+function kurashiSameItemLabel_(item,name){
+  return kurashiNormalize_(item.name)===kurashiNormalize_(name);
 }
 function kurashiSame_(a,b) {
   return kurashiSameSchemaRow_('household_items',a,b);
@@ -620,12 +261,12 @@ function kurashiSaveItem_(user,action,payload,operationId) {
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
   const isCreate=action==='item.create';
   const keys=Object.keys(payload).sort().join(',');
-  const v2=kurashiIsV2_();
-  if (isCreate && !(v2?['name','category_id,name','category_id,name,sub_name']:['category_id,name','category_id,name,sub_name']).includes(keys))
+  // Legacy payload shapes are accepted only for exact completed journal replay.
+  if (isCreate && !['name','category_id,name','category_id,name,sub_name'].includes(keys))
     kurashiFail_('BAD_REQUEST','登録する日用品を確認してください');
   if (!isCreate && !['household_item_id,in_stock,version',
       'household_item_id,is_hidden,version','category_id,household_item_id,name,version',
-      'category_id,household_item_id,name,sub_name,version',...(v2?['household_item_id,name,version']:[])].includes(keys))
+      'category_id,household_item_id,name,sub_name,version','household_item_id,name,version'].includes(keys))
     kurashiFail_('BAD_REQUEST','更新する日用品を確認してください');
   const hash=kurashiDigest_(action,payload), hid=user.householdId;
   const lock=LockService.getScriptLock();
@@ -665,21 +306,18 @@ function kurashiSaveItem_(user,action,payload,operationId) {
         kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
       if (plan.status==='completed') return kurashiReplay_('household_items',plan);
     } else {
-      if(v2&&keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の操作を保留しました');
+      if(keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の操作を保留しました');
       let entity,before=null;
       if (isCreate) {
         const name=kurashiName_(payload.name);
-        const cat=Number(payload.category_id);
-        if (!v2&&(!Number.isInteger(cat) || cat<0 || cat>5))
-          kurashiFail_('BAD_REQUEST','カテゴリを確認してください');
         if (scoped.some(x=>!x.value.deleted_at &&
-            kurashiSameItemLabel_(x.value,name,cat,kurashiSubName_(payload.sub_name))))
+            kurashiSameItemLabel_(x.value,name)))
           kurashiFail_('DUPLICATE','同じ日用品が登録済みです');
         const orders=scoped
           .map(x=>Number(x.value.sort_order)||0);
         entity={
           household_item_id:'item-'+Utilities.getUuid(),household_id:hid,
-          name:name,...(!v2?{category_id:cat,normalized_name:kurashiNormalize_(name),sub_name:kurashiSubName_(payload.sub_name)}:{}),in_stock:false,
+          name:name,in_stock:false,
           sort_order:Math.max(0,...orders)+1,is_hidden:false,
           version:1,created_at:now,updated_at:now,deleted_at:''
         };
@@ -702,17 +340,10 @@ function kurashiSaveItem_(user,action,payload,operationId) {
           entity[field]=payload[field];
         } else {
           entity.name=kurashiName_(payload.name);
-          if(!v2){
-          entity.sub_name=kurashiSubName_(payload.sub_name===undefined?record.sub_name:payload.sub_name);
-          const cat=Number(payload.category_id);
-          if (!Number.isInteger(cat)||cat<0||cat>5)
-            kurashiFail_('BAD_REQUEST','カテゴリを確認してください');
-          entity.category_id=cat;
-          entity.normalized_name=kurashiNormalize_(entity.name);
-          }
+
         }
-        if (!kurashiSameItemLabel_(record,entity.name,Number(entity.category_id),entity.sub_name) && scoped.some(x=>String(x.value.household_item_id)!==itemId &&
-            !x.value.deleted_at && kurashiSameItemLabel_(x.value,entity.name,Number(entity.category_id),entity.sub_name)))
+        if (!kurashiSameItemLabel_(record,entity.name) && scoped.some(x=>String(x.value.household_item_id)!==itemId &&
+            !x.value.deleted_at && kurashiSameItemLabel_(x.value,entity.name)))
           kurashiFail_('DUPLICATE','同じ日用品が登録済みです');
         entity.version=Number(record.version)+1;
         entity.updated_at=now;
@@ -776,17 +407,17 @@ function kurashiSaveItem_(user,action,payload,operationId) {
   }
 }
 
-/* Atomic-logical reorder of visible item groups in a single category.
+/* Atomic-logical reorder of all visible household items.
  * GAS Sheets have no multi-row database transactions. Each before/after row
  * image is journaled FIRST and replay verified by exact row equality. */
 function kurashiReorderItems_(user,payload,operationId){
   if(typeof operationId!=='string'||!/^[A-Za-z0-9_-]{16,110}$/.test(operationId))
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
-  const v2=kurashiIsV2_(),keys=Object.keys(payload).sort().join(',');
-  if(keys!=='category_id,household_item_ids,versions'&&!(v2&&keys==='household_item_ids,versions'))
+  const keys=Object.keys(payload).sort().join(',');
+  if(!['category_id,household_item_ids,versions','household_item_ids,versions'].includes(keys))
     kurashiFail_('BAD_REQUEST','並び順の形式が不正です');
-  const cat=payload.category_id===undefined?-1:Number(payload.category_id),ids=payload.household_item_ids,versions=payload.versions;
-  if(!Number.isInteger(cat)||cat< -1||cat>5||
+  const ids=payload.household_item_ids,versions=payload.versions;
+  if(
      !Array.isArray(ids)||!Array.isArray(versions)||ids.length<2||
      ids.length>500||versions.length!==ids.length||
      ids.some(id=>typeof id!=='string'||!/^item-[A-Za-z0-9_-]{1,110}$/.test(id))||
@@ -825,9 +456,9 @@ function kurashiReorderItems_(user,payload,operationId){
       if(!Array.isArray(plan.before)||plan.before.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの準備履歴が不正です');
     }else{
-      if(v2&&keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の並び替えを保留しました');
+      if(keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の並び替えを保留しました');
       const visible=kurashiRows_('household_items',book).filter(x=>
-        String(x.value.household_id)===hid&&(cat===-1||Number(x.value.category_id)===cat)&&
+        String(x.value.household_id)===hid&&
         !x.value.is_hidden&&!x.value.deleted_at);
       if(visible.length!==ids.length)
         kurashiFail_('VERSION_CONFLICT','別の端末で一覧が変更されています');
@@ -844,7 +475,7 @@ function kurashiReorderItems_(user,payload,operationId){
         }
         return next;
       });
-      plan={status:'prepared',action,...(!v2?{category_id:cat}:{}),before,entities,
+      plan={status:'prepared',action,before,entities,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
       kurashiAppend_('processed_operations',{
         household_id:hid,operation_id:operationId,request_hash:hash,
@@ -856,7 +487,6 @@ function kurashiReorderItems_(user,payload,operationId){
     for(let i=0;i<ids.length;i++){
       const foundRow=byRowId.get(ids[i]);
       if(!foundRow||String(foundRow.value.household_id)!==hid||
-         (cat!==-1&&Number(foundRow.value.category_id)!==cat)||
          foundRow.value.is_hidden||foundRow.value.deleted_at)
         kurashiFail_('RECOVERY_CONFLICT','並び替え対象が変更されています');
       const prior=plan.before[i],next=plan.entities[i];
@@ -870,7 +500,7 @@ function kurashiReorderItems_(user,payload,operationId){
     }
     const changes=kurashiRows_('change_log',book);
     const logs=changes.filter(x=>String(x.value.change_id)===operationId);
-    const entityId=v2?'household_items':'category:'+cat;
+    const entityId='household_items';
     if(logs.length>1||logs.some(x=>String(x.value.household_id)!==hid||
        String(x.value.entity_id)!==entityId||String(x.value.action)!==action||
        Number(x.value.sequence_no)!==Number(plan.sequence_no)))
@@ -885,7 +515,7 @@ function kurashiReorderItems_(user,payload,operationId){
       },book);
     }
     const complete={status:'completed',action,entities:plan.entities,
-      ...(!v2?{category_id:cat}:{}),sequence_no:plan.sequence_no};
+      sequence_no:plan.sequence_no};
     const journal=kurashiRows_('processed_operations',book).filter(x=>
       String(x.value.household_id)===hid&&String(x.value.operation_id)===operationId);
     if(journal.length!==1)kurashiFail_('RECOVERY_CONFLICT','保存履歴が見つかりません');
@@ -911,7 +541,7 @@ function kurashiProductFields_(payload){
     (qty!==null&&(!Number.isFinite(qty)||typeof qty!=='number'||qty<=0))||
     (unit!==null&&!['個','本','枚','g','kg','mL','L'].includes(unit)))
     kurashiFail_('BAD_REQUEST','内容量と単位を確認してください');
-  return {name,...(!kurashiIsV2_()?{normalized_name:kurashiNormalize_(name)}:{}),
+  return {name,
     package_quantity:qty===null?'':qty,package_unit:unit===null?'':unit};
 }
 function kurashiProductGroup_(groupId,hid,book){
@@ -1319,7 +949,7 @@ function kurashiCreateStore_(user,payload,id){
       const now=new Date().toISOString();
       plan={status:'prepared',action,
         entity:{chain_id:'chain-'+Utilities.getUuid(),household_id:hid,
-          canonical_name:name,...(!kurashiIsV2_()?{normalized_name:normalized}:{}),aliases:'',version:1,updated_at:now,deleted_at:''},
+          canonical_name:name,aliases:'',version:1,updated_at:now,deleted_at:''},
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
       kurashiPrepareOperation_(book,hid,id,check.hash,plan);
     }
@@ -1769,7 +1399,7 @@ function kurashiUpsertStoreAlias_(user,payload,id){
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
-    if(plan?.status==='completed')return kurashiPublic_(plan);
+    if(plan?.status==='completed')return kurashiReplay_('retail_chains',plan);
     if(!plan){
       const chainId=String(payload.chain_id||'');
       const alias=kurashiName_(payload.raw_alias),normalized=kurashiNormalize_(alias);
@@ -1839,7 +1469,7 @@ function kurashiRenameStore_(user,payload,id){
       if(kurashiNormalize_(before.canonical_name)!==normalized&&!aliases.some(x=>kurashiNormalize_(x)===kurashiNormalize_(before.canonical_name)))
         aliases.push(before.canonical_name);
       const now=new Date().toISOString();
-      const next={...before,canonical_name:name,...(!kurashiIsV2_()?{normalized_name:normalized}:{}),aliases:JSON.stringify(aliases),
+      const next={...before,canonical_name:name,aliases:JSON.stringify(aliases),
         version:Number(before.version)+1,updated_at:now};
       plan={status:'prepared',action,before,entity:next,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
@@ -1865,7 +1495,7 @@ function kurashiDeleteStore_(user,payload,id){
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
-  if(plan?.status==='completed')return kurashiPublic_(plan);
+  if(plan?.status==='completed')return kurashiReplay_('retail_chains',plan);
   if(!plan){
    const rows=kurashiRows_('retail_chains',book).filter(x=>String(x.value.household_id)===hid&&String(x.value.chain_id)===String(payload.chain_id));
    if(rows.length!==1)kurashiFail_('NOT_FOUND','店舗が見つかりません');
@@ -1882,152 +1512,3 @@ function kurashiDeleteStore_(user,payload,id){
  }finally{lock.releaseLock()}
 }
 
-/** Owner-run trial cutover. Refuses any workbook not explicitly marked v98 trial.
- * Preserve all v98 rows and extra columns; backup first, then restore flat order.
- * Stop use of older previews and clear pending operations before running.
- */
-function kurashiTrialHouseholdFlatMigrate(){
- const lock=LockService.getScriptLock();lock.waitLock(30000);
- try{
-  const props=PropertiesService.getScriptProperties();
-  if(props.getProperty('KURASHI_PRODUCT_STOCK_VERSION')!=='2'||
-     props.getProperty('KURASHI_STOCK_BACKUP_VERIFIED')!=='yes')
-    throw Error('v98試作環境でのみ実行できます');
-  const book=kurashiTrialNamingBook_();
-  if(props.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes')return {status:'ALREADY_READY'};
-  const pending=kurashiRows_('processed_operations',book).some(x=>JSON.parse(String(x.value.result)).status==='prepared');
-  if(pending)throw Error('未完了のサーバー操作があります');
-  Object.keys(KURASHI_NEW_SCHEMA).forEach(name=>kurashiSheet_(name,book));
-  const oldBackup=SpreadsheetApp.openById(props.getProperty('KURASHI_STOCK_BACKUP_ID'));
-  if(oldBackup.getId()===book.getId())throw Error('移行前バックアップが不正です');
-  const backup=SpreadsheetApp.create('くらしストック_試作_v99移行前_'+new Date().toISOString());
-  const empty=backup.getSheets()[0];empty.setName('__v99_tmp__');
-  for(const sheet of book.getSheets())sheet.copyTo(backup).setName(sheet.getName());
-  backup.deleteSheet(empty);
-  for(const sheet of book.getSheets()){
-   const copied=backup.getSheetByName(sheet.getName());
-   if(!copied||JSON.stringify(sheet.getDataRange().getValues())!==JSON.stringify(copied.getDataRange().getValues()))
-    throw Error('バックアップ検証失敗');
-  }
-  props.setProperty('KURASHI_HOUSEHOLD_FLAT_BACKUP_ID',backup.getId());
-  const rows=kurashiRows_('household_items',book).filter(x=>!x.value.deleted_at);
-  const rank=[0,5,1,2,3,4];
-  rows.sort((a,b)=>rank.indexOf(Number(a.value.category_id))-rank.indexOf(Number(b.value.category_id))||
-   Number(a.value.sort_order)-Number(b.value.sort_order)||a.row-b.row);
-  rows.forEach((x,n)=>{if(Number(x.value.sort_order)!==n+1){
-   kurashiReplace_('household_items',x.row,{...x.value,sort_order:n+1,version:Number(x.value.version)+1,updated_at:new Date().toISOString()},book);
-  }});
-  props.setProperty('KURASHI_HOUSEHOLD_FLAT_READY','yes');
-  const result={status:'HOUSEHOLD_FLAT_READY',household_items:rows.length,backup_created:true,receipt_history_preserved:true};
-  console.log(JSON.stringify(result));return result;
- }finally{lock.releaseLock()}
-}
-
-
-/** Owner-only diagnostic: no workbook writes, no row data or IDs in logs. */
-function kurashiTrialInspectPackageColumns(){
- if(ScriptApp.getScriptId()!=='1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci')
-  throw Error('WRONG_TRIAL_GAS_PROJECT');
- const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
- if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')
-  throw Error('WRONG_TRIAL_WORKBOOK');
- const book=SpreadsheetApp.openById(id),result={};
- for(const [name,expected] of Object.entries(KURASHI_NEW_SCHEMA)){
-  const sheet=book.getSheetByName(name);
-  if(!sheet){result[name]={missing:true};continue}
-  const width=Math.min(sheet.getMaxColumns(),expected.length);
-  const heads=sheet.getRange(1,1,1,width).getValues()[0];
-  const wrong=expected.map((h,i)=>heads[i]===h?null:i+1).filter(i=>i!==null);
-  if(!wrong.length&&name!=='record_items')continue;
-  const info={maxColumns:sheet.getMaxColumns(),lastColumn:sheet.getLastColumn(),mismatchedColumns:wrong};
-  if(name==='record_items'){
-   info.legacyPrefixMatches=expected.slice(0,14).every((h,i)=>heads[i]===h);
-   info.candidateHeaders=expected.slice(14).map((h,i)=>heads[14+i]===h?'expected':heads[14+i]===undefined?'outside-grid':heads[14+i]===''?'blank':'unexpected');
-   if(width>14){
-    const range=sheet.getRange(1,15,sheet.getLastRow(),width-14);
-    info.nonemptyTailCells=range.getValues().flat().filter(v=>v!=='').length;
-    info.tailFormulaCells=range.getFormulas().flat().filter(v=>v!=='').length;
-   }
-  }
-  result[name]=info;
- }
- console.log('TRIAL_SCHEMA_DIAGNOSTIC '+JSON.stringify(result));
- return result;
-}
-
-
-/** Owner-run additive repair for v99.43 trial workbooks with old trailing
- * columns. Keep those columns and their data; never infer their meaning.
- * This function and its helpers are excluded from the production bundle.
- */
-function kurashiTrialPackageColumnPlan_(values,formulas,expected){
- const head=values[0],prefix=expected.slice(0,14),candidate=expected.slice(14);
- if(!head||candidate.length!==2||!prefix.every((key,i)=>head[i]===key))
-  throw Error('RECORD_ITEMS_PREFIX_MISMATCH');
- const positions=candidate.map(key=>head.map((x,i)=>x===key?i+1:null).filter(x=>x!==null));
- if(positions.every((pos,i)=>pos.length===1&&pos[0]===15+i))
-  return {mode:'ready',extraHeaders:head.slice(16)};
- if(positions.some(pos=>pos.length))
-  throw Error('CANDIDATE_COLUMN_ALREADY_PRESENT: '+JSON.stringify(positions));
- if(formulas.some(row=>row.some(x=>x!=='')))
-  throw Error('FORMULAS_REQUIRE_REVIEW');
- const empty=values.every(row=>(row[14]??'')===''&&(row[15]??'')==='');
- return {mode:empty?'fill':'insert',extraHeaders:head.slice(empty?16:14)};
-}
-function kurashiTrialMigratePackageColumns(){
- if(ScriptApp.getScriptId()!=='1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci')
-  throw Error('WRONG_TRIAL_GAS_PROJECT');
- const lock=LockService.getScriptLock();lock.waitLock(30000);
- try{
-  const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
-  if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_SCHEMA_VERSION')!=='1'||
-    p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')throw Error('WRONG_TRIAL_WORKBOOK');
-  const book=SpreadsheetApp.openById(id),expected=KURASHI_NEW_SCHEMA.record_items;
-  const capture=b=>Object.fromEntries(b.getSheets().map(s=>{
-   const range=s.getDataRange();return [s.getName(),{values:range.getValues(),formulas:range.getFormulas()}];
-  }));
-  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const before=capture(book);
-  for(const [name,cols] of Object.entries(KURASHI_NEW_SCHEMA)){
-   const required=name==='record_items'?cols.slice(0,14):cols;
-   if(!before[name]||!required.every((key,i)=>before[name].values[0][i]===key))
-    throw Error('SCHEMA_MISMATCH:'+name);
-  }
-  const sheet=book.getSheetByName('record_items'),original=before.record_items;
-  const plan=kurashiTrialPackageColumnPlan_(original.values,original.formulas,expected);
-  if(plan.mode==='ready'){
-   console.log('TRIAL_PACKAGE_COLUMNS_READY '+JSON.stringify({alreadyReady:true,extraHeaders:plan.extraHeaders}));
-   return 'TRIAL_PACKAGE_COLUMNS_READY';
-  }
-  // Do not alter a workbook with a pending durable operation or formulas whose
-  // references could shift on column insertion.
-  for(const row of before.processed_operations.values.slice(1)){
-   if(row.every(x=>x===''))continue;
-   let journal;try{journal=JSON.parse(String(row[3]));}catch(_){throw Error('INVALID_OPERATION_JOURNAL')}
-   if(!journal||journal.status==='prepared')throw Error('SERVER_OPERATION_RECOVERY_REQUIRED');
-  }
-  if(Object.values(before).some(t=>t.formulas.some(row=>row.some(v=>v!==''))))
-   throw Error('WORKBOOK_FORMULAS_REQUIRE_REVIEW');
-  const backup=book.copy('くらしストック_試作_内容量候補移行前_'+new Date().toISOString());
-  if(backup.getId()===id||!equal(capture(backup),before))throw Error('BACKUP_VERIFICATION_FAILED');
-  p.setProperty('KURASHI_TRIAL_PACKAGE_BACKUP_ID',backup.getId());
-  const width=Math.max(16,original.values[0].length+(plan.mode==='insert'?2:0));
-  const padded=r=>Array.from({length:width},(_,i)=>r[i]??'');
-  const target=original.values.map(r=>padded(plan.mode==='insert'?
-    [...r.slice(0,14),'','',...r.slice(14)]:r));
-  target[0][14]=expected[14];target[0][15]=expected[15];
-  if(plan.mode==='insert')sheet.insertColumnsBefore(15,2);
-  else if(sheet.getMaxColumns()<16)sheet.insertColumnsAfter(sheet.getMaxColumns(),16-sheet.getMaxColumns());
-  sheet.getRange(1,15,1,2).setValues([expected.slice(14)]);
-  SpreadsheetApp.flush();
-  const after=capture(book);
-  if(!equal(Object.keys(before).sort(),Object.keys(after).sort())||
-    Object.keys(before).some(name=>name!=='record_items'&&!equal(before[name],after[name]))||
-    !equal(after.record_items.values.map(padded),target)||
-    after.record_items.formulas.some(row=>row.some(x=>x!=='')))
-   throw Error('POST_MIGRATION_VERIFY_FAILED: backup retained');
-  const result={mode:plan.mode,backupVerified:true,existingRowsPreserved:true,extraHeaders:plan.extraHeaders};
-  console.log('TRIAL_PACKAGE_COLUMNS_READY '+JSON.stringify(result));
-  return 'TRIAL_PACKAGE_COLUMNS_READY';
- }finally{lock.releaseLock()}
-}

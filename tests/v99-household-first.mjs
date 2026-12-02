@@ -48,7 +48,7 @@ assert.doesNotMatch(app,/stockItemIds/);
 assert.match(app,/confirmReceiptStock/);
 assert.match(live,/function setItemsInStock/);
 assert.match(live,/household_flat_ready/);
-assert.match(gas,/function kurashiTrialHouseholdFlatMigrate/);
+assert.doesNotMatch(gas,/function kurashiTrialHouseholdFlatMigrate/);
 const context={};vm.createContext(context);
 const start=app.indexOf('function receiptStockCandidates('),end=app.indexOf('function listResults()',start);
 vm.runInContext(app.slice(start,end),context);

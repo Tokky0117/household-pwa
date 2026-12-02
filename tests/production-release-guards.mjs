@@ -11,12 +11,12 @@ const build=readFileSync(new URL('../scripts/build-production.mjs',import.meta.u
 // A production release cannot rename the real household workbook to a trial name.
 assert.ok(!api.includes("book.setName('くらしストック_試作')"));
 assert.ok(api.includes('function kurashiBootstrap_'));
-assert.ok(api.includes('function kurashiTrialNamingPreflightForCi'));
+assert.ok(!api.includes('function kurashiTrialNamingPreflightForCi'));
 // Trial-only migration is not routed through the public household POST API.
 const dispatch=api.slice(api.indexOf('function doPost('),api.indexOf('function kurashiReply_('));
 assert.ok(!dispatch.includes('kurashiTrialNaming'));
 const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA');
-assert.equal(Object.keys(schema).length,11);
+assert.equal(Object.keys(schema).length,9);
 assert.equal(schema.record_items.includes('linked_product_id'),true);
 assert.equal(schema.record_items.includes('line_total_tax_included'),true);
 assert.ok(build.includes("kurashi-stock-operations-production-v1"));

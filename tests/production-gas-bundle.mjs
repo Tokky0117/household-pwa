@@ -21,7 +21,7 @@ try{
  assert.match(setup,/const KURASHI_NEW_SCHEMA =/);
  const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA');
  assert.deepEqual(Object.keys(schema).sort(),[
-  'households','users','categories','retail_chains','household_items','products',
+  'households','retail_chains','household_items','products',
   'receipt_name_mappings','records','record_items','change_log','processed_operations'
  ].sort());
  assert.equal(schema.record_items.includes('line_total_tax_included'),true);
@@ -37,7 +37,7 @@ try{
  const actual=[...api.matchAll(/\bfunction\s+([A-Za-z_][\w]*)\s*\(/g)].map(x=>x[1]);
  assert.ok(actual.length>=45,'Unexpectedly small API');
  for(const f of actual)assert.ok(expected.includes(f),'Production API contains unexpected '+f);
- console.log('Production GAS bundle: syntax, 11-sheet schema, no trial cutover/init code, API retained OK');
+ console.log('Production GAS bundle: syntax, 9-sheet schema, no trial cutover/init code, API retained OK');
 }finally{
  rmSync(dir,{recursive:true,force:true});
 }

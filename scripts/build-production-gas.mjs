@@ -11,18 +11,7 @@ const origin=resolve(import.meta.dirname,'..');
 const output=resolve(process.argv[2]||join(origin,'dist-production-gas'));
 const api=readFileSync(join(origin,'gas/Api.gs'),'utf8');
 const setup=readFileSync(join(origin,'gas/Setup.gs'),'utf8');
-const trialStart='// Idempotent trial-only transition';
-const trialEnd='function kurashiBook_()';
-const a=api.indexOf(trialStart),b=api.indexOf(trialEnd);
-if(a<0||b<=a||api.indexOf(trialStart,a+1)!==-1||api.indexOf(trialEnd,b+1)!==-1)
- throw Error('UNRECOGNIZED_TRIAL_MIGRATION_BOUNDARIES');
-const trialFlatStart='/** Owner-run trial cutover.';
-const flat=api.indexOf(trialFlatStart);
-if(flat!==-1&&(flat<=b||api.indexOf(trialFlatStart,flat+1)!==-1||!api.slice(flat).includes('function kurashiTrialHouseholdFlatMigrate()')))
- throw Error('UNRECOGNIZED_TRIAL_FLAT_BOUNDARY');
-const productionApi=api.slice(0,a)+
- '// Trial schema migration code is excluded from the production GAS bundle.\n'+
- (flat===-1?api.slice(b):api.slice(b,flat));
+const productionApi=api;
 const setupBoundary='function setupNewWorkbook()';
 const c=setup.indexOf(setupBoundary);
 if(c<0||setup.indexOf(setupBoundary,c+1)!==-1)
@@ -35,7 +24,7 @@ if(!productionApi.includes('function doPost(')||
    !productionApi.includes('function kurashiBootstrap_(')||
    !productionApi.includes('function kurashiBook_(')||
    !productionSchema.includes('const KURASHI_NEW_SCHEMA =')||
-   !productionSchema.includes('const KURASHI_FIXED_CATEGORIES ='))
+   !productionSchema.includes('const KURASHI_SCHEMA_V2 = KURASHI_NEW_SCHEMA;'))
  throw Error('REQUIRED_API_OR_SCHEMA_MISSING');
 const banned=/kurashiTrial|KURASHI_PRENAME_SCHEMA|KURASHI_PRE_SIMPLIFICATION_SCHEMA|setupNewWorkbook\s*\(|SpreadsheetApp\.create\s*\(|book\.setName\s*\(/;
 if(banned.test(productionApi)||banned.test(productionSchema))
