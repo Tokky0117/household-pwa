@@ -1890,3 +1890,35 @@ function kurashiTrialHouseholdFlatMigrate(){
   console.log(JSON.stringify(result));return result;
  }finally{lock.releaseLock()}
 }
+
+
+/** Owner-only diagnostic: no workbook writes, no row data or IDs in logs. */
+function kurashiTrialInspectPackageColumns(){
+ if(ScriptApp.getScriptId()!=='1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci')
+  throw Error('WRONG_TRIAL_GAS_PROJECT');
+ const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+ if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')
+  throw Error('WRONG_TRIAL_WORKBOOK');
+ const book=SpreadsheetApp.openById(id),result={};
+ for(const [name,expected] of Object.entries(KURASHI_NEW_SCHEMA)){
+  const sheet=book.getSheetByName(name);
+  if(!sheet){result[name]={missing:true};continue}
+  const width=Math.min(sheet.getMaxColumns(),expected.length);
+  const heads=sheet.getRange(1,1,1,width).getValues()[0];
+  const wrong=expected.map((h,i)=>heads[i]===h?null:i+1).filter(i=>i!==null);
+  if(!wrong.length&&name!=='record_items')continue;
+  const info={maxColumns:sheet.getMaxColumns(),lastColumn:sheet.getLastColumn(),mismatchedColumns:wrong};
+  if(name==='record_items'){
+   info.legacyPrefixMatches=expected.slice(0,14).every((h,i)=>heads[i]===h);
+   info.candidateHeaders=expected.slice(14).map((h,i)=>heads[14+i]===h?'expected':heads[14+i]===undefined?'outside-grid':heads[14+i]===''?'blank':'unexpected');
+   if(width>14){
+    const range=sheet.getRange(1,15,sheet.getLastRow(),width-14);
+    info.nonemptyTailCells=range.getValues().flat().filter(v=>v!=='').length;
+    info.tailFormulaCells=range.getFormulas().flat().filter(v=>v!=='').length;
+   }
+  }
+  result[name]=info;
+ }
+ console.log('TRIAL_SCHEMA_DIAGNOSTIC '+JSON.stringify(result));
+ return result;
+}
