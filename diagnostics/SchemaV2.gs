@@ -1,0 +1,368 @@
+/** Explicit schema v1 -> v2 migration. Not part of the deployed API.
+ * Run only after the API and client support v2 and all device queues are empty.
+ * The current v1 API must remain unable to serve a v2 workbook.
+ * Production is intentionally excluded from the writer.
+ */
+const KURASHI_V2_SOURCE = {
+  "households": [
+    "household_id",
+    "display_name",
+    "version",
+    "updated_at"
+  ],
+  "users": [
+    "user_id",
+    "household_id",
+    "display_name",
+    "auth_subject"
+  ],
+  "categories": [
+    "category_id",
+    "name",
+    "fixed_order"
+  ],
+  "retail_chains": [
+    "chain_id",
+    "household_id",
+    "canonical_name",
+    "normalized_name",
+    "aliases",
+    "version",
+    "updated_at",
+    "deleted_at"
+  ],
+  "household_items": [
+    "household_item_id",
+    "household_id",
+    "category_id",
+    "name",
+    "normalized_name",
+    "in_stock",
+    "sort_order",
+    "is_hidden",
+    "version",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+    "sub_name"
+  ],
+  "products": [
+    "product_id",
+    "household_id",
+    "household_item_id",
+    "name",
+    "normalized_name",
+    "package_quantity",
+    "package_unit",
+    "household_item_order",
+    "version",
+    "created_at",
+    "updated_at",
+    "deleted_at"
+  ],
+  "receipt_name_mappings": [
+    "receipt_name_id",
+    "auto_match_product_id",
+    "chain_id",
+    "normalized_receipt_name",
+    "version",
+    "updated_at",
+    "ocr_name"
+  ],
+  "records": [
+    "record_id",
+    "household_id",
+    "record_type",
+    "chain_id",
+    "record_date",
+    "created_at",
+    "updated_at",
+    "version",
+    "deleted_at"
+  ],
+  "record_items": [
+    "record_item_id",
+    "record_id",
+    "line_order",
+    "linked_product_id",
+    "quantity",
+    "line_total_tax_included",
+    "created_at",
+    "updated_at",
+    "version",
+    "deleted_at",
+    "receipt_name_id",
+    "non_ocr_name",
+    "product_name_candidate",
+    "candidate_match_type",
+    "package_quantity_candidate",
+    "package_unit_candidate"
+  ],
+  "change_log": [
+    "change_id",
+    "sequence_no",
+    "household_id",
+    "entity_type",
+    "entity_id",
+    "action",
+    "occurred_at"
+  ],
+  "processed_operations": [
+    "household_id",
+    "operation_id",
+    "request_hash",
+    "result",
+    "processed_at"
+  ]
+};
+const KURASHI_V2_TARGET = {
+  "households": [
+    "household_id",
+    "display_name",
+    "version",
+    "updated_at"
+  ],
+  "retail_chains": [
+    "chain_id",
+    "household_id",
+    "canonical_name",
+    "aliases",
+    "version",
+    "updated_at",
+    "deleted_at"
+  ],
+  "household_items": [
+    "household_item_id",
+    "household_id",
+    "name",
+    "in_stock",
+    "sort_order",
+    "is_hidden",
+    "version",
+    "created_at",
+    "updated_at",
+    "deleted_at"
+  ],
+  "products": [
+    "product_id",
+    "household_id",
+    "household_item_id",
+    "name",
+    "package_quantity",
+    "package_unit",
+    "household_item_order",
+    "version",
+    "created_at",
+    "updated_at",
+    "deleted_at"
+  ],
+  "receipt_name_mappings": [
+    "receipt_name_id",
+    "auto_match_product_id",
+    "chain_id",
+    "normalized_receipt_name",
+    "version",
+    "updated_at",
+    "ocr_name"
+  ],
+  "records": [
+    "record_id",
+    "household_id",
+    "record_type",
+    "chain_id",
+    "record_date",
+    "created_at",
+    "updated_at",
+    "version",
+    "deleted_at"
+  ],
+  "record_items": [
+    "record_item_id",
+    "record_id",
+    "line_order",
+    "linked_product_id",
+    "quantity",
+    "line_total_tax_included",
+    "created_at",
+    "updated_at",
+    "version",
+    "deleted_at",
+    "receipt_name_id",
+    "non_ocr_name",
+    "product_name_candidate",
+    "candidate_match_type",
+    "package_quantity_candidate",
+    "package_unit_candidate"
+  ],
+  "change_log": [
+    "change_id",
+    "sequence_no",
+    "household_id",
+    "entity_type",
+    "entity_id",
+    "action",
+    "occurred_at"
+  ],
+  "processed_operations": [
+    "household_id",
+    "operation_id",
+    "request_hash",
+    "result",
+    "processed_at"
+  ]
+};
+const KURASHI_V2_TRIAL_SCRIPT = '1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci';
+const KURASHI_V2_TIMESTAMPS = ['created_at','updated_at','deleted_at','occurred_at','processed_at'];
+const kurashiV2Eq_=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function kurashiV2Date_(table,key,value,calendarDay){
+  if(value==='')return value;
+  const purchase=table==='records'&&key==='record_date';
+  if(!purchase&&!KURASHI_V2_TIMESTAMPS.includes(key))return value;
+  const isDate=Object.prototype.toString.call(value)==='[object Date]';
+  if(purchase&&typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)){
+    const d=new Date(value+'T00:00:00Z');
+    if(Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value)return value;
+    throw Error('INVALID_PURCHASE_DATE');
+  }
+  if(!isDate&&(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)))
+    throw Error('INVALID_DATE:'+table+'.'+key);
+  const d=isDate?value:new Date(value);
+  if(!Number.isFinite(d.getTime()))throw Error('INVALID_DATE:'+table+'.'+key);
+  return purchase?calendarDay(d):d.toISOString();
+}
+function kurashiPlanSchemaV2_(source,calendarDay){
+  const result={},names=new Set();let merged=0,dates=0;
+  const rows={};
+  for(const [table,headers] of Object.entries(KURASHI_V2_SOURCE)){
+    const t=source[table];
+    if(!t||!kurashiV2Eq_(t.values[0],headers))throw Error('SCHEMA_MISMATCH:'+table);
+    if(t.formulas.some(row=>row.some(Boolean)))throw Error('FORMULAS_REQUIRE_REVIEW:'+table);
+    if(t.values.some(row=>row.length!==headers.length))throw Error('ROW_WIDTH:'+table);
+    rows[table]=t.values.slice(1).map(row=>Object.fromEntries(headers.map((k,i)=>[k,row[i]])));
+  }
+  for(const row of rows.processed_operations){
+    let plan;try{plan=JSON.parse(String(row.result))}catch(_){throw Error('INVALID_JOURNAL')}
+    if(!plan||plan.status!=='completed')throw Error('UNFINISHED_JOURNAL');
+  }
+  const ids={};
+  for(const [table,headers] of Object.entries(KURASHI_V2_TARGET)){
+    if(table==='processed_operations')continue;
+    const key=headers[0],seen=new Set();
+    for(const row of rows[table]){
+      const id=String(row[key]??'');
+      if(!id||seen.has(id))throw Error('INVALID_ID:'+table);
+      seen.add(id);
+    }
+    ids[table]=seen;
+  }
+  if(rows.households.length!==1)throw Error('HOUSEHOLD_COUNT');
+  const refs=[
+    ['retail_chains','household_id','households',true],['household_items','household_id','households',true],
+    ['products','household_id','households',true],['products','household_item_id','household_items',false],
+    ['records','household_id','households',true],['records','chain_id','retail_chains',true],
+    ['record_items','record_id','records',true],['record_items','linked_product_id','products',false],
+    ['record_items','receipt_name_id','receipt_name_mappings',false],
+    ['receipt_name_mappings','chain_id','retail_chains',true],['receipt_name_mappings','auto_match_product_id','products',false]
+  ];
+  for(const [table,key,target,required] of refs)for(const row of rows[table]){
+    const id=String(row[key]??'');
+    if((required||id)&&!ids[target].has(id))throw Error('ORPHAN_REFERENCE:'+table+'.'+key);
+  }
+  const recordTypes={};
+  for(const row of rows.records){
+    if(!['receipt','price_tag'].includes(row.record_type))throw Error('UNKNOWN_RECORD_TYPE');
+    if(!row.record_date)throw Error('MISSING_PURCHASE_DATE');
+    recordTypes[row.record_type]=(recordTypes[row.record_type]||0)+1;
+  }
+  for(const [table,headers] of Object.entries(KURASHI_V2_TARGET)){
+    result[table]=[headers,...rows[table].map(row=>{
+      if(table==='household_items'){
+        const name=String(row.name)+(row.sub_name?' ／ '+row.sub_name:'');
+        if(!name.trim()||name.length>80||/^[=+@-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))throw Error('ITEM_NAME_REQUIRES_REVIEW');
+        const normalized=name.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+        if(!row.deleted_at&&names.has(normalized))throw Error('DUPLICATE_ITEM_LABEL');
+        if(!row.deleted_at)names.add(normalized);
+        if(row.sub_name)merged++;
+        row.name=name;
+      }
+      return headers.map(key=>{
+        const value=kurashiV2Date_(table,key,row[key],calendarDay);
+        if(value!==row[key])dates++;
+        return value;
+      });
+    })];
+  }
+  return {tables:result,report:{tables:Object.keys(result).length,columns:Object.values(result).reduce((n,r)=>n+r[0].length,0),
+    mergedNames:merged,normalizedDates:dates,recordTypes,rows:Object.fromEntries(Object.entries(result).map(([k,v])=>[k,v.length-1]))}};
+}
+function kurashiV2Capture_(book){
+  return Object.fromEntries(book.getSheets().map(sheet=>{
+    const range=sheet.getDataRange();return [sheet.getName(),{values:range.getValues(),formulas:range.getFormulas()}];
+  }));
+}
+function kurashiV2TrialBook_(){
+  if(ScriptApp.getScriptId()!==KURASHI_V2_TRIAL_SCRIPT)throw Error('WRONG_TRIAL_SCRIPT');
+  const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+  if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')
+    throw Error('WRONG_TRIAL_WORKBOOK');
+  return SpreadsheetApp.openById(id);
+}
+function kurashiSchemaV2Preflight(){
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const book=kurashiV2TrialBook_();
+    const p=PropertiesService.getScriptProperties();
+    if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
+    const plan=kurashiPlanSchemaV2_(kurashiV2Capture_(book),d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
+    console.log('SCHEMA_V2_PREFLIGHT '+JSON.stringify(plan.report));return plan.report;
+  }finally{lock.releaseLock()}
+}
+/** Deliberately requires a future v2 API, explicit queue verification, and owner execution.
+ * Any failure after mutation leaves schema version in migration state, blocking old API.
+ * The verified backup is retained; no automatic overwrite or queue deletion.
+ */
+function kurashiApplySchemaV2(){
+  if(!kurashiV2Eq_(KURASHI_NEW_SCHEMA,KURASHI_V2_TARGET))throw Error('V2_API_NOT_INSTALLED');
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try{
+    const book=kurashiV2TrialBook_(),p=PropertiesService.getScriptProperties();
+    if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
+    if(p.getProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED')!=='yes')throw Error('DEVICE_QUEUE_VERIFICATION_REQUIRED');
+    const before=kurashiV2Capture_(book),plan=kurashiPlanSchemaV2_(before,d=>Utilities.formatDate(d,book.getSpreadsheetTimeZone(),'yyyy-MM-dd'));
+    const backup=book.copy('くらしストック_試作_スキーマv2移行前_'+new Date().toISOString());
+    if(backup.getId()===book.getId()||!kurashiV2Eq_(kurashiV2Capture_(backup),before))throw Error('BACKUP_VERIFICATION_FAILED');
+    p.setProperty('KURASHI_V2_BACKUP_ID',backup.getId());
+    p.setProperty('KURASHI_SCHEMA_VERSION','2-migrating');
+    for(const [table,values] of Object.entries(plan.tables)){
+      const sheet=book.getSheetByName(table),headers=values[0],old=KURASHI_V2_SOURCE[table];
+      for(let i=old.length-1;i>=0;i--)if(!headers.includes(old[i]))sheet.deleteColumn(i+1);
+      if(values.length>1){
+        headers.forEach((key,i)=>{
+          if((table==='records'&&key==='record_date')||KURASHI_V2_TIMESTAMPS.includes(key))
+            sheet.getRange(2,i+1,values.length-1,1).setNumberFormat('@');
+        });
+        // Only name and dates require data writes; all other columns retain
+        // original values and formats, including the completed journal JSON.
+        headers.forEach((key,i)=>{
+          if((table==='household_items'&&key==='name')||(table==='records'&&key==='record_date')||KURASHI_V2_TIMESTAMPS.includes(key))
+            sheet.getRange(2,i+1,values.length-1,1).setValues(values.slice(1).map(row=>[row[i]]));
+        });
+      }
+    }
+    for(const table of ['users','categories'])book.deleteSheet(book.getSheetByName(table));
+    SpreadsheetApp.flush();
+    const after=kurashiV2Capture_(book);
+    for(const [table,values] of Object.entries(plan.tables)){
+      if(!after[table]||!kurashiV2Eq_(after[table].values,values)||after[table].formulas.some(row=>row.some(Boolean)))
+        throw Error('VERIFY_FAILED:'+table);
+    }
+    if(after.users||after.categories)throw Error('RETIRED_TABLE_PRESENT');
+    for(const [table,value] of Object.entries(before)){
+      if(!KURASHI_V2_SOURCE[table]&&!kurashiV2Eq_(after[table],value))throw Error('UNEXPECTED_CHANGE:'+table);
+    }
+    p.deleteProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED');
+    p.setProperty('KURASHI_SCHEMA_VERSION','2');
+    const report={status:'SCHEMA_V2_READY',backupVerified:true,...plan.report};
+    console.log(JSON.stringify(report));return report;
+  }finally{lock.releaseLock()}
+}
