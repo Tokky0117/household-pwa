@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.45';
+const APP_VERSION='0.99.46';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2241,6 +2241,7 @@ function settingsView(){
      </div>
     </div>`:''}
     ${s.queued?`<div class="formactions">${UI.button({label:'未反映の操作を確認・破棄',variant:'tertiary',action:'pendingOperationsReview'})}</div>`:''}
+    ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'secondary',action:'retryLive'})+'</div>':''}
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
    </section>
    <section class="settings-overview-section" aria-label="商品マスタ">

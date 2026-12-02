@@ -682,6 +682,36 @@ assert.equal(interrupted.call('item.reorder',partialPayload,'op-reorder-partial-
  'repeated completed reorder is idempotent');
 g.window.close();
 
+// Recover without access to the originating device, using the stored request.
+const recoverServer=fixture(api);
+const ra=recoverServer.call('item.create',{name:'復旧A'},'op-recovery-a-123456789').data.entity;
+const rb=recoverServer.call('item.create',{name:'復旧B'},'op-recovery-b-123456789').data.entity;
+const rc=recoverServer.call('item.create',{name:'復旧C'},'op-recovery-c-123456789').data.entity;
+const recoverPayload={household_item_ids:[rc,rb,ra].map(x=>x.household_item_id),versions:[1,1,1]};
+const recoverId='op-recovery-reorder-123456789';
+recoverServer.failItemWriteAfter(1);
+assert.equal(recoverServer.call('item.reorder',recoverPayload,recoverId).ok,false);
+const journalIndex=recoverServer.db.processed_operations.findIndex(r=>r[1]===recoverId);
+const journalBefore=recoverServer.db.processed_operations[journalIndex].slice();
+assert.equal(JSON.parse(journalBefore[3]).status,'prepared');
+assert.deepEqual(JSON.parse(journalBefore[3]).recovery_payload,recoverPayload);
+const conflictRow=recoverServer.db.household_items.find(r=>r[0]===ra.household_item_id);
+const versionIndex=schemaV2.household_items.indexOf('version');
+const originalVersion=conflictRow[versionIndex];
+conflictRow[versionIndex]=999;
+const beforeConflict=JSON.stringify(recoverServer.db);
+assert.equal(recoverServer.call('sync.recover').error.code,'RECOVERY_CONFLICT');
+assert.equal(JSON.stringify(recoverServer.db),beforeConflict,'conflict leaves all rows unchanged');
+conflictRow[versionIndex]=originalVersion;
+assert.deepEqual(recoverServer.call('sync.recover'),{ok:true,data:{status:'ready',recovered:1}});
+assert.deepEqual(recoverServer.call('sync.recover'),{ok:true,data:{status:'ready',recovered:0}});
+assert.equal(recoverServer.call('bootstrap').ok,true);
+assert.equal(recoverServer.db.processed_operations[journalIndex][2],journalBefore[2]);
+assert.equal(JSON.parse(recoverServer.db.processed_operations[journalIndex][3]).status,'completed');
+assert.equal(recoverServer.call('item.reorder',recoverPayload,recoverId).ok,true,'originating device can acknowledge the same operation');
+assert.equal(recoverServer.db.change_log.filter(r=>r[0]===recoverId).length,1);
+assert.equal(recoverServer.call('sync.recover',{operation_id:recoverId}).error.code,'BAD_REQUEST');
+
 // UI form + hide + duplicate recovery all write to the same durable queue.
 let h=appSession();
 await waitFor(()=>h.window.KurashiLive.state().loaded,'UI mutation session loaded');
