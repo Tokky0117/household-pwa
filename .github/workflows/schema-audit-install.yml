@@ -2,7 +2,7 @@ name: Install schema audit helper
 on:
   push:
     branches: [preview-v99-household-first]
-    paths: ['.github/workflows/schema-audit-install.yml']
+    paths: ['.github/workflows/schema-audit-install.yml', 'diagnostics/SchemaAudit.gs']
 permissions:
   contents: read
 concurrency:
