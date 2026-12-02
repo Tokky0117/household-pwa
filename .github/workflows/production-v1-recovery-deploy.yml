@@ -1,0 +1,129 @@
+name: Deploy approved production v1 recovery patch
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths: ['.github/workflows/production-v1-recovery-deploy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build reviewed v1 production baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          mkdir -p "$RUNNER_TEMP/baseline"
+          git archive refs/remotes/origin/main gas scripts/build-production-gas.mjs | tar -x -C "$RUNNER_TEMP/baseline"
+          node "$RUNNER_TEMP/baseline/scripts/build-production-gas.mjs" "$RUNNER_TEMP/baseline/bundle"
+      - name: Verify remote editor source and existing deployment (no writes)
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          mkdir -p "$RUNNER_TEMP/remote"
+          cd "$RUNNER_TEMP/remote"
+          printf '%s' '{"scriptId":"1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn","rootDir":"."}' > .clasp.json
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments.txt"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import {pathToFileURL} from 'node:url';
+          const {buildProductionV1Recovery}=await import(pathToFileURL(path.join(process.env.GITHUB_WORKSPACE,'scripts/build-production-v1-recovery.mjs')));
+          const root=process.env.RUNNER_TEMP;
+          const norm=s=>s.replace(/\r\n/g,'\n').trim();
+          const get=name=>{
+            const matches=fs.readdirSync('.').filter(f=>f===name+'.gs'||f===name+'.js');
+            assert.equal(matches.length,1,'REMOTE_FILE_NOT_UNIQUE:'+name);
+            return fs.readFileSync(matches[0],'utf8');
+          };
+          for(const name of ['Api','Setup']){
+            const remote=get(name),baseline=fs.readFileSync(path.join(root,'baseline/bundle',name+'.gs'),'utf8');
+            const raw=fs.readFileSync(path.join(root,'baseline/gas',name+'.gs'),'utf8');
+            assert.ok(norm(remote)===norm(baseline)||norm(remote)===norm(raw),'REMOTE_SOURCE_DIFFERS_FROM_MAIN:'+name);
+          }
+          const url=process.env.PROD_GAS_EXEC_URL||'';
+          const m=url.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/);
+          assert.ok(m&&fs.readFileSync(path.join(root,'deployments.txt'),'utf8').includes(m[1]),'DEPLOYMENT_ID_MISMATCH');
+          const patched=buildProductionV1Recovery(get('Api'));
+          const setup=get('Setup');
+          const book={getSpreadsheetTimeZone:()=> 'Asia/Tokyo'};
+          const utilities={formatDate:d=>new Date(d.getTime()+9*3600000).toISOString().slice(0,10)};
+          const f=new Function('Utilities',setup+'\n'+patched+'\n;return {same:kurashiSameSchemaRow_,cell:kurashiV1DateCell_}')(utilities);
+          const a={record_date:new Date('2026-10-23T15:00:00Z'),version:1,updated_at:new Date('2026-10-24T00:00:00Z')};
+          const b={record_date:'2026-10-24',version:1,updated_at:'2026-10-24T00:00:00.000Z'};
+          assert.ok(f.same('records',a,b,book));
+          assert.ok(f.same('records',a,{...b,record_date:'2026-10-23T15:00:00.000Z'},book));
+          assert.ok(!f.same('records',a,{...b,record_date:'2026-10-25'},book));
+          assert.ok(!f.same('records',a,{...b,version:2},book));
+          assert.ok(!f.same('records',a,{...b,updated_at:'2026-10-24T00:00:01Z'},book));
+          assert.equal(f.cell('records','record_date',a.record_date,book),'2026-10-24');
+          assert.equal(f.cell('products','name','2026-10-24T00:00:00Z',book),'2026-10-24T00:00:00Z');
+          console.log('PRODUCTION_V1_RECOVERY_CANDIDATE_OK: verified remote baseline, date comparison and conflict rejection; no production writes');
+          NODE
+      - name: Apply verified date fix to the existing production deployment
+        env:
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/remote"
+          cp -a "$RUNNER_TEMP/remote" "$RUNNER_TEMP/remote-before"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {pathToFileURL} from 'node:url';
+          const {buildProductionV1Recovery}=await import(pathToFileURL(path.join(process.env.GITHUB_WORKSPACE,'scripts/build-production-v1-recovery.mjs')));
+          const matches=fs.readdirSync('.').filter(f=>f==='Api.gs'||f==='Api.js');
+          if(matches.length!==1)throw Error('REMOTE_API_NOT_UNIQUE');
+          const f=matches[0],before=fs.readFileSync(f,'utf8'),after=buildProductionV1Recovery(before);
+          if(after===before)throw Error('NO_PATCH');
+          fs.writeFileSync(f,after);
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'expected-api.js'),after);
+          NODE
+          node --check "$RUNNER_TEMP/expected-api.js"
+          npx --yes @google/clasp@3 push --force
+          mkdir -p "$RUNNER_TEMP/remote-verify"
+          cp .clasp.json "$RUNNER_TEMP/remote-verify/"
+          cd "$RUNNER_TEMP/remote-verify"
+          npx --yes @google/clasp@3 pull
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP,before=path.join(root,'remote-before');
+          const norm=s=>s.replace(/\r\n/g,'\n').trimEnd();
+          const list=p=>fs.readdirSync(p).filter(f=>!f.startsWith('.')).sort();
+          assert.deepEqual(list('.'),list(before));
+          for(const f of list('.')){
+            const expected=/^Api\.(gs|js)$/.test(f)?path.join(root,'expected-api.js'):path.join(before,f);
+            assert.equal(norm(fs.readFileSync(f,'utf8')),norm(fs.readFileSync(expected,'utf8')),'REMOTE_VERIFY_FAILED:'+f);
+          }
+          NODE
+          target="$(node -e 'const u=process.env.PROD_GAS_EXEC_URL||"";const m=u.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/);if(!m)throw Error("INVALID_DEPLOYMENT_URL");process.stdout.write(m[1]);')"
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-verified.txt"
+          grep -Fq "$target" "$RUNNER_TEMP/deployments-verified.txt"
+          npx --yes @google/clasp@3 update-deployment "$target"
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-after.txt"
+          grep -Fq "$target" "$RUNNER_TEMP/deployments-after.txt"
+          echo 'Production v1 date recovery patch deployed to existing endpoint. No workbook writes performed by this workflow.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
