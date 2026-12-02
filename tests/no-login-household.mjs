@@ -28,10 +28,11 @@ assert.equal((pickerMarkup.match(/type="file"/g)||[]).length,2,
 const reviewModel=readFileSync(new URL('../receipt-review-model.js',import.meta.url),'utf8');
 const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA',{});
 
-function fixture(code) {
-  const db=Object.fromEntries(Object.entries(schema).map(([name,heads])=>[name,[Array.from(heads)]]));
+const schemaV2=vm.runInNewContext(setup+'; KURASHI_SCHEMA_V2',{});
+function fixture(code,version=1) {
+  const db=Object.fromEntries(Object.entries(version===2?schemaV2:schema).map(([name,heads])=>[name,[Array.from(heads)]]));
   db.households.push(['household-one','くらしストック',1,'']);
-  db.categories.push([0,'食品・飲料',1],[1,'キッチン',3],[2,'洗面・風呂',4],[3,'洗濯・掃除',5],[4,'その他',6],[5,'調味料',2]);
+  if(version===1)db.categories.push([0,'食品・飲料',1],[1,'キッチン',3],[2,'洗面・風呂',4],[3,'洗濯・掃除',5],[4,'その他',6],[5,'調味料',2]);
   let uuid=0,locked=false,failAfterWrites=null,failAfterSheet='household_items';
   const sheet=name=>({
     getLastRow:()=>db[name].length,
@@ -57,7 +58,7 @@ function fixture(code) {
   const props={
     SPREADSHEET_ID:'new-book',
     KURASHI_NEW_WORKBOOK_ID:'new-book',
-    KURASHI_SCHEMA_VERSION:'1',
+    KURASHI_SCHEMA_VERSION:String(version),
     GOOGLE_CLIENT_ID:'client-id',
     HOUSEHOLD_MEMBER_EMAILS:'a@example.com,b@example.com'
   };
@@ -85,11 +86,46 @@ function fixture(code) {
   });
   vm.runInContext(setup+'\n'+code,context);
   return {db,failItemWriteAfter(n){failAfterSheet='household_items';failAfterWrites=n},failProductWriteAfter(n){failAfterSheet='products';failAfterWrites=n},failRecordItemWriteAfter(n){failAfterSheet='record_items';failAfterWrites=n},failRecordWriteAfter(n){failAfterSheet='records';failAfterWrites=n},
-    failStoreWriteAfter(n){failAfterSheet='retail_chains';failAfterWrites=n},call:(action,payload={},operation_id=null,id_token='')=>{
-    const req={action,payload,id_token,...(operation_id?{operation_id}:{})};
+    failStoreWriteAfter(n){failAfterSheet='retail_chains';failAfterWrites=n},call:(action,payload={},operation_id=null,id_token='',requestFields=null)=>{
+    const req={action,payload,id_token,...(operation_id?{operation_id}:{}),...(requestFields??(version===2?{client_schema_version:2,schema_version:2}:{}))};
     return JSON.parse(context.doPost({postData:{contents:JSON.stringify(req)}}).text);
   }};
 }
+
+// Exercise real v2 API and retained v1 operation journal, not just the migration projection.
+const v2=fixture(api,2);
+assert.equal(Object.keys(schemaV2).length,9);
+assert.equal(Object.values(schemaV2).reduce((n,h)=>n+h.length,0),76);
+assert.equal(v2.call('bootstrap',{},null,'',{}).error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+let initialV2=v2.call('bootstrap');
+assert.equal(initialV2.ok,true,JSON.stringify(initialV2));
+assert.equal(initialV2.data.schema_version,2);
+assert.equal(Object.hasOwn(initialV2.data,'categories'),false);
+const firstV2=v2.call('item.create',{name:'袋 ／ 野菜用'},'op-v2-create-item-123456789');
+assert.equal(firstV2.ok,true,JSON.stringify(firstV2));
+const vi=firstV2.data.entity;
+assert.equal(vi.name,'袋 ／ 野菜用');
+for(const key of ['category_id','sub_name','normalized_name'])assert.equal(Object.hasOwn(vi,key),false);
+assert.equal(v2.call('item.create',{name:'袋 ／ 野菜用'},'op-v2-create-item-123456789').data.entity.household_item_id,vi.household_item_id);
+assert.equal(v2.call('item.create',{name:'袋 / 野菜用'},'op-v2-create-dupe-123456789').error.code,'DUPLICATE');
+const secondV2=v2.call('item.create',{name:'牛乳'},'op-v2-create-second-1234567').data.entity;
+assert.equal(v2.call('item.update',{household_item_id:vi.household_item_id,name:'保存袋',version:1},'op-v2-rename-item-123456789').ok,true);
+assert.equal(v2.call('item.update',{household_item_id:vi.household_item_id,in_stock:true,version:2},'op-v2-stock-item-1234567890').ok,true);
+assert.equal(v2.call('item.reorder',{household_item_ids:[secondV2.household_item_id,vi.household_item_id],versions:[1,3]},'op-v2-reorder-items-1234567').ok,true);
+const v2ProductPayload={name:'商品Ａ',package_quantity:100,package_unit:'g',household_item_id:vi.household_item_id};
+const v2Product=v2.call('product.create',v2ProductPayload,'op-v2-product-create-123456').data.entity;
+assert.equal(Object.hasOwn(v2Product,'normalized_name'),false);
+assert.equal(v2.call('product.create',{...v2ProductPayload,name:'商品a'},'op-v2-product-duplicate-123').error.code,'DUPLICATE');
+const v2Store=v2.call('store.create',{name:'店舗Ａ'},'op-v2-store-create-12345678').data.entity;
+assert.equal(Object.hasOwn(v2Store,'normalized_name'),false);
+assert.equal(v2.call('store.rename',{chain_id:v2Store.chain_id,name:'店舗B',previous_name:'店舗Ａ'},'op-v2-store-rename-12345678').ok,true);
+const oldJournalLength=v2.db.processed_operations.length;
+assert.equal(v2.call('item.create',{name:'旧操作',category_id:4},'op-v2-legacy-new-123456789').error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+assert.equal(v2.call('item.create',{name:'旧端末'},'op-v2-stale-client-12345678','',{schema_version:1,client_schema_version:2}).error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+assert.equal(v2.db.processed_operations.length,oldJournalLength);
+const v2Snapshot=v2.call('bootstrap').data;
+assert.ok(v2Snapshot.products.some(p=>p.product_id===v2Product.product_id&&p.household_item_id===vi.household_item_id));
+console.log('Schema v2 API creates, edits, reorders and rejects stale clients: OK');
 
 // Old trial sheet: reject missing columns without any read-side mutation.
 const extensionFixture=fixture(api);
@@ -213,13 +249,13 @@ const mockFetch=async(url,options)=>{
  }
  return {ok:true,text:async()=>JSON.stringify(response)};
 };
-function appSession(idbFactory=factory){
+function appSession(idbFactory=factory,fetcher=mockFetch){
  const dom=new JSDOM('<!doctype html><html lang="ja"><head></head><body><div id="app"></div>'+pickerMarkup+'</body></html>',{
   url:'https://tokky0117.github.io/household-pwa/previews/preview-v46-clean-base/',
   runScripts:'outside-only',pretendToBeVisual:true
  });
  Object.defineProperty(dom.window,'indexedDB',{configurable:true,value:idbFactory});
- dom.window.fetch=mockFetch;dom.window.scrollTo=()=>{};
+ dom.window.fetch=fetcher;dom.window.scrollTo=()=>{};
  dom.window.HTMLElement.prototype.scrollIntoView=()=>{}; // supported by iOS Safari, absent in jsdom
  dom.window.console=console;
  dom.window.eval(packageCode);
@@ -301,6 +337,34 @@ async function waitFor(test,description){
  while(Date.now()<limit){if(test())return;await pause(12)}
  throw Error('Timeout: '+description);
 }
+const v2Sent=[],v2Factory=new IDBFactory();
+const v2Fetch=async(url,options)=>{
+ const req=JSON.parse(options.body);v2Sent.push(req);
+ const response=v2.call(req.action,req.payload,req.operation_id,req.id_token,{schema_version:req.schema_version,client_schema_version:req.client_schema_version});
+ return {ok:true,text:async()=>JSON.stringify(response)};
+};
+const v2Session=appSession(v2Factory,v2Fetch);
+await waitFor(()=>v2Session.window.KurashiLive.state().loaded,'v2 bootstrap');
+const v2Local=await v2Session.window.KurashiLive.save('item.create',{name:'端末追加',category_id:4,sub_name:'試験'});
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 create queue drained');
+assert.deepEqual(v2Sent.find(req=>req.action==='item.create').payload,{name:'端末追加 ／ 試験'});
+const v2Saved=v2.call('bootstrap').data.household_items.find(x=>x.name==='端末追加 ／ 試験');
+assert.ok(v2Saved);
+await v2Session.window.KurashiLive.save('item.update',{household_item_id:v2Saved.household_item_id,name:'端末更新',version:v2Saved.version});
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 edit queue drained');
+assert.ok(v2.call('bootstrap').data.household_items.some(x=>x.name==='端末更新'));
+const v2Ids=v2.call('bootstrap').data.household_items.slice().reverse().map(x=>x.household_item_id);
+await v2Session.window.KurashiLive.reorderItems(-1,v2Ids);
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 reorder queue drained');
+assert.equal(Object.hasOwn(v2Sent.find(req=>req.action==='item.reorder').payload,'category_id'),false);
+assert.equal(v2Sent.find(req=>req.action==='item.reorder').schema_version,2);
+v2Session.window.close();
+const v2Restart=appSession(v2Factory,v2Fetch);
+await waitFor(()=>v2Restart.window.KurashiLive.state().loaded,'v2 IndexedDB reopen');
+assert.equal(v2Restart.window.KurashiLive.state().queued,0);
+v2Restart.window.close();
+console.log('Schema v2 client durable queue and IndexedDB reload: OK');
+
 async function openSavedEdit(session,description){
  session.window.document.querySelector('[data-act="recordEdit"]').click();
  await waitFor(()=>!!session.window.document.querySelector('#scanConfirmForm')||
