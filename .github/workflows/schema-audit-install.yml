@@ -39,14 +39,16 @@ jobs:
             npx --yes @google/clasp@3 pull
             test -f appsscript.json
             grep -q 'KURASHI_NEW_SCHEMA' ./*.js ./*.gs 2>/dev/null || grep -q 'KURASHI_NEW_SCHEMA' ./*.js 2>/dev/null
-            test ! -e SchemaAudit.js
-            test ! -e SchemaAudit.gs
-            if grep -q 'function kurashiAuditSchema' ./*.js ./*.gs 2>/dev/null; then exit 1; fi
             cp -a "$dir" "$dir-before"
-            cp "$GITHUB_WORKSPACE/diagnostics/SchemaAudit.gs" SchemaAudit.js
+            audit=SchemaAudit.js
+            if test -f SchemaAudit.gs; then audit=SchemaAudit.gs; fi
+            if test -f "$audit"; then
+              grep -q 'function kurashiAuditSchema' "$audit"
+            fi
+            cp "$GITHUB_WORKSPACE/diagnostics/SchemaAudit.gs" "$audit"
             npx --yes @google/clasp@3 push --force
             npx --yes @google/clasp@3 pull
-            node -e 'const fs=require("fs");const norm=s=>s.replace(/\r\n/g,"\n").trimEnd();for(const f of fs.readdirSync(process.argv[1]).filter(f=>!f.startsWith("."))){if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.argv[1]+"/"+f,"utf8")))throw Error("Existing source changed: "+f)}const f=fs.existsSync("SchemaAudit.js")?"SchemaAudit.js":"SchemaAudit.gs";if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.env.GITHUB_WORKSPACE+"/diagnostics/SchemaAudit.gs","utf8")))throw Error("Audit mismatch")' "$dir-before"
+            node -e 'const fs=require("fs");const norm=s=>s.replace(/\r\n/g,"\n").trimEnd();for(const f of fs.readdirSync(process.argv[1]).filter(f=>!f.startsWith(".")&&!/^SchemaAudit\.(js|gs)$/.test(f))){if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.argv[1]+"/"+f,"utf8")))throw Error("Existing source changed: "+f)}const f=fs.existsSync("SchemaAudit.js")?"SchemaAudit.js":"SchemaAudit.gs";if(norm(fs.readFileSync(f,"utf8"))!==norm(fs.readFileSync(process.env.GITHUB_WORKSPACE+"/diagnostics/SchemaAudit.gs","utf8")))throw Error("Audit mismatch")' "$dir-before"
             echo "$target audit helper installed and verified"
           done
       - name: Remove credentials
