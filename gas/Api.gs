@@ -45,6 +45,7 @@ function doPost(e) {
     if(kurashiIsV2_()&&Number(input.client_schema_version)!==2)
       kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','アプリを更新してください。未反映の操作は保持されています');
     const token = String(input.id_token || '');
+    if(kurashiIsV2_()&&KURASHI_AUTH_MODE!=='temporary-household')kurashiFail_('CONFIG_REQUIRED','v2の認証方式を確認してください');
     const user = KURASHI_AUTH_MODE === 'temporary-household'
       ? kurashiTemporaryHousehold_()
       : KURASHI_AUTH_MODE === 'google'
@@ -528,6 +529,7 @@ function kurashiBootstrap_(user) {
       household_id:hid,
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
       schema_version:Number(kurashiSchemaVersion_()),
+      supported_schema_versions:[1,2],
       ...(!kurashiIsV2_()?{categories:kurashiRows_('categories',book).map(x=>kurashiPublic_(x.value))}:{}),
       household_items:kurashiRows_('household_items',book)
         .filter(x=>String(x.value.household_id)===hid)

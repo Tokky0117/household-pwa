@@ -4,9 +4,10 @@ function kurashiAuditSchema() {
   const lines=[];
   const tabName='_schema_audit';
   lines.push('SCHEMA_AUDIT_META '+JSON.stringify({timezone:b.getSpreadsheetTimeZone(),scriptTimezone:Session.getScriptTimeZone(),version:p.getProperty('KURASHI_SCHEMA_VERSION')}));
-  const names=new Set([...Object.keys(KURASHI_NEW_SCHEMA),...b.getSheets().map(s=>s.getName()).filter(n=>n!==tabName)]);
+  const active=p.getProperty('KURASHI_SCHEMA_VERSION')==='2'?KURASHI_SCHEMA_V2:KURASHI_NEW_SCHEMA;
+  const names=new Set([...Object.keys(active),...b.getSheets().map(s=>s.getName()).filter(n=>n!==tabName)]);
   for(const name of names){
-    const s=b.getSheetByName(name), expected=KURASHI_NEW_SCHEMA[name]||[];
+    const s=b.getSheetByName(name), expected=active[name]||[];
     if(!s){lines.push('SCHEMA_AUDIT_TABLE '+JSON.stringify({name,missing:true}));continue;}
     const rows=s.getLastRow(),cols=s.getLastColumn(),width=Math.min(s.getMaxColumns(),Math.max(cols,expected.length));
     const out={name,rows:Math.max(0,rows-1),cols,expected,maxColumns:s.getMaxColumns(),columns:[]};
@@ -78,6 +79,7 @@ function kurashiRepairTrialSchema(){
  const lock=LockService.getScriptLock();lock.waitLock(30000);
  try{
  const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+ if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('LEGACY_REPAIR_DISABLED');
  if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')throw Error('WRONG_WORKBOOK');
  const b=SpreadsheetApp.openById(id),eq=(a,c)=>JSON.stringify(a)===JSON.stringify(c);
  const capture=book=>Object.fromEntries(book.getSheets().map(s=>[s.getName(),{v:s.getDataRange().getValues(),f:s.getDataRange().getFormulas()}]));

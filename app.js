@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.43';
+const APP_VERSION='0.99.44';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2702,7 +2702,7 @@ function createHouseholdFromPicker(el,confirmed=false){
  if(existing&&!existing.hidden){chooseMasterGroup(existing.id);return;}
  if(!existing&&!confirmed&&warnSimilarHousehold(similarHouseholdNames(items,name),
   {origin:'picker',context:householdPickerContext,name,page}))return;
- const work=existing?window.KurashiLive.save('item.update',{household_item_id:existing.id,version:existing.version,is_hidden:false}):window.KurashiLive.save('item.create',{name,sub_name:'',category_id:4});
+ const work=existing?window.KurashiLive.save('item.update',{household_item_id:existing.id,version:existing.version,is_hidden:false}):window.KurashiLive.save('item.create',{name});
  el.disabled=true;work.then(entity=>{const id=entity?.household_item_id||existing?.id;if(!id)throw Error('日用品を登録できませんでした');chooseMasterGroup(id);}).catch(err=>{el.disabled=false;inlineActionNotice(el,err.message||'日用品を登録できませんでした')});
 }
 function warnSimilarHousehold(names,pending){
@@ -2744,8 +2744,8 @@ function commitItem(name,category,subName=''){
  if(liveMode){
   const editing=page==='edit',original=editing?current():null;
   const payload=editing?
-   {household_item_id:original?.id,version:original?.version,name,sub_name:subName,category_id:category}:
-   {name,sub_name:subName,category_id:category};
+   {household_item_id:original?.id,version:original?.version,name:name+(subName?' ／ '+subName:'')}:
+   {name:name+(subName?' ／ '+subName:'')};
   window.KurashiLive.save(editing?'item.update':'item.create',payload).then(entity=>{
    if(!editing){
     query='';onlyOut=false;
@@ -4018,7 +4018,7 @@ function endDrag(e,cancel=false){
  if(liveMode){
   if(d.kind==='item'){
    const ids=orderedItemIds();
-   window.KurashiLive.reorderItems(-1,ids).then(()=>{flushDeferredRender()}).catch(err=>{render();inlineActionNotice(document.querySelector('.household-list'),err.message||'並び順を保存できませんでした')});
+   window.KurashiLive.reorderItems(ids).then(()=>{flushDeferredRender()}).catch(err=>{render();inlineActionNotice(document.querySelector('.household-list'),err.message||'並び順を保存できませんでした')});
    return;
   }
   const ids=[...document.querySelectorAll(

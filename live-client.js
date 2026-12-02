@@ -60,7 +60,7 @@
   signedIn:!authRequired||!!token&&Date.now()<expiry,
   loginRequired:authRequired,temporary:!authRequired,
   loaded:!!workspace.base,cached:!!workspace.base&&!lastSync,
-  householdId:workspace.base?.household_id||null,
+  householdId:workspace.base?.household_id||null,schemaVersion:workspace.base?Number(workspace.base.schema_version??1):null,
   busy:!!refreshPromise||!!flushPromise,
   syncing:!!flushPromise,queued:workspace.queue.length,
   blocked:!!workspace.blocked,
@@ -701,13 +701,13 @@
    return {id:operationId(),kind:'store-rename',chainId,name,previousName:store.canonical_name,retries:0};
   }
   if(action==='item.create'&&isV2(doc.base)){
-    const name=itemName(String(payload.name||'').trim(),String(payload.sub_name||'').trim());
-    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    const baseName=String(payload.name||'').trim(),name=itemName(baseName,String(payload.sub_name||'').trim());
+    if(!baseName||name.length>80)throw Error('日用品名を確認してください');
     if(project(doc)?.household_items.some(i=>!i.deleted_at&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
     return {id:operationId(),kind:'create',clientId:'local-'+uid(),name,retries:0};
    }
    if(action==='item.create'){
-    const name=String(payload.name||'').trim(),subName=String(payload.sub_name||'').trim(),category_id=Number(payload.category_id);
+    const name=String(payload.name||'').trim(),subName=String(payload.sub_name||'').trim(),category_id=Number(payload.category_id??4);
    if(!name||name.length>80||subName.length>80||!Number.isInteger(category_id)||category_id<0||category_id>5)
     throw Error('日用品名・カテゴリを確認してください');
    const normalized=name.normalize('NFKC').toLocaleLowerCase('ja');
@@ -728,13 +728,13 @@
   if(Object.prototype.hasOwnProperty.call(payload,'is_hidden'))
    return {id:operationId(),kind:'hide',targetId,hidden:!!payload.is_hidden,retries:0};
   if(typeof payload.name==='string'&&isV2(doc.base)){
-    const name=itemName(payload.name.trim(),String(payload.sub_name||'').trim());
-    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    const baseName=payload.name.trim(),name=itemName(baseName,String(payload.sub_name||'').trim());
+    if(!baseName||name.length>80)throw Error('日用品名を確認してください');
     if(project(doc)?.household_items.some(i=>!i.deleted_at&&i.household_item_id!==targetId&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
     return {id:operationId(),kind:'edit',targetId,name,retries:0};
    }
-   if(typeof payload.name==='string'&&payload.category_id!==undefined){
-   const name=payload.name.trim(),subName=String(payload.sub_name??target.sub_name??'').trim(),cat=Number(payload.category_id);
+   if(typeof payload.name==='string'){
+   const name=payload.name.trim(),subName=String(payload.category_id===undefined?'':payload.sub_name??target.sub_name??'').trim(),cat=Number(payload.category_id??target.category_id??4);
    if(!name||name.length>80||subName.length>80||!Number.isInteger(cat)||cat<0||cat>5)
     throw Error('日用品名・カテゴリを確認してください');
    const normalized=name.normalize('NFKC').toLocaleLowerCase('ja');
@@ -1152,7 +1152,8 @@
   return project().records.find(r=>r.record_id===recordId)||null;
  }
  async function reorderItems(categoryId,orderedIds){
-  return enqueue(doc=>{
+   if(Array.isArray(categoryId)){orderedIds=categoryId;categoryId=-1}
+   return enqueue(doc=>{
    const v2=isV2(doc.base),category=Number(categoryId),ids=Array.isArray(orderedIds)?[...orderedIds]:[];
    if(v2&&category!==-1)throw Error('日用品全体の並び順を確認してください');
    const active=project(doc)?.household_items.filter(i=>

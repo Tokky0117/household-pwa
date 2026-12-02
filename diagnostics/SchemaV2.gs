@@ -457,3 +457,33 @@ function kurashiInspectPreparedOperations(){
     console.log('PREPARED_RECOVERY_REPORT '+JSON.stringify(result));return result;
   }finally{lock.releaseLock()}
 }
+
+/** Owner entrypoint: all trial devices must have no pending operations and
+ * be closed. Verify the public API and client before changing any data. */
+function kurashiApplySchemaV2AfterQueueCheck(){
+  kurashiV2TrialBook_();
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty('KURASHI_SCHEMA_VERSION')!=='1')throw Error('NOT_SCHEMA_V1');
+  const endpoint='https://script.google.com/macros/s/AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ/exec';
+  const response=UrlFetchApp.fetch(endpoint,{method:'post',contentType:'text/plain;charset=utf-8',payload:JSON.stringify({action:'bootstrap',payload:{},client_schema_version:2}),followRedirects:true,muteHttpExceptions:true});
+  if(response.getResponseCode()!==200)throw Error('TRIAL_DEPLOYMENT_NOT_REACHABLE');
+  const result=JSON.parse(response.getContentText());
+  if(!result.ok||result.data.schema_version!==1||!result.data.supported_schema_versions?.includes(2)||!result.data.household_flat_ready)
+    throw Error('TRIAL_DEPLOYMENT_NOT_V2_READY');
+  const prefix='https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/';
+  const query='?schema-check='+Date.now();
+  const app=UrlFetchApp.fetch(prefix+'app.js'+query,{muteHttpExceptions:true});
+  const client=UrlFetchApp.fetch(prefix+'live-client.js'+query,{muteHttpExceptions:true});
+  if(app.getResponseCode()!==200||client.getResponseCode()!==200||
+     !app.getContentText().includes("const APP_VERSION='0.99.44';")||
+     !client.getContentText().includes('client_schema_version:2')||
+     !client.getContentText().includes('const isV2='))
+    throw Error('TRIAL_PAGES_NOT_V2_READY');
+  p.setProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED','yes');
+  p.setProperty('KURASHI_V2_DEPLOYMENT_VERIFIED','yes');
+  try{return kurashiApplySchemaV2()}
+  finally{
+    p.deleteProperty('KURASHI_V2_DEVICE_QUEUES_VERIFIED');
+    p.deleteProperty('KURASHI_V2_DEPLOYMENT_VERIFIED');
+  }
+}
