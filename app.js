@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.41';
+const APP_VERSION='0.99.42';
 const CATS=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',0,true],['麦茶',0,false],['コーヒー',0,true],['卵',0,false],['キッチンペーパー',1,false],['ラップ',1,true],['食器用洗剤',1,true],['シャンプー',2,false],['歯磨き粉',2,true],['ハンドソープ',2,false],['洗濯洗剤',3,false],['柔軟剤',3,true],['トイレットペーパー',3,false],['乾電池',4,true],['ティッシュ',4,true]];
@@ -2243,6 +2243,7 @@ function settingsView(){
      </div>
     </div>`:''}
     ${s.queued?`<div class="formactions">${UI.button({label:'未反映の操作を確認・破棄',variant:'tertiary',action:'pendingOperationsReview'})}</div>`:''}
+    ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'tertiary',action:'retryLive'})+'</div>':''}
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
     ${s.loginRequired?(s.signedIn?UI.button({label:'ログアウト',variant:'tertiary',action:'liveLogout'}):'<div id="google-login-button"></div>'):''}
    </section>

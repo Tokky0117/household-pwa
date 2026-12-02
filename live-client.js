@@ -39,6 +39,8 @@
  const notify=()=>{const snap=project();for(const cb of listeners){
   try{cb(state(),snap)}catch(e){console.error('Kurashi listener error',e)}
  }};
+ const retryableBlock=block=>!block||['RECOVERY_CONFLICT','RECOVERY_REQUIRED','SCHEMA_CLIENT_UPDATE_REQUIRED','SCHEMA_CUTOVER_REQUIRED'].includes(block.reason)||
+  (!block.reason&&['RECOVERY_CONFLICT','RECOVERY_REQUIRED','更新途中の行内容が一致しません','保存途中の行内容が一致しません','前回の保存を先に確認してください','保存途中に日用品が変更されました','保存途中に商品が変更されました'].includes(block.message));
  const state=()=>({
   signedIn:!authRequired||!!token&&Date.now()<expiry,
   loginRequired:authRequired,temporary:!authRequired,
@@ -46,7 +48,7 @@
   householdId:workspace.base?.household_id||null,
   busy:!!refreshPromise||!!flushPromise,
   syncing:!!flushPromise,queued:workspace.queue.length,
-  blocked:!!workspace.blocked,
+  blocked:!!workspace.blocked,canRetry:retryableBlock(workspace.blocked),
   pending:workspace.queue.length?{count:workspace.queue.length}:null,
   error:error||workspace.blocked?.message||'',lastSync
  });
@@ -583,9 +585,24 @@
    return parsed.data;
   }finally{clearTimeout(timer)}
  }
+ async function requestWithRecovery(action,payload={},id=null){
+  try{return await request(action,payload,id)}
+  catch(e){
+   if(e.code!=='RECOVERY_REQUIRED')throw e;
+   try{
+    const recovered=await request('sync.recover');
+    if(recovered?.status!=='ready')throw Error('RECOVERY_RESPONSE_INVALID');
+   }catch(cause){
+    const failure=Error(cause.message||'保存途中の操作を確認できません');
+    failure.code=cause.code==='RECOVERY_CONFLICT'?'RECOVERY_CONFLICT':'RECOVERY_REQUIRED';
+    throw failure;
+   }
+   return request(action,payload,id);
+  }
+ }
  async function remoteBootstrap(){
   const serial=loginSerial;
-  const raw=await request('bootstrap');
+  const raw=await requestWithRecovery('bootstrap');
   if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
   const data=validateSnapshot(raw,'server');
   if(serial!==loginSerial)throw Error('LOGIN_CHANGED');
@@ -1658,7 +1675,7 @@
      await persistRequest(op,plan);
      // Pause even if the review began while the request was being serialized.
      if(pendingDiscardReviewActive)return;
-     const result=await request(plan.action,plan.payload,plan.operationId);
+     const result=await requestWithRecovery(plan.action,plan.payload,plan.operationId);
      await acknowledge(op,plan,result);
      error='';failureCount=0;retryMs=3000;
     }catch(e){
@@ -1702,7 +1719,7 @@
       error='Googleログインが必要です';notify();return;
      }
      const permanent=new Set(['BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN',
-      'OPERATION_REUSED','RECOVERY_CONFLICT','VERSION_CONFLICT_RETRY_LIMIT',
+      'OPERATION_REUSED','RECOVERY_CONFLICT','RECOVERY_REQUIRED','VERSION_CONFLICT_RETRY_LIMIT',
       'HOUSEHOLD_CHANGED','UNSUPPORTED']);
      if(permanent.has(e.code||e.message)){
       if(['BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN',
@@ -1727,7 +1744,7 @@
        error=e.message||e.code;notify();
        continue;
       }
-      await modify(ws=>{ws.blocked={id:op.id,message:e.message||e.code};return ws});
+      await modify(ws=>{if(ws.queue[0]?.id===op.id)ws.blocked={id:op.id,reason:e.code||e.message,message:e.message||e.code};return ws});
       error=e.message||e.code;return;
      }
      error='送信を再試行します: '+(e.message||'通信エラー');notify();
@@ -1891,10 +1908,17 @@
 
  async function retry(){
   await boot();
-  if(workspace.blocked)return false;
-  if(workspace.blocked)await modify(ws=>({...ws,blocked:null}));
-  clearTimeout(retryTimer);retryTimer=null;retryMs=3000;
-  return flush();
+  if(pendingDiscardReviewActive||!retryableBlock(workspace.blocked))return false;
+  if(workspace.blocked){
+   await modify(ws=>{
+    if(retryableBlock(ws.blocked)&&ws.queue[0]?.id===ws.blocked?.id)ws.blocked=null;
+    return ws;
+   });
+   if(workspace.blocked)return false;
+  }
+  clearTimeout(retryTimer);retryTimer=null;retryMs=3000;failureCount=0;
+  error='';notify();
+  return workspace.queue.length?flush():load();
  }
  function itemsOf(data){
   return (data?.household_items||[]).filter(x=>!x.deleted_at).map(x=>({

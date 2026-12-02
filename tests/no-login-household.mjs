@@ -35,9 +35,11 @@ function fixture(code) {
   let uuid=0,locked=false,failAfterWrites=null,failAfterSheet='household_items';
   const sheet=name=>({
     getLastRow:()=>db[name].length,
+    getLastColumn:()=>Math.max(...db[name].map(r=>r.length)),
     getRange:(start,col,count,width)=>({
       getValues:()=>Array.from({length:count},(_,i)=>Array.from(
         {length:width},(_,j)=>db[name][start+i-1]?.[col+j-1]??'')),
+      setNumberFormat:format=>assert.equal(format,'@'),
       setValues:matrix=>matrix.forEach((row,i)=>{
         if(name===failAfterSheet&&failAfterWrites!==null){
           if(failAfterWrites===0){
@@ -60,13 +62,13 @@ function fixture(code) {
   };
   const context=vm.createContext({
     SpreadsheetApp:{openById:id=>{assert.equal(id,'new-book');return {
-      getSheetByName:name=>db[name]?sheet(name):null
+      getSheetByName:name=>db[name]?sheet(name):null,getSpreadsheetTimeZone:()=> 'Asia/Tokyo'
     }}},
     LockService:{getScriptLock:()=>({
       tryLock:()=>!locked&&(locked=true),releaseLock:()=>{locked=false}
     })},
     PropertiesService:{getScriptProperties:()=>({getProperty:key=>props[key]??'',setProperty:(key,value)=>{props[key]=value}})},
-    Utilities:{getUuid:()=>String(++uuid).padStart(6,'0'),
+    Utilities:{formatDate:(date,zone,format)=>{assert.equal(zone,'Asia/Tokyo');assert.equal(format,'yyyy-MM-dd');return new Date(date.getTime()+9*3600000).toISOString().slice(0,10)},getUuid:()=>String(++uuid).padStart(6,'0'),
       DigestAlgorithm:{SHA_256:1},
       computeDigest:(_,text)=>Array.from(text).map(c=>c.charCodeAt(0)&255)},
     UrlFetchApp:{fetch:()=>({
