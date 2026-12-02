@@ -72,3 +72,44 @@ function kurashiAuditLegacyStock(){
  if(!tab||tab.getRange('A2').getValue()!=='KURASHI_SCHEMA_AUDIT_V1')throw Error('Run schema audit first');
  tab.getRange('A3').setValue(JSON.stringify(out));console.log('Legacy audit saved to A3');
 }
+
+function kurashiRepairTrialSchema(){
+ if(ScriptApp.getScriptId()!=='1I0l8OgHv2Mi9LhgAKpL-VGrpG2VJiTLhZMwuFDUtz6urddO2Gg3Ud0ci')throw Error('WRONG_TRIAL');
+ const lock=LockService.getScriptLock();lock.waitLock(30000);
+ try{
+ const p=PropertiesService.getScriptProperties(),id=p.getProperty('SPREADSHEET_ID');
+ if(!id||id!==p.getProperty('KURASHI_NEW_WORKBOOK_ID')||p.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')throw Error('WRONG_WORKBOOK');
+ const b=SpreadsheetApp.openById(id),eq=(a,c)=>JSON.stringify(a)===JSON.stringify(c);
+ const capture=book=>Object.fromEntries(book.getSheets().map(s=>[s.getName(),{v:s.getDataRange().getValues(),f:s.getDataRange().getFormulas()}]));
+ const before=capture(b),extras={household_items:['stock_management_enabled'],products:['merged_into_product_id','category_id','stock_enabled','in_stock','memo','display_group','sort_order','is_hidden','migrated_from_household_item_id','list_mode'],record_items:['purchase_package_quantity','purchase_package_unit','price_eligible','purchase_size_quantity','purchase_size_unit']};
+ const jobs=[];
+ for(const [name,expected] of Object.entries(KURASHI_NEW_SCHEMA)){
+ const t=before[name];if(!t)throw Error('MISSING '+name);
+ if(t.f.some(row=>row.some(Boolean)))throw Error('FORMULA '+name);
+ if(eq(t.v[0],expected))continue;
+ const prefix=name==='record_items'?expected.slice(0,14):expected;
+ if(!extras[name]||!eq(t.v[0],[...prefix,...extras[name]]))throw Error('UNEXPECTED_HEADERS '+name);
+ if(name!=='products'&&t.v.slice(1).some(row=>row.slice(prefix.length).some(x=>x!=='')))throw Error('UNEXPECTED_DATA '+name);
+ jobs.push({name,prefix,expected});
+ }
+ if(!jobs.length)return console.log('TRIAL_SCHEMA_ALREADY_READY');
+ for(const row of before.processed_operations.v.slice(1)){if(JSON.parse(String(row[3])).status!=='completed')throw Error('JOURNAL_NOT_COMPLETED');}
+ const backup=b.copy('くらしストック_試作_旧列整理前_'+new Date().toISOString());
+ if(backup.getId()===id||!eq(capture(backup),before))throw Error('BACKUP_FAILED');
+ p.setProperty('KURASHI_TRIAL_SCHEMA_CLEANUP_BACKUP_ID',backup.getId());
+ for(const {name,prefix,expected} of jobs){
+ const s=b.getSheetByName(name),old=before[name].v;
+ s.getRange(1,prefix.length+1,old.length,old[0].length-prefix.length).clearContent();
+ if(expected.length>prefix.length)s.getRange(1,prefix.length+1,1,expected.length-prefix.length).setValues([expected.slice(prefix.length)]);
+ }
+ SpreadsheetApp.flush();
+ const after=capture(b);
+ for(const [name,t] of Object.entries(before)){
+ const job=jobs.find(j=>j.name===name);
+ if(!job){if(!eq(t,after[name]))throw Error('UNEXPECTED_CHANGE '+name);continue;}
+ const target=t.v.map((row,i)=>i===0?job.expected:[...row.slice(0,job.prefix.length),...Array(job.expected.length-job.prefix.length).fill('')]);
+ if(!eq(target,after[name].v))throw Error('VERIFY_FAILED '+name);
+ }
+ console.log('TRIAL_SCHEMA_REPAIRED '+JSON.stringify({tables:jobs.map(j=>j.name),backupVerified:true}));
+ }finally{lock.releaseLock();}
+}
