@@ -43,6 +43,15 @@
   const ms=Date.parse(value);
   return Number.isFinite(ms)?new Date(ms+9*3600000).toISOString().slice(0,10):value;
  }
+ const isV2=base=>Number(base?.schema_version)===2;
+ const itemName=(name,subName)=>String(name||'')+(subName?' ／ '+subName:'');
+ const cleanV2Row=row=>{
+  const next={...row};
+  if(next.household_item_id&&Object.prototype.hasOwnProperty.call(next,'in_stock')){
+   next.name=itemName(next.name,next.sub_name);delete next.category_id;delete next.sub_name;
+  }
+  delete next.normalized_name;return next;
+ };
  const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;
  const notify=()=>{const snap=project();for(const cb of listeners){
   try{cb(state(),snap)}catch(e){console.error('Kurashi listener error',e)}
@@ -67,7 +76,10 @@
    throw Error('GASの公開版が旧データ形式です。v94用のWebアプリデプロイを確認してください。');
   if(!data||typeof data.household_id!=='string'||!data.household_id)
    invalidSnapshot('household_id',source);
-  if(!Array.isArray(data.categories))
+  if(![1,2].includes(Number(data.schema_version??1)))invalidSnapshot('schema_version',source);
+  const v2=isV2(data);
+  if(v2&&Object.prototype.hasOwnProperty.call(data,'categories'))invalidSnapshot('retired_categories',source);
+  if(!v2&&!Array.isArray(data.categories))
    invalidSnapshot('categories',source);
   if(!Array.isArray(data.household_items))
    invalidSnapshot('household_items',source);
@@ -87,12 +99,14 @@
    invalidSnapshot('records',source);
   if(!Array.isArray(data.record_items))
    invalidSnapshot('record_items',source);
+  if(!v2){
   const oldCats=['飲食','キッチン','洗面・風呂','洗濯・掃除','その他'];
   const cats=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料'];
   const expected=data.categories.length===5?oldCats:cats;
   if(![5,6].includes(data.categories.length)||data.categories.some((c,i)=>
     Number(c.category_id)!==i||c.name!==expected[i]))
    throw Error((source==='server'?'SERVER_':'LOCAL_')+'CATEGORY_MISMATCH');
+  }
   const seen=new Set(),productIds=new Set();
   for(const p of data.products){
    if(typeof p.product_id!=='string'||!p.product_id||
@@ -121,11 +135,15 @@
   for(const i of data.household_items){
    if(typeof i.household_item_id!=='string'||!i.household_item_id||
       i.household_id!==data.household_id||seen.has(i.household_item_id)||
-      !Number.isInteger(Number(i.category_id))||
-      Number(i.category_id)<0||Number(i.category_id)>5||
+      (!v2&&(!Number.isInteger(Number(i.category_id))||Number(i.category_id)<0||Number(i.category_id)>5))||
       typeof i.name!=='string'||!positiveVersion(i.version))
     invalidSnapshot('household_items.rows',source);
    seen.add(i.household_item_id);
+  }
+  if(v2){
+   for(const table of ['household_items','products','retail_chains']){
+    if(data[table].some(row=>['category_id','sub_name','normalized_name'].some(k=>Object.prototype.hasOwnProperty.call(row,k))))invalidSnapshot('retired_fields:'+table,source);
+   }
   }
   return data;
  }
@@ -213,7 +231,7 @@
   for(const op of doc.queue){
    if(op.kind==='store-create'){
     snap.retail_chains.push({chain_id:op.clientId,household_id:snap.household_id,
-     canonical_name:op.name,normalized_name:op.name.normalize('NFKC').toLocaleLowerCase('ja'),
+     canonical_name:op.name,...(!isV2(snap)?{normalized_name:op.name.normalize('NFKC').toLocaleLowerCase('ja')}:{ }),
      aliases:'',version:1});
     continue;
    }
@@ -223,7 +241,7 @@
     if(store){
      const aliases=storeAliases(store.aliases).filter(x=>storeNameKey(x)!==storeNameKey(op.name));
      if(storeNameKey(store.canonical_name)!==storeNameKey(op.name)&&!aliases.some(x=>storeNameKey(x)===storeNameKey(store.canonical_name)))aliases.push(store.canonical_name);
-     store.aliases=JSON.stringify(aliases);store.canonical_name=op.name;store.normalized_name=storeNameKey(op.name);
+     store.aliases=JSON.stringify(aliases);store.canonical_name=op.name;if(!isV2(snap))store.normalized_name=storeNameKey(op.name);
     }
     continue;
    }
@@ -307,7 +325,7 @@
      p.household_item_id===op.groupId).map(p=>Number(p.household_item_order)||0))+1:'';
     snap.products.push({product_id:op.clientId,household_id:snap.household_id,
      household_item_id:op.groupId||'',name:op.name,
-     normalized_name:op.name.normalize('NFKC').toLocaleLowerCase('ja'),
+     ...(!isV2(snap)?{normalized_name:op.name.normalize('NFKC').toLocaleLowerCase('ja')}:{ }),
      package_quantity:op.quantity??'',package_unit:op.unit||'',
      household_item_order:order,version:1,deleted_at:''});
     continue;
@@ -328,7 +346,7 @@
    }
    if(op.kind==='reorder'){
     const list=snap.household_items.filter(i=>
-     (op.category_id===-1||Number(i.category_id)===op.category_id)&&!i.deleted_at&&!toBoolean(i.is_hidden));
+     (isV2(snap)?(op.category_id===undefined||op.category_id===-1):(op.category_id===-1||Number(i.category_id)===op.category_id))&&!i.deleted_at&&!toBoolean(i.is_hidden));
     const byId=new Map(list.map(i=>[i.household_item_id,i]));
     const ids=op.household_item_ids.filter(id=>byId.has(id));
     const extras=list.filter(i=>!ids.includes(i.household_item_id))
@@ -339,8 +357,8 @@
    }
    if(op.kind==='create'){
     snap.household_items.push({household_item_id:op.clientId,
-      household_id:snap.household_id,category_id:op.category_id,
-      name:op.name,sub_name:op.subName||'',in_stock:false,is_hidden:false,
+      household_id:snap.household_id,
+       name:isV2(snap)?itemName(op.name,op.subName):op.name,...(!isV2(snap)?{category_id:op.category_id,sub_name:op.subName||''}:{}),in_stock:false,is_hidden:false,
       sort_order:Math.max(0,...snap.household_items
        .map(i=>Number(i.sort_order)||0))+1,version:1,deleted_at:''});
     continue;
@@ -350,15 +368,15 @@
    if(op.kind==='toggle')target.in_stock=op.stock;
    else if(op.kind==='set-stock')target.in_stock=op.stock;
    else if(op.kind==='edit'){
-    target.name=op.name;target.sub_name=op.subName??target.sub_name??'';target.category_id=op.category_id;
+    target.name=isV2(snap)?itemName(op.name,op.subName):op.name;if(!isV2(snap)){target.sub_name=op.subName??target.sub_name??'';target.category_id=op.category_id;}
    }else if(op.kind==='hide')target.is_hidden=op.hidden;
    else if(op.kind==='legacy'){
     const p=op.request?.payload||{};
     if(typeof p.in_stock==='boolean')target.in_stock=p.in_stock;
     if(typeof p.is_hidden==='boolean')target.is_hidden=p.is_hidden;
-    if(typeof p.name==='string')target.name=p.name;
-    if(typeof p.sub_name==='string')target.sub_name=p.sub_name;
-    if(Number.isInteger(p.category_id))target.category_id=p.category_id;
+    if(typeof p.name==='string')target.name=isV2(snap)?itemName(p.name,p.sub_name):p.name;
+    if(!isV2(snap)){if(typeof p.sub_name==='string')target.sub_name=p.sub_name;
+    if(Number.isInteger(p.category_id))target.category_id=p.category_id;}
    }
   }
   return snap;
@@ -577,7 +595,7 @@
    const response=await fetch(ENDPOINT,{
     method:'POST',mode:'cors',redirect:'follow',credentials:'omit',
     headers:{'Content-Type':'text/plain;charset=utf-8'},
-    body:JSON.stringify({action,payload,id_token:authRequired?token:'',
+    body:JSON.stringify({action,payload,id_token:authRequired?token:'',client_schema_version:2,schema_version:isV2(workspace.base)?2:1,
       ...(id?{operation_id:id}:{})}),signal:abort.signal
    });
    if(!response.ok)throw Error('HTTP_'+response.status);
@@ -682,8 +700,14 @@
    if(chains.some(c=>!c.deleted_at&&c.chain_id!==chainId&&[c.canonical_name,...storeAliases(c.aliases)].some(x=>storeNameKey(x)===storeNameKey(name))))throw Error('別の店舗が同じ名称を使っています');
    return {id:operationId(),kind:'store-rename',chainId,name,previousName:store.canonical_name,retries:0};
   }
-  if(action==='item.create'){
-   const name=String(payload.name||'').trim(),subName=String(payload.sub_name||'').trim(),category_id=Number(payload.category_id);
+  if(action==='item.create'&&isV2(doc.base)){
+    const name=itemName(String(payload.name||'').trim(),String(payload.sub_name||'').trim());
+    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    if(project(doc)?.household_items.some(i=>!i.deleted_at&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
+    return {id:operationId(),kind:'create',clientId:'local-'+uid(),name,retries:0};
+   }
+   if(action==='item.create'){
+    const name=String(payload.name||'').trim(),subName=String(payload.sub_name||'').trim(),category_id=Number(payload.category_id);
    if(!name||name.length>80||subName.length>80||!Number.isInteger(category_id)||category_id<0||category_id>5)
     throw Error('日用品名・カテゴリを確認してください');
    const normalized=name.normalize('NFKC').toLocaleLowerCase('ja');
@@ -703,7 +727,13 @@
   }
   if(Object.prototype.hasOwnProperty.call(payload,'is_hidden'))
    return {id:operationId(),kind:'hide',targetId,hidden:!!payload.is_hidden,retries:0};
-  if(typeof payload.name==='string'&&payload.category_id!==undefined){
+  if(typeof payload.name==='string'&&isV2(doc.base)){
+    const name=itemName(payload.name.trim(),String(payload.sub_name||'').trim());
+    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    if(project(doc)?.household_items.some(i=>!i.deleted_at&&i.household_item_id!==targetId&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
+    return {id:operationId(),kind:'edit',targetId,name,retries:0};
+   }
+   if(typeof payload.name==='string'&&payload.category_id!==undefined){
    const name=payload.name.trim(),subName=String(payload.sub_name??target.sub_name??'').trim(),cat=Number(payload.category_id);
    if(!name||name.length>80||subName.length>80||!Number.isInteger(cat)||cat<0||cat>5)
     throw Error('日用品名・カテゴリを確認してください');
@@ -1123,7 +1153,8 @@
  }
  async function reorderItems(categoryId,orderedIds){
   return enqueue(doc=>{
-   const category=Number(categoryId),ids=Array.isArray(orderedIds)?[...orderedIds]:[];
+   const v2=isV2(doc.base),category=Number(categoryId),ids=Array.isArray(orderedIds)?[...orderedIds]:[];
+   if(v2&&category!==-1)throw Error('日用品全体の並び順を確認してください');
    const active=project(doc)?.household_items.filter(i=>
     (category===-1||Number(i.category_id)===category)&&!i.deleted_at&&!toBoolean(i.is_hidden))||[];
    const available=new Set(active.map(i=>i.household_item_id));
@@ -1131,7 +1162,7 @@
       ids.length!==active.length||new Set(ids).size!==ids.length||
       ids.some(id=>typeof id!=='string'||!available.has(id)))
     throw Error('並び順を確認できません。画面を更新してください');
-   return {id:operationId(),kind:'reorder',category_id:category,
+   return {id:operationId(),kind:'reorder',...(!v2?{category_id:category}:{}),
     household_item_ids:ids,retries:0};
   });
  }
@@ -1311,10 +1342,11 @@
    return {operationId:op.id,action:'product.update',payload};
   }
   if(op.kind==='create')return {operationId:op.id,action:'item.create',
-   payload:{name:op.name,category_id:op.category_id,...(op.subName!==undefined?{sub_name:op.subName}:{})}};
+   payload:isV2(base)?{name:itemName(op.name,op.subName)}:{name:op.name,category_id:op.category_id,...(op.subName!==undefined?{sub_name:op.subName}:{})}};
   if(op.kind==='reorder'){
+   if(isV2(base)&&op.category_id!==undefined&&op.category_id!==-1)throw Error('SCHEMA_CLIENT_UPDATE_REQUIRED');
    const active=(base?.household_items||[]).filter(i=>
-    (op.category_id===-1||Number(i.category_id)===op.category_id)&&!i.deleted_at&&!toBoolean(i.is_hidden));
+    (isV2(base)||op.category_id===-1||Number(i.category_id)===op.category_id)&&!i.deleted_at&&!toBoolean(i.is_hidden));
    const byId=new Map(active.map(i=>[i.household_item_id,i]));
    const ids=op.household_item_ids.filter(id=>byId.has(id));
    const extras=active.filter(i=>!ids.includes(i.household_item_id))
@@ -1324,7 +1356,7 @@
    if(merged.length<2||new Set(merged).size!==merged.length)
     throw Error('並び替え対象を確認できません');
    return {operationId:op.id,action:'item.reorder',payload:{
-    category_id:op.category_id,household_item_ids:merged,
+    ...(!isV2(base)?{category_id:op.category_id}:{}),household_item_ids:merged,
     versions:merged.map(id=>Number(byId.get(id).version))
    }};
   }
@@ -1334,7 +1366,7 @@
   if(op.kind==='toggle')payload.in_stock=op.stock;
   else if(op.kind==='set-stock')payload.in_stock=op.stock;
   else if(op.kind==='hide')payload.is_hidden=op.hidden;
-  else if(op.kind==='edit'){payload.name=op.name;payload.category_id=op.category_id;if(op.subName!==undefined)payload.sub_name=op.subName}
+  else if(op.kind==='edit'){payload.name=isV2(base)?itemName(op.name,op.subName):op.name;if(!isV2(base)){payload.category_id=op.category_id;if(op.subName!==undefined)payload.sub_name=op.subName}}
   else throw Error('UNSUPPORTED');
   return {operationId:op.id,action:'item.update',payload};
  }
@@ -1449,6 +1481,7 @@
      :{household_items:[
       ...ws.base.household_items.filter(i=>!ids.has(i.household_item_id)),...entities]}),
     sequence_no:Math.max(Number(ws.base.sequence_no),Number(result.sequence_no))};
+   if(isV2(ws.base))for(const table of ['household_items','products','retail_chains'])ws.base[table]=ws.base[table].map(cleanV2Row);
    ws.queue.shift();
    if(op.kind==='record-create'||op.kind==='record-update'){
     if(op.kind==='record-create'){
@@ -1735,7 +1768,7 @@
      }
      const permanent=new Set(['BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN',
       'OPERATION_REUSED','RECOVERY_CONFLICT','VERSION_CONFLICT_RETRY_LIMIT',
-      'HOUSEHOLD_CHANGED','UNSUPPORTED']);
+      'HOUSEHOLD_CHANGED','UNSUPPORTED','SCHEMA_CLIENT_UPDATE_REQUIRED']);
      if(permanent.has(e.code||e.message)){
       if(['BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN',
           'OPERATION_REUSED','UNSUPPORTED'].includes(e.code)){
@@ -1930,7 +1963,7 @@
  }
  function itemsOf(data){
   return (data?.household_items||[]).filter(x=>!x.deleted_at).map(x=>({
-   id:x.household_item_id,name:x.name,subName:x.sub_name||'',category:Number(x.category_id),
+   id:x.household_item_id,name:x.name,...(!isV2(data)?{subName:x.sub_name||'',category:Number(x.category_id)}:{}),
    inStock:toBoolean(x.in_stock),hidden:toBoolean(x.is_hidden),
    order:Number(x.sort_order)||0,version:Number(x.version)
   }));
