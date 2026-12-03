@@ -2008,7 +2008,7 @@ assert.ok(bulkBatchSession.window.document.querySelector('[data-act="recordBulkP
 bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"]').click();
 const bulkDialog=bulkBatchSession.window.document.querySelector('.dialog-receipt-bulk');
 assert.ok(bulkDialog&&bulkDialog.textContent.includes('一括新規商品テスト')&&
- bulkDialog.textContent.includes('一括既存商品テスト'));
+ bulkDialog.textContent.includes('一括既存商品テスト')&&bulkDialog.textContent.includes('1440g'));
 assert.ok(!bulkDialog.textContent.includes('一括対応先不明'),
  'ambiguous existing-name guess is not offered for batch registration');
 bulkBatchSession.window.document.querySelector('[data-dialog="confirmRecordBulk"]').click();

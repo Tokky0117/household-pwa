@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.50';
+const APP_VERSION='0.99.51';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -476,6 +476,7 @@ function recordDetailView(){
        className:'record-product-setting-button'}):''}
     </div>
     ${!isShelf&&!line.linked_product_id&&line.product_name_candidate?`<div class="detail-record-line-meta detail-product-proposal"><span class="detail-candidate-origin" role="img" aria-label="生成AIによる候補">${miniIcon('sparkles')}</span><span>商品名候補：${esc(line.product_name_candidate)}${line.candidate_match_type==='new'?'（新規）':line.candidate_match_type==='existing'?'（既存）':'（未判定）'}</span></div>`:''}
+    ${!line.linked_product_id&&packageCandidateText(line.product_name_candidate,{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate})?'<div class="detail-record-line-meta"><span>内容量候補：'+esc(packageCandidateText(line.product_name_candidate,{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate}))+'</span></div>':''}
    </div>`).join('')}
   </section>
   <section class="detail-record-total" aria-label="${isShelf?'価格合計':'合計'}">
@@ -605,23 +606,18 @@ async function receiptPhotoPng(file){
   await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src=url;});
   const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
   canvas.getContext('2d').drawImage(image,0,0);
-  return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('写真を変換できませんでした')),'image/png'));
+  try{return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('写真を変換できませんでした')),'image/png'));}
+  finally{canvas.width=1;canvas.height=1;}
  }finally{URL.revokeObjectURL(url);}
 }
-function transferReceiptPhotos(mode){
+function transferReceiptPhotos(){
  try{
   const text=receiptAiPrompt(),files=scanPhotos.slice(0,3);
   if(!files.length)throw Error('写真がありません');
-  if(mode==='share'){
-   const data={text,files};
-   if(!navigator.share||!navigator.canShare?.(data))throw Error('この端末では写真の一括共有を利用できません');
-   navigator.share(data).catch(err=>{if(err.name!=='AbortError')say('共有できませんでした。写真は個別に添付してください。')});
-   return;
-  }
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('この端末では写真のコピーを利用できません');
   // Invoke write during the tap; PNG conversion can complete asynchronously.
   const payload=[new ClipboardItem({'text/plain':new Blob([text],{type:'text/plain'})}),...files.map(file=>new ClipboardItem({'image/png':receiptPhotoPng(file)}))];
-  navigator.clipboard.write(payload).then(()=>say('コピーしました。貼り付け先で文章と写真を確認してください。')).catch(()=>say('一括コピーできませんでした。指示文のコピーまたは共有をお試しください。'));
+  navigator.clipboard.write(payload).then(()=>say('コピーしました。貼り付け先で文章と写真を確認してください。')).catch(()=>say('一括コピーできませんでした。もう一度お試しください。'));
  }catch(err){say(err.message||'写真を受け渡せませんでした');}
 }
 let aiImportBusy=false;
@@ -633,16 +629,16 @@ function setAiImportLocked(locked){
  shell.querySelectorAll('button,textarea').forEach(el=>{el.disabled=locked||(el.dataset.act==='chatGptImport'&&!document.getElementById('chatgpt-input')?.value.trim());});
 }
 function receiptChatGptView(){
+ const hasPhotos=scanPhotos.length>0;
  return head('生成AIによる確認','',true)+
  '<main class="preview-record-page receipt-chatgpt-page">'+
- UI.sectionHeading({title:'1. 生成AIで確認する'})+
- '<p class="hint">指示文をコピーし、レシート写真と一緒に生成AIに送信してください。</p>'+
- UI.button({label:'指示文をコピー',variant:'tertiary',icon:'copy',action:'chatGptCopyPrompt',className:'ai-copy-action'})+
- (scanPhotos.length?'<div class="ai-transfer-trial"><p class="hint">写真の一括受け渡し（試験中）</p>'+UI.button({label:'指示文と写真をコピー',variant:'tertiary',action:'chatGptCopyPhotos'})+UI.button({label:'指示文と写真を共有',variant:'tertiary',action:'chatGptSharePhotos'})+'</div>':'')+
- UI.sectionHeading({title:'2. 解析結果を取り込む'})+
+ '<section class="ai-step">'+UI.sectionHeading({title:'1. 生成AIで解析する'})+
+ '<p class="hint">'+(hasPhotos?'コピーした内容を生成AIに貼り付けて送信してください。':'指示文を生成AIに貼り付け、レシート写真を添付して送信してください。')+'</p>'+
+ UI.button({label:hasPhotos?'指示文と写真をコピー':'指示文をコピー',variant:'tertiary',icon:'copy',action:hasPhotos?'chatGptCopyPhotos':'chatGptCopyPrompt',className:'ai-copy-action'})+'</section>'+
+ '<section class="ai-step">'+UI.sectionHeading({title:'2. 解析結果を取り込む'})+
  UI.formField({id:'chatgpt-input',name:'chatgpt-json',label:'生成AIの解析結果',control:'textarea',placeholder:'生成AIの回答を貼り付け',extra:'rows="9" maxlength="30000"'})+
  '<p id="chatgpt-error" class="scan-warning" role="status">'+esc(chatGptError)+'</p>'+
- UI.button({label:'解析結果を取り込む',variant:'primary',action:'chatGptImport',disabled:true})+'</main>';
+ UI.button({label:'解析結果を取り込む',variant:'primary',action:'chatGptImport',disabled:true})+'</section></main>';
 }
 function scanStoreHeaderMatch(raw){
  // Match confirmed store masters/aliases against separate OCR header lines,
@@ -966,6 +962,7 @@ function scanFormView(){
         value:item.productSuggestion?.existingName||item.productSuggestion?.newName||
          reviewModel.items[i].proposedName,
         fieldClass:'scan-proposed-name'+(scanAiFieldChanged(i+1,'商品名候補')?' scan-ai-updated':'')}):''}
+    ${!direct&&!scanResolvedProductId(item)&&packageCandidateText(item.productSuggestion?.newName||item.productSuggestion?.existingName||item.nameCandidate||item.inferredName||item.name,item.productSuggestion)?UI.formField({id:'scan-package-candidate-'+i,control:'static',label:'内容量候補',value:packageCandidateText(item.productSuggestion?.newName||item.productSuggestion?.existingName||item.nameCandidate||item.inferredName||item.name,item.productSuggestion)}):''}
     ${!direct&&(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))?'<p class="scan-name-warning">読み取り名を確認</p>':''}
     ${isShelf?UI.formField({id:'scan-product-'+i,name:'product-'+i,label:'登録商品',
       control:'picker',pickerLayout:'inline',value:scanResolvedProductId(item),
@@ -1348,6 +1345,18 @@ const UI={
 
 };
 // Shared product form helper. A package size is never the receipt purchase count.
+function packageCandidateText(name,suggestion){
+ const model=window.KurashiProductPackage;
+ if(!model?.valid(suggestion?.packageQuantity,suggestion?.packageUnit))return '';
+ const value=String(suggestion.packageQuantity)+suggestion.packageUnit;
+ return model.assess(name,suggestion).conflict?value+'（商品名の推定値と不一致）':value;
+}
+function packageConflictMessage(name,suggestion){
+ const model=window.KurashiProductPackage;
+ if(!model?.assess(name,suggestion).conflict)return '';
+ const named=model.infer(name);
+ return '内容量の候補が異なります（商品名：'+named.quantity+named.unit+'、AI：'+suggestion.packageQuantity+suggestion.packageUnit+'）。内容量を確認して入力してください。';
+}
 function guessedPackage(name,suggestion=null){
  return window.KurashiProductPackage?.candidate(name,suggestion)||null;
 }
@@ -1357,9 +1366,11 @@ function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
  const value=quantity??suggested?.quantity??'';
  const unitValue=unit||suggested?.unit||'g';
  const origin=suggested?'auto':editing||quantity!==null?'manual':'empty';
- return `<div class="product-package-details" data-package-mode="${origin}">
+ const conflict=editing?'':packageConflictMessage(name,suggestion);
+ return `<div class="product-package-details" data-package-mode="${origin}" data-suggestion-quantity="${esc(suggestion?.packageQuantity??'')}" data-suggestion-unit="${esc(suggestion?.packageUnit||'')}">
   ${UI.quantityUnitFields({quantityId,unitId,quantity:value,unit:unitValue,quantityLabel:'内容量（任意）',
     placeholder:'例：100',extra:'inputmode="decimal"'})}
+  <p class="ui-field-hint package-conflict" role="status" ${conflict?'':'hidden'}>${esc(conflict)}</p>
   <p class="hint product-package-hint">内容量を登録すると容量あたりの価格を比較できます。</p>
  </div>`;
 }
@@ -1531,8 +1542,13 @@ app.addEventListener('keydown',e=>{
 function refreshAutoPackage(nameInput){
  const form=nameInput.closest('form');
  const wrapper=form?.querySelector('.product-package-details');
- if(!wrapper||wrapper.dataset.packageMode==='manual')return;
- const guess=guessedPackage(nameInput.value,form?._packageSuggestion);
+ if(!wrapper)return;
+ const suggestion={packageQuantity:Number(wrapper.dataset.suggestionQuantity),packageUnit:wrapper.dataset.suggestionUnit};
+ const conflict=packageConflictMessage(nameInput.value,suggestion);
+ const notice=wrapper.querySelector('.package-conflict');
+ if(notice){notice.textContent=conflict;notice.hidden=!conflict;}
+ if(wrapper.dataset.packageMode==='manual')return;
+ const guess=guessedPackage(nameInput.value,suggestion);
  const qty=wrapper.querySelector('.ui-quantity-unit input[name="quantity"]');
  const unit=wrapper.querySelector('.ui-quantity-unit input[name="unit"]');
  if(!qty||!unit)return;
@@ -1544,6 +1560,11 @@ function refreshAutoPackage(nameInput){
   if(index>=0)setWheelIndex(wheel,index);
  }
  wrapper.dataset.packageMode=guess?'auto':'empty';
+}
+function unresolvedPackageConflict(form,name){
+ const wrapper=form.querySelector('.product-package-details');
+ if(!wrapper||wrapper.dataset.packageMode==='manual')return false;
+ return !!packageConflictMessage(name,{packageQuantity:Number(wrapper.dataset.suggestionQuantity),packageUnit:wrapper.dataset.suggestionUnit});
 }
 function productPackageValues(data){
  const raw=String(data.get('quantity')??'').trim(),unit=String(data.get('unit')||'');
@@ -3018,6 +3039,7 @@ function submitRecordProduct(form,d){
   if(!validProductName(name,{strict:true})){
    fieldNotice(form,'商品名を確認してください','record-product-name');return;
   }
+  if(unresolvedPackageConflict(form,name)){fieldNotice(form,'内容量候補を確認して入力してください','record-product-quantity');return;}
   const packageValue=productPackageValues(d);
   if(!packageValue){fieldNotice(form,'内容量と単位を確認してください','record-product-quantity');return;}
   // A same-named master must be selected rather than duplicated in a receipt.
@@ -3583,7 +3605,7 @@ if(action==='chatGptAssist'){
  syncScanReview();saveScanDraft();chatGptError='';
  page='recordChatGpt';render();return;
 }
-if(action==='chatGptCopyPhotos'||action==='chatGptSharePhotos'){transferReceiptPhotos(action==='chatGptSharePhotos'?'share':'copy');return;}
+if(action==='chatGptCopyPhotos'){transferReceiptPhotos();return;}
 if(action==='chatGptCopyPrompt'){
  const parser=window.KurashiReceiptImport;
  try{
@@ -3665,7 +3687,7 @@ if(action==='recordBulkPreview'&&page==='recordDetail'&&!recordBulkSaving){
  const candidates=window.KurashiLive.previewBulkReceiptProducts(receiptId);
  if(!candidates.length)return;
  const names=candidates.map(row=>row.proposed_name+
-  '（'+(row.action==='existing'?'既存':'新規'+(row.package_quantity!=null?'・'+row.package_quantity+row.package_unit:''))+'）');
+  '（'+(row.action==='existing'?'既存':row.action==='reuse'?'同一商品':'新規')+'・'+(row.package_quantity!=null?row.package_quantity+row.package_unit:'内容量未設定')+'）');
  dialog={title:'商品名候補をまとめて登録しますか？',
   message:names.join('\n'),
   buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmRecordBulk',label:'まとめて登録'}],

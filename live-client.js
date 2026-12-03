@@ -982,7 +982,7 @@
    candidates.push({record_item_id:line.record_item_id,raw_name:line.non_ocr_name||
     snap.receipt_name_mappings.find(a=>a.receipt_name_id===line.receipt_name_id)?.ocr_name||'',
     proposed_name:name,candidate_match_type:line.candidate_match_type,action:kind,
-    product_id:exact[0]?.product_id||null,package_quantity:capacity?.quantity??null,package_unit:capacity?.unit??null});
+    product_id:exact[0]?.product_id||null,package_quantity:exact.length?existingCapacity?.quantity??null:capacity?.quantity??null,package_unit:exact.length?existingCapacity?.unit??null:capacity?.unit??null});
   }
   // Never reuse a same-name new master across different or unknown capacities.
   const conflicts=new Set(),byName=new Map();

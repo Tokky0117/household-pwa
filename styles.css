@@ -2817,8 +2817,6 @@ html,body{touch-action:pan-x pan-y}
 .master-product-entry{border:1px solid var(--line);border-radius:var(--ui-radius-card);margin-bottom:8px;background:var(--card)}
 .master-product-entry .catalogue-candidate{border:0;margin:0}
 .master-product-entry>[data-act="receiptHouseholdLink"]{margin:0 8px 6px;min-height:44px}
-.ai-transfer-trial{margin:6px 0 18px;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-.ai-transfer-trial button{width:100%;min-height:44px}
 .receipt-chatgpt-page .ai-copy-action{border:1px solid var(--line);border-radius:var(--ui-radius-control)}
 .receipt-chatgpt-page [data-act="chatGptImport"]:disabled{background:var(--line);color:var(--muted);opacity:.7;cursor:default;box-shadow:none}
 .scan-match-summary{display:flex;align-items:baseline;gap:7px;line-height:1.4;overflow-wrap:anywhere}
@@ -2957,3 +2955,10 @@ html,body{touch-action:pan-x pan-y}
  margin-bottom:max(0px,calc(var(--editor-candidate-natural,0px) - var(--editor-candidate-visible,0px)));
 }
 .product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal) .registration-candidates>.ui-choice-row{flex:0 0 auto;min-height:60px;}
+
+.receipt-chatgpt-page .ai-step{display:flex;flex-direction:column;gap:10px;margin:0 0 24px;}
+.receipt-chatgpt-page .ai-step>.ui-section-heading,.receipt-chatgpt-page .ai-step>.hint,.receipt-chatgpt-page .ai-step>.formfield{margin:0;}
+.receipt-chatgpt-page .ai-step>button{width:100%;min-height:44px;}
+.receipt-chatgpt-page #chatgpt-error:empty{display:none;}
+.package-conflict{color:var(--red);font-size:12px;line-height:1.5;margin:6px 0;}
+.package-conflict[hidden]{display:none;}
