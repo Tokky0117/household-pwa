@@ -1,0 +1,95 @@
+name: Stage v0.99.46 production GAS source (no deployment)
+on:
+  push:
+    branches: [production-v2-release-candidate]
+    paths: ['.github/workflows/production-v2-api-stage.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and verify production-only v2 API
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          test "$(git rev-parse refs/remotes/origin/main)" = a80dbdd43f074e1d8fe0b37643da089e76160373
+          git merge-base --is-ancestor refs/remotes/origin/main HEAD
+          node tests/schema-v2.mjs
+          node tests/production-release-guards.mjs
+          node tests/production-final-gas-verify.mjs
+          mkdir -p "$RUNNER_TEMP/baseline"
+          git archive refs/remotes/origin/main gas scripts/build-production-gas.mjs | tar -x -C "$RUNNER_TEMP/baseline"
+          node "$RUNNER_TEMP/baseline/scripts/build-production-gas.mjs" "$RUNNER_TEMP/baseline/bundle"
+          node scripts/build-production-gas.mjs "$RUNNER_TEMP/v2-bundle"
+      - name: Verify current editor and stage API source without changing deployed version
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          mkdir -p "$RUNNER_TEMP/remote"
+          cd "$RUNNER_TEMP/remote"
+          printf '%s' '{"scriptId":"1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn","rootDir":"."}' > .clasp.json
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-before.txt"
+          cp -a "$RUNNER_TEMP/remote" "$RUNNER_TEMP/remote-before"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP;
+          const norm=s=>s.replace(/\r\n/g,'\n').trim();
+          const read=f=>norm(fs.readFileSync(f,'utf8'));
+          const url=process.env.PROD_GAS_EXEC_URL||'';
+          const id=url.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/)?.[1];
+          assert.ok(id&&read(path.join(root,'deployments-before.txt')).includes(id),'DEPLOYMENT_ID_MISMATCH');
+          for(const name of ['Api','Setup']){
+            const files=fs.readdirSync('.').filter(f=>f===name+'.gs'||f===name+'.js');
+            assert.equal(files.length,1,'REMOTE_FILE_NOT_UNIQUE');
+            const expected=path.join(root,'v2-bundle',name+'.gs');
+            const baseline=['bundle','gas'].map(dir=>path.join(root,'baseline',dir,name+'.gs'));
+            assert.ok([...baseline,expected].some(f=>read(f)===read(files[0])),'UNEXPECTED_REMOTE_SOURCE:'+name);
+            new Function(fs.readFileSync(expected,'utf8'));
+            fs.copyFileSync(expected,files[0]);
+          }
+          NODE
+          npx --yes @google/clasp@3 push --force
+          mkdir -p "$RUNNER_TEMP/remote-verify"
+          cp .clasp.json "$RUNNER_TEMP/remote-verify/"
+          cd "$RUNNER_TEMP/remote-verify"
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-after.txt"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP,before=path.join(root,'remote-before');
+          const norm=s=>s.replace(/\r\n/g,'\n').trim();
+          const read=f=>norm(fs.readFileSync(f,'utf8'));
+          const list=p=>fs.readdirSync(p).filter(f=>!f.startsWith('.')).sort();
+          assert.deepEqual(list('.'),list(before));
+          for(const f of list('.')){
+            const expected=/^(Api|Setup)\.(gs|js)$/.test(f)?path.join(root,'v2-bundle',f.replace(/\.js$/,'.gs')):path.join(before,f);
+            assert.equal(read(f),read(expected),'REMOTE_VERIFY_FAILED:'+f);
+          }
+          assert.equal(read(path.join(root,'deployments-before.txt')),read(path.join(root,'deployments-after.txt')),'DEPLOYMENT_CHANGED');
+          NODE
+          echo 'v2 API staged in editor. Existing deployed version, workbook configuration, Sheets and main were not changed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
