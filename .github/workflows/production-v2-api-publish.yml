@@ -1,0 +1,96 @@
+name: Publish verified production v2 API
+on:
+  push:
+    branches: [production-v2-release-candidate]
+    paths: ['.github/workflows/production-v2-api-publish.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build v2 bundle and confirm staged source
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node tests/schema-v2.mjs
+          node tests/production-final-gas-verify.mjs
+          node scripts/build-production-gas.mjs "$RUNNER_TEMP/v2-bundle"
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          mkdir -p "$RUNNER_TEMP/remote"
+          cd "$RUNNER_TEMP/remote"
+          printf '%s' '{"scriptId":"1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn","rootDir":"."}' > .clasp.json
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments.txt"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP,norm=s=>s.replace(/\r\n/g,'\n').trim();
+          for(const name of ['Api','Setup']){
+            const files=fs.readdirSync('.').filter(f=>f===name+'.gs'||f===name+'.js');
+            assert.equal(files.length,1);
+            assert.equal(norm(fs.readFileSync(files[0],'utf8')),norm(fs.readFileSync(path.join(root,'v2-bundle',name+'.gs'),'utf8')),'STAGED_API_MISMATCH:'+name);
+          }
+          const id=process.env.PROD_GAS_EXEC_URL?.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/)?.[1];
+          assert.ok(id&&fs.readFileSync(path.join(root,'deployments.txt'),'utf8').includes(id),'DEPLOYMENT_ID_MISMATCH');
+          NODE
+      - name: Update existing deployment after verified manual migration and owner schema confirmation
+        env:
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/remote"
+          target="$(node -e 'process.stdout.write(process.env.PROD_GAS_EXEC_URL.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/)[1])')"
+          npx --yes @google/clasp@3 update-deployment "$target"
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-after.txt"
+          grep -Fq "$target" "$RUNNER_TEMP/deployments-after.txt"
+      - name: Verify actual production bootstrap and stale-client rejection
+        env:
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 90 \
+            --header 'Content-Type: text/plain;charset=utf-8' \
+            --data '{"action":"bootstrap","payload":{},"client_schema_version":2,"schema_version":2}' \
+            "$PROD_GAS_EXEC_URL" > "$RUNNER_TEMP/bootstrap.json"
+          curl --fail --silent --show-error --location --max-time 90 \
+            --header 'Content-Type: text/plain;charset=utf-8' \
+            --data '{"action":"bootstrap","payload":{},"client_schema_version":1}' \
+            "$PROD_GAS_EXEC_URL" > "$RUNNER_TEMP/legacy.json"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const read=f=>JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP,f),'utf8'));
+          const b=read('bootstrap.json'),old=read('legacy.json');
+          if(b.ok!==true)throw Error('BOOTSTRAP_FAILED:'+String(b.error?.code||'UNKNOWN'));
+          const d=b.data;
+          if(d.schema_version!==2||!d.household_id||!Number.isSafeInteger(d.sequence_no)||d.sequence_no<136||d.categories!==undefined)throw Error('INVALID_V2_BOOTSTRAP');
+          const counts={};
+          for(const name of ['household_items','retail_chains','products','receipt_name_mappings','records','record_items']){
+            if(!Array.isArray(d[name]))throw Error('MISSING_TABLE:'+name);
+            counts[name]=d[name].length;
+          }
+          for(const name of ['household_items','retail_chains','products']){
+            if(d[name].some(r=>['category_id','sub_name','normalized_name'].some(k=>Object.hasOwn(r,k))))throw Error('RETIRED_COLUMNS:'+name);
+          }
+          if(old.ok!==false||old.error?.code!=='SCHEMA_CLIENT_UPDATE_REQUIRED')throw Error('LEGACY_CLIENT_NOT_REJECTED');
+          console.log('PRODUCTION_V2_BOOTSTRAP_VERIFIED '+JSON.stringify({schemaVersion:d.schema_version,sequence:d.sequence_no,counts,legacyClientRejected:true}));
+          NODE
+      - name: Remove credentials and temporary household response
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" "$RUNNER_TEMP/bootstrap.json" "$RUNNER_TEMP/legacy.json"
