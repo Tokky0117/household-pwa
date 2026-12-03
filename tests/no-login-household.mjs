@@ -954,6 +954,22 @@ productNameInput.value='UI連携商品80g×3袋';
 productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 assert.equal(productQuantityInput.value,'240','multipack size autofills in the live form');
 assert.equal(productForm.querySelector('[name="unit"]').value,'g');
+const clearProductName=productForm.querySelector('[data-search-clear="new-product-name"]');
+const clearPackage=productForm.querySelector('[data-search-clear="new-product-quantity"]');
+assert.ok(clearProductName&&!clearProductName.hidden&&clearPackage&&!clearPackage.hidden,'name and inferred package share clear controls');
+productNameInput.focus();
+productNameInput.dispatchEvent(new productUI.window.CompositionEvent('compositionstart',{bubbles:true}));
+clearProductName.click();
+assert.equal(productNameInput.value,'UI連携商品80g×3袋','clear must not destroy active IME composition');
+productNameInput.dispatchEvent(new productUI.window.CompositionEvent('compositionend',{bubbles:true}));
+clearProductName.click();
+assert.equal(productNameInput.value,'');
+assert.equal(productQuantityInput.value,'','clearing automatic name also clears inferred capacity');
+assert.equal(productUI.window.document.activeElement,productNameInput,'clear preserves native focus');
+assert.ok(clearProductName.hidden&&clearPackage.hidden);
+productNameInput.value='UI連携商品80g×3袋';
+productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
+assert.equal(productQuantityInput.value,'240','inference continues after clear');
 productQuantityInput.focus();
 assert.equal(productUI.window.document.activeElement,productQuantityInput,'The native capacity input accepts focus');
 assert.equal(productForm.querySelector('.product-package-details input[name="quantity"]'),productQuantityInput,'Capacity remains in its original form location');
@@ -962,6 +978,12 @@ productQuantityInput.value='250';
 productQuantityInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 assert.equal(new productUI.window.FormData(productForm).get('quantity'),'250');
 assert.equal(productForm.querySelector('.product-package-details').dataset.packageMode,'manual');
+clearPackage.click();
+assert.equal(new productUI.window.FormData(productForm).get('quantity'),'');
+assert.equal(productForm.querySelector('.product-package-details').dataset.packageMode,'manual','explicitly cleared capacity stays unset');
+assert.equal(productUI.window.document.activeElement,productQuantityInput);
+productQuantityInput.value='250';
+productQuantityInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 productQuantityInput.blur();
 productNameInput.value='UI連携商品90g×3袋';
 productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
@@ -3041,7 +3063,7 @@ storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
 storeSheet.querySelector('[data-act="storePickerShowNew"]').click();
 assert.ok(storeSheet.querySelector('#storePickerNewForm'),
  'new retailer form reuses common form field inside the half sheet');
-assert.ok(storeSheet.querySelector('#storePickerNewForm>.formfield>input'),
+assert.ok(storeSheet.querySelector('#storePickerNewForm>.formfield>.ui-text-input>input'),
  'the new store form uses one full-width shared form field');
 assert.ok(storeSheet.querySelector('#storePickerNewForm>.primary>span')?.textContent.includes('この店舗名で決定'),
  'new store confirmation uses a common primary action builder');

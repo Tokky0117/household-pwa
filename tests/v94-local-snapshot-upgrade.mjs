@@ -229,13 +229,24 @@ if(previewVersion){
  // The unchanged client can have its own revision; app and CSS must match
  // the release version without requiring this test to be edited each time.
  const revision=previewVersion[1];
- assert.match(index,/live-client\.js\?v=99\.\d+-[a-z0-9-]+"/);
- for(const asset of ['app.js','styles.css']){
-  const assetVersion=index.match(new RegExp(asset.replace('.','\\.')+'\\?v=([^"]+)"'))?.[1];
-  assert.ok(assetVersion?.startsWith(revision+'-')&&assetVersion.length>revision.length+1,
-   asset+' revision must match '+revision);
+ const sw=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
+ const shellRevision=sw.match(/const SHELL_REVISION='([^']+)'/)?.[1];
+ if(shellRevision){
+  assert.ok(shellRevision==='source-shell-v1'||/^[a-f0-9]{12}$/.test(shellRevision));
+  const assets=[...index.matchAll(/(?:src|href)="([^"]+\.(?:js|css))\?v=([^"]+)"/g)];
+  assert.equal(assets.length,8);
+  for(const [,asset,version] of assets){
+   assert.equal(version,shellRevision,asset+' must share the worker revision');
+   assert.ok(sw.includes("'./"+asset+"'"),asset+' must be precached');
+  }
+ }else{
+  assert.match(index,/live-client\.js\?v=99\.\d+-[a-z0-9-]+"/);
+  for(const asset of ['app.js','styles.css']){
+   const assetVersion=index.match(new RegExp(asset.replace('.','\\.')+'\\?v=([^"]+)"'))?.[1];
+   assert.ok(assetVersion?.startsWith(revision+'-')&&assetVersion.length>revision.length+1,asset+' revision must match '+revision);
+  }
+  assert.match(index,/product-package\.js\?v=99-household-first/);
  }
- assert.match(index,/product-package\.js\?v=99-household-first/);
 }else{
  assert.match(app,/^const APP_VERSION='0\.94\.5';/);
  assert.match(index,/live-client\.js\?v=94\.5-package/);

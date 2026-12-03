@@ -2567,7 +2567,7 @@ html,body{touch-action:pan-x pan-y}
  width:100%;min-width:0;max-width:100%;align-self:stretch
 }
 #storePickerNewForm>.formfield{width:100%;min-width:0;max-width:100%;margin:0}
-#storePickerNewForm>.formfield>input{width:100%;min-width:0;max-width:100%}
+#storePickerNewForm>.formfield>.ui-text-input{width:100%;min-width:0;max-width:100%}
 #storePickerNewForm>.primary{width:100%;min-height:46px}
 #storePickerNewForm>.ui-text-action{align-self:flex-start}
 
@@ -2860,7 +2860,7 @@ html,body{touch-action:pan-x pan-y}
 .half-sheet:is(.product-registration-sheet,.master-group-picker-modal)>.sheet-head h2{min-width:0;line-height:1.2;}
 .sheet-head .sheet-subtitle{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px;font-weight:400;line-height:1.2;margin-top:2px;}
 .product-registration-sheet .product-name-field{position:relative;}
-.product-registration-sheet .product-name-field>input{margin-top:0;min-height:44px;font-size:16px;}
+.product-registration-sheet .product-name-field .ui-text-input>input{margin-top:0;min-height:44px;font-size:16px;}
 .master-group-picker-content{gap:4px;}
 .master-group-picker-search{margin:0;}
 .master-group-picker-search .ui-search{margin:0;}
@@ -2913,3 +2913,31 @@ html,body{touch-action:pan-x pan-y}
 .scan-review-item .manual-product-candidates{margin:6px 0 12px;max-height:190px;overflow-y:auto;overscroll-behavior:contain;}
 .scan-review-item .manual-product-candidates:empty{display:none;}
 .scan-review-item .manual-product-name{margin-bottom:12px;}
+
+/* Common editable text surface; only pure search adds a leading icon.
+   Keep the original input node in its normal layout and reserve the clear slot. */
+.ui-search,.ui-text-input{
+ display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-width:0;
+ min-height:44px;padding:0 0 0 12px;border:1px solid #b9c5d1;border-radius:11px;
+ background:var(--card);color:var(--ink);box-shadow:none;
+}
+.ui-search:focus-within,.ui-text-input:focus-within{
+ border-color:#759bc2;background:var(--card);box-shadow:none;
+}
+.ui-search input,.formfield .ui-search input,.formfield .ui-text-input>input{
+ flex:1;min-width:0;width:100%;height:44px;min-height:44px;
+ padding:0;border:0;outline:none;background:transparent;box-shadow:none;font-size:16px;
+ margin:0;line-height:normal;
+}
+.ui-search .clear-search,.ui-text-input .clear-search{
+ flex:0 0 44px;width:44px;min-width:44px;height:44px;min-height:44px;
+}
+.ui-search .clear-search[hidden],.ui-text-input .clear-search[hidden]{
+ display:grid;visibility:hidden;pointer-events:none;
+}
+.formfield.ui-field-error .ui-text-input,
+.formfield.ui-field-error .ui-search{border:1.5px solid var(--ui-field-error-color)}
+.formfield.ui-field-warning .ui-text-input,
+.formfield.ui-field-warning .ui-search{border:1.5px solid var(--ui-field-warning-color)}
+.formfield.ui-field-error .ui-text-input>input:not([type="hidden"]):not([type="date"]):not([type="search"]),
+.formfield.ui-field-warning .ui-text-input>input:not([type="hidden"]):not([type="date"]):not([type="search"]){border:0}

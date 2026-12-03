@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.48';
+const APP_VERSION='0.99.49';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -1277,8 +1277,11 @@ function commonMenu(items,{label='',compact=false,hidden=false}={}){
 // Shared UI components. Views supply content and behavior; these functions own markup.
 // Keep identifiers escaped and preserve existing delegated data-* events.
 const UI={
+  textInput({id,name=null,label='',placeholder='',value='',extra='',maxlength=null,required=false,search=false}) {
+    return `<div class="${search?'ui-search':'ui-text-input'}">${search?miniIcon('search'):''}<input id="${esc(id)}"${name===null?'':' name="'+esc(name)+'"'} type="${search?'search':'text'}" value="${esc(value)}"${placeholder?' placeholder="'+esc(placeholder)+'"':''}${search?' aria-label="'+esc(label)+'"':''}${maxlength===null?'':' maxlength="'+Number(maxlength)+'"'}${required?' required':''} ${extra}><button type="button" class="clear-search" data-search-clear="${esc(id)}" aria-label="${esc(search?'検索をクリア':label+'を消去')}" ${value==null||String(value)===''?'hidden':''}>${miniIcon('close')}</button></div>`;
+  },
   searchField({id,label,placeholder=label,value='',extra=''}) {
-    return `<div class="ui-search">${miniIcon('search')}<input id="${esc(id)}" type="search" placeholder="${esc(placeholder)}" value="${esc(value)}" aria-label="${esc(label)}" ${extra}><button type="button" class="clear-search" data-search-clear="${esc(id)}" aria-label="検索をクリア" ${value?'':'hidden'}>${miniIcon('close')}</button></div>`;
+    return UI.textInput({id,label,placeholder,value,extra,search:true});
   },
   quantityUnitFields({quantityId,unitId,quantityName='quantity',unitName='unit',quantity='',unit='mL',quantityLabel='内容量',placeholder='',extra=''}) {
     return `<div class="ui-quantity-unit">${UI.formField({id:quantityId,name:quantityName,label:quantityLabel,value:quantity,placeholder,extra})}${UI.wheel({id:unitId,name:unitName,label:'単位',value:unit,options:UNIT_OPTIONS.map(x=>({label:x,value:x}))})}</div>`;
@@ -1352,6 +1355,7 @@ const UI={
      </div><input type="hidden" ${attr} value="${esc(value)}">`;
     }
     else if(control==='textarea') input=`<textarea ${attr} ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${extra}>${esc(value)}</textarea>`;
+    else if(type==='text') input=UI.textInput({id,name,label,value,placeholder,maxlength,required,extra});
     else input=`<input ${attr} type="${esc(type)}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${maxlength!==null?`maxlength="${Number(maxlength)}"`:''} ${required?'required':''} ${extra}>`;
     const message=hint?`<span class="ui-field-hint" data-field-hint="${esc(name)}" hidden></span>`:'';
     const heading=control==='static'
@@ -1557,6 +1561,7 @@ function refreshAutoPackage(nameInput){
  const unit=wrapper.querySelector('.ui-quantity-unit input[name="unit"]');
  if(!qty||!unit)return;
  qty.value=guess?.quantity??'';
+ syncClearButton(qty);
  if(guess){
   const wheel=unit.closest('.ui-wheel');
   const index=[...(wheel?.querySelectorAll('[data-wheel-option]')||[])].findIndex(x=>x.dataset.wheelValue===guess.unit);
@@ -2772,7 +2777,7 @@ let composing=false;
 const productNameInputs=new Set(['new-product-name','master-product-name',
  'scan-product-name','record-product-name']);
 app.addEventListener('input',e=>{
- if(productNameInputs.has(e.target.id))refreshAutoPackage(e.target);
+ if(productNameInputs.has(e.target.id)&&!e.isComposing&&!composing)refreshAutoPackage(e.target);
  if(!e.isComposing&&!composing)refreshRegistrationCandidates(e.target);
  if(e.target.matches?.('.product-package-details input[name="quantity"]')){
   const details=e.target.closest('.product-package-details');
@@ -2799,7 +2804,26 @@ const searchBindings={
  'master-group-search':{set:v=>{masterGroupQuery=v},update:()=>updateResultRegion('master-group-results',masterGroupPickerRows)},
  'master-product-query':{set:v=>{masterQuery=v},update:()=>updateResultRegion('master-product-results',masterProductRows)}
 };
-function syncSearch(input,refresh=true){const binding=searchBindings[input.id];if(!binding)return;binding.set(input.value);input.closest('.ui-search')?.querySelector('.clear-search')?.toggleAttribute('hidden',!input.value);if(refresh)binding.update()}
+function syncClearButton(input){
+ const control=input.closest?.('.ui-search,.ui-text-input');
+ if(control&&control.querySelector('input')===input)
+  control.querySelector('.clear-search')?.toggleAttribute('hidden',!input.value);
+}
+const composingTextInputs=new WeakSet();
+app.addEventListener('compositionstart',e=>{if(e.target.closest?.('.ui-search,.ui-text-input'))composingTextInputs.add(e.target)});
+app.addEventListener('compositionend',e=>{composingTextInputs.delete(e.target);syncClearButton(e.target)});
+app.addEventListener('input',e=>syncClearButton(e.target));
+// Keep the native input focused when the clear control is tapped. Dispatch
+// the same input event as typing so suggestions, package and draft state agree.
+app.addEventListener('pointerdown',e=>{if(e.target.closest?.('[data-search-clear]'))e.preventDefault()});
+function clearTextInput(button){
+ const input=document.getElementById(button.dataset.searchClear);
+ if(!input||input.disabled||input.readOnly||composingTextInputs.has(input))return;
+ input.value='';
+ input.focus({preventScroll:true});
+ input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+function syncSearch(input,refresh=true){const binding=searchBindings[input.id];if(!binding)return;binding.set(input.value);syncClearButton(input);if(refresh)binding.update()}
 function refreshRegistrationCandidates(input){
  const id=input.id,v=input.value;let target,html;
  if(page==='recordScan'&&/^scan-name-\d+$/.test(id)&&manualProductEntry()){
@@ -3822,7 +3846,7 @@ if(exposedItem&&!e.target.closest('.swipe-actions')){
  // The revealed front can be inert, so its row can receive the click instead.
  e.preventDefault();setOpenSwipe(null);return;
 }
-const clear=e.target.closest('[data-search-clear]');if(clear){const input=document.getElementById(clear.dataset.searchClear);if(input){input.value='';syncSearch(input);input.focus()}return}const el=e.target.closest('[data-tab],[data-stock],[data-open],[data-act],[data-ui-toggle],[data-ui-choice],[data-dialog],[data-premove],[data-pedit],[data-pick],[data-product-menu],[data-list-edit],[data-list-hide]');if(!el)return;
+const clear=e.target.closest('[data-search-clear]');if(clear){clearTextInput(clear);return}const el=e.target.closest('[data-tab],[data-stock],[data-open],[data-act],[data-ui-toggle],[data-ui-choice],[data-dialog],[data-premove],[data-pedit],[data-pick],[data-product-menu],[data-list-edit],[data-list-hide]');if(!el)return;
  if(el.hasAttribute('data-ui-toggle')||el.dataset.uiChoice!==undefined){handlePickerClick(el);return;}
  if(handleListClick(el)!==false)return;
  if(el.dataset.dialog){handleDialogClick(el);return;}

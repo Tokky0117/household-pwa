@@ -1212,7 +1212,7 @@ const newStoreSheet=source.slice(source.indexOf("function storePickerBody()"),so
 assert.ok(newStoreSheet.includes("UI.formField({id:'store-picker-new-name'")&&
  newStoreSheet.includes("UI.button({label:'この店舗名で決定'")&&
  newStoreSheet.includes("label:'新しい店舗を追加',variant:'tertiary'")&&
- css.includes('#storePickerNewForm>.formfield>input{width:100%;min-width:0;max-width:100%}')&&
+ css.includes('#storePickerNewForm>.formfield>.ui-text-input{width:100%;min-width:0;max-width:100%}')&&
  !css.includes('.store-picker-results>.ui-menu{'),
  'new-store input is full-width; actions and selectable rows use common UI rather than menu overrides');
 // A growing retailer master must not silently truncate the searchable list.
