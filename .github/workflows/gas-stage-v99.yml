@@ -3,7 +3,7 @@ name: Deploy v99 trial GAS only
 on:
   push:
     branches: [preview-v99-household-first]
-    paths: ['gas/Api.gs', 'gas/Setup.gs', '.github/workflows/gas-stage-v99.yml']
+    paths: ['gas/Api.gs', 'gas/Setup.gs', 'diagnostics/SchemaV2.gs', '.github/workflows/gas-stage-v99.yml', 'tests/no-login-household.mjs', 'tests/schema-v2.mjs']
   workflow_dispatch:
 
 permissions:
@@ -39,6 +39,8 @@ jobs:
           node --check "$RUNNER_TEMP/Setup.js"
           node tests/no-login-household.mjs
           node tests/v99-household-first.mjs
+          node tests/trial-sheet-schema-cutover.mjs
+          node tests/schema-v2.mjs
       - name: Prepare temporary credentials and target
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
@@ -82,7 +84,7 @@ jobs:
           const remote=path.join(base,'remote'),stage=path.join(base,'stage');
           const entries=fs.readdirSync(remote).filter(x=>!x.startsWith('.'));
           const scripts=entries.filter(x=>/\.(js|gs)$/.test(x));
-          if(scripts.length!==2||!entries.includes('appsscript.json')||entries.length!==3)
+          if(!entries.includes('appsscript.json')||entries.length!==scripts.length+1||scripts.length<2||scripts.length>4)
             throw Error('Unexpected new-GAS source layout. No write permitted.');
           const normalize=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trimEnd();
           const comparable=s=>normalize(s).replace(/(?:^|\n)function myFunction\(\)\s*\{\s*\}\s*$/,'').trim();
@@ -112,6 +114,20 @@ jobs:
             }
             fs.copyFileSync(path.join(process.env.GITHUB_WORKSPACE,source),path.join(stage,file));
           }
+          // Preserve only explicitly known diagnostic sources; reject unknown
+          // remote changes instead of silently deleting them on clasp push.
+          for(const file of scripts.filter(f=>!used.has(f))){
+            const source=/^SchemaAudit\.(js|gs)$/.test(file)?'diagnostics/SchemaAudit.gs':
+              /^SchemaV2\.(js|gs)$/.test(file)?'diagnostics/SchemaV2.gs':null;
+            if(!source)throw Error('Unexpected remote GAS source: '+file);
+            const original=normalize(fs.readFileSync(path.join(remote,file),'utf8'));
+            const commits=cp.execFileSync('git',['log','--all','--format=%H','--',source],{encoding:'utf8'}).trim().split('\n');
+            if(!commits.some(sha=>{try{return original===normalize(cp.execFileSync('git',['show',sha+':'+source],{encoding:'utf8'}))}catch(_){return false}}))
+              throw Error('Unrecognized diagnostic source: '+file);
+            fs.copyFileSync(path.join(process.env.GITHUB_WORKSPACE,source),path.join(stage,file));
+          }
+          if(!scripts.some(f=>/^SchemaV2\.(js|gs)$/.test(f)))
+            fs.copyFileSync(path.join(process.env.GITHUB_WORKSPACE,'diagnostics/SchemaV2.gs'),path.join(stage,'SchemaV2.js'));
           const manifest=JSON.parse(fs.readFileSync(path.join(remote,'appsscript.json'),'utf8'));
           if(manifest.runtimeVersion&&manifest.runtimeVersion!=='V8')
             throw Error('Unexpected GAS runtime');
@@ -138,7 +154,9 @@ jobs:
           for(const file of fs.readdirSync(p).filter(x=>/\.(js|gs)$/.test(x))){
             const actual=norm(fs.readFileSync(path.join(p,file),'utf8'));
             const name=actual.includes('setupNewWorkbook')?'gas/Setup.gs':
-              actual.includes('kurashiSaveItem_')?'gas/Api.gs':null;
+              actual.includes('kurashiSaveItem_')?'gas/Api.gs':
+              /^SchemaAudit\.(js|gs)$/.test(file)?'diagnostics/SchemaAudit.gs':
+              /^SchemaV2\.(js|gs)$/.test(file)?'diagnostics/SchemaV2.gs':null;
             if(!name||actual!==norm(fs.readFileSync(path.join(process.env.GITHUB_WORKSPACE,name),'utf8')))
               throw Error('GAS push verification failed');
           }
@@ -151,13 +169,13 @@ jobs:
           check_ready() {
             curl --fail --silent --show-error --location --max-time 35 \
               -H 'Content-Type: text/plain;charset=utf-8' \
-              --data '{"action":"bootstrap","payload":{}}' "$endpoint" \
+              --data '{"action":"bootstrap","payload":{},"client_schema_version":2}' "$endpoint" \
               --output "$RUNNER_TEMP/v99-bootstrap.json"
             node - <<'NODE'
           const fs=require('node:fs');
           const x=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/v99-bootstrap.json','utf8'));
-          if(x?.ok!==true||x.data?.household_flat_ready!==true||!Array.isArray(x.data.household_items))
-            throw Error('Trial is not migrated or pending server recovery. Owner action required.');
+          if(x?.ok!==true||x.data?.schema_version!==2||x.data?.household_flat_ready!==true||!Array.isArray(x.data.household_items))
+            throw Error('Trial bootstrap not ready: '+JSON.stringify({code:typeof x?.error?.code==='string'?x.error.code:'UNKNOWN',flat:x?.data?.household_flat_ready===true,items:Array.isArray(x?.data?.household_items)}));
           NODE
           }
           check_ready
@@ -165,8 +183,13 @@ jobs:
           npx --yes @google/clasp@3 update-deployment "$TARGET_DEPLOYMENT_ID"
           npx --yes @google/clasp@3 list-deployments "$GAS_SCRIPT_ID_NEW" > "$RUNNER_TEMP/deployments-after.txt"
           grep -Fq "$TARGET_DEPLOYMENT_ID" "$RUNNER_TEMP/deployments-after.txt"
-          check_ready
-          echo 'Existing migrated trial GAS deployment updated and bootstrap verified. No workbook migration was run.' >> "$GITHUB_STEP_SUMMARY"
+          ready=false
+          for attempt in 1 2 3; do
+            if check_ready; then ready=true; break; fi
+            sleep 4
+          done
+          test "$ready" = true
+          echo 'Existing migrated trial GAS deployment updated and bootstrap verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove local credentials
         if: always()
         shell: bash

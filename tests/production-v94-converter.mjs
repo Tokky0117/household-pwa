@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const converter=readFileSync(new URL('../scripts/production-v94-converter.gs',import.meta.url),'utf8');
-const oldSetup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
-const newSpec=vm.runInNewContext(oldSetup+'; KURASHI_NEW_SCHEMA');
+const oldSetup=readFileSync(new URL('../diagnostics/SchemaV2.gs',import.meta.url),'utf8');
+const newSpec=vm.runInNewContext(oldSetup+'; KURASHI_V2_SOURCE');
 const ctx=vm.createContext({});
 vm.runInContext(converter,ctx);
 const oldSpec=vm.runInContext('KURASHI_PROD_V94_OLD',ctx);
@@ -15,7 +15,8 @@ assert.doesNotMatch(converter,/SpreadsheetApp|DriveApp|PropertiesService|LockSer
 // the historical converter or production cutover artifacts.
 const trialExtension=Array.from(newSpec.retail_chains).pop();
 assert.equal(trialExtension,'deleted_at');
-const historicalSpec={...newSpec,retail_chains:Array.from(newSpec.retail_chains).slice(0,-1)};
+assert.deepEqual(Array.from(newSpec.record_items).slice(-2),['package_quantity_candidate','package_unit_candidate']);
+const historicalSpec={...newSpec,retail_chains:Array.from(newSpec.retail_chains).slice(0,-1),record_items:Array.from(newSpec.record_items).slice(0,-2)};
 assert.equal(JSON.stringify(historicalSpec),JSON.stringify(targetSpec),
   'Historical v94 converter matches the schema before the trial-only store deletion field');
 const arr=x=>Array.from(x);

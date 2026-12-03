@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {execFileSync} from 'node:child_process';
 
 // Validate explicit guarded transition of the trial Sheets, including the former
 // 12-sheet format. Uses local in-memory mocks; never contacts Google services.
-const api=fs.readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
-const setup=fs.readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
+// Test retired v1 migration against its exact historical implementation, not the v2 runtime.
+const api=execFileSync('git',['show','19a17083d83b6f26be7c91558010460265bbb65f:gas/Api.gs'],{encoding:'utf8'});
+const setup=execFileSync('git',['show','19a17083d83b6f26be7c91558010460265bbb65f:gas/Setup.gs'],{encoding:'utf8'});
 const context=vm.createContext({console});
 vm.runInContext(setup+'\n'+api,context);
 const current=JSON.parse(JSON.stringify(vm.runInContext('KURASHI_NEW_SCHEMA',context)));
@@ -169,3 +171,21 @@ assert.equal(JSON.parse(context.kurashiTrialNamingPreflightForCi()).status,'ALRE
 assert.equal(JSON.parse(context.kurashiApplyTrialNamingCutoverForCi('APPLY_TRIAL_SCHEMA')).status,'ALREADY_COMPLETE');
 assert.equal(copyCount,1,'re-running does not copy or write again');
 console.log('Trial 12-to-11 and v94 naming migration: guarded, idempotent, CI-invoked OK');
+
+
+// v99.43: legacy active columns 1..14 plus five unrelated trailing columns.
+const prefix=Array.from(current.record_items.slice(0,14));
+const legacyTail=['legacy_1','legacy_2','legacy_3','legacy_4','legacy_5'];
+const values=[prefix.concat(legacyTail),prefix.map((_,i)=>'data-'+i).concat('', '', 'keep', '', 'keep2')];
+const planFor=(rows)=>JSON.parse(JSON.stringify(context.kurashiTrialPackageColumnPlan_(rows,rows.map(r=>r.map(()=>'')),current.record_items)));
+assert.equal(planFor(values).mode,'insert');
+assert.deepEqual(planFor(values).extraHeaders,legacyTail);
+const interrupted=values.map(r=>[...r.slice(0,14),'','',...r.slice(14)]);
+assert.equal(planFor(interrupted).mode,'fill');
+const ready=interrupted.map(r=>r.slice());
+ready[0].splice(14,2,...current.record_items.slice(14));
+assert.equal(planFor(ready).mode,'ready');
+assert.throws(()=>planFor([prefix.concat('legacy',current.record_items[14])]),/CANDIDATE_COLUMN_ALREADY_PRESENT/);
+assert.throws(()=>planFor([['wrong',...prefix.slice(1),...legacyTail]]),/RECORD_ITEMS_PREFIX_MISMATCH/);
+assert.throws(()=>context.kurashiTrialPackageColumnPlan_(values,[values[0].map(()=>''),['=1']],current.record_items),/FORMULAS_REQUIRE_REVIEW/);
+console.log('Trial package columns: occupied tail preservation, interruption and duplicate guards OK');

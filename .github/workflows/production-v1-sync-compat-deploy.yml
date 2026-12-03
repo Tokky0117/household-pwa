@@ -1,0 +1,118 @@
+name: Deploy approved production v0.99.42 sync API
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths: ['.github/workflows/production-v1-sync-compat-deploy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build reviewed v1 production baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          test "$(git rev-parse refs/remotes/origin/main)" = b1a3fc2611f8c2f242ca3cc5b8ced5f513e44b25
+          node tests/production-v1-sync-compat.mjs
+          mkdir -p "$RUNNER_TEMP/baseline"
+          git archive refs/remotes/origin/main gas scripts/build-production-gas.mjs | tar -x -C "$RUNNER_TEMP/baseline"
+          node "$RUNNER_TEMP/baseline/scripts/build-production-gas.mjs" "$RUNNER_TEMP/baseline/bundle"
+      - name: Verify remote editor source and existing deployment (no writes)
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          mkdir -p "$RUNNER_TEMP/remote"
+          cd "$RUNNER_TEMP/remote"
+          printf '%s' '{"scriptId":"1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn","rootDir":"."}' > .clasp.json
+          npx --yes @google/clasp@3 pull
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments.txt"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import {pathToFileURL} from 'node:url';
+          const {buildProductionV1Recovery}=await import(pathToFileURL(path.join(process.env.GITHUB_WORKSPACE,'scripts/build-production-v1-recovery.mjs')));
+          const root=process.env.RUNNER_TEMP;
+          const norm=s=>s.replace(/\r\n/g,'\n').trim();
+          const get=name=>{
+            const matches=fs.readdirSync('.').filter(f=>f===name+'.gs'||f===name+'.js');
+            assert.equal(matches.length,1,'REMOTE_FILE_NOT_UNIQUE:'+name);
+            return fs.readFileSync(matches[0],'utf8');
+          };
+          const {buildV1SyncApi}=await import(pathToFileURL(path.join(process.env.GITHUB_WORKSPACE,'scripts/build-production-v1-sync-compat.mjs')));
+          const bundle=fs.readFileSync(path.join(root,'baseline/bundle/Api.gs'),'utf8');
+          const raw=fs.readFileSync(path.join(root,'baseline/gas/Api.gs'),'utf8');
+          const known=[bundle,raw].filter(s=>norm(buildProductionV1Recovery(s))===norm(get('Api')));
+          assert.equal(known.length,1,'REMOTE_API_NOT_PREVIOUS_VERIFIED_DATE_PATCH');
+          const setup=get('Setup');
+          assert.ok(['bundle','gas'].some(dir=>norm(setup)===norm(fs.readFileSync(path.join(root,'baseline',dir,'Setup.gs'),'utf8'))),'REMOTE_SETUP_DIFFERS_FROM_MAIN');
+          const url=process.env.PROD_GAS_EXEC_URL||'';
+          const m=url.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/);
+          assert.ok(m&&fs.readFileSync(path.join(root,'deployments.txt'),'utf8').includes(m[1]),'DEPLOYMENT_ID_MISMATCH');
+          const candidate=buildV1SyncApi(known[0],fs.readFileSync(path.join(process.env.GITHUB_WORKSPACE,'gas/Api.gs'),'utf8'));
+          new Function(candidate);
+          fs.writeFileSync(path.join(root,'expected-api.js'),candidate);
+          console.log('PRODUCTION_V1_SYNC_CANDIDATE_OK');
+          NODE
+      - name: Deploy verified sync API to the existing production endpoint
+        env:
+          PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/remote"
+          cp -a "$RUNNER_TEMP/remote" "$RUNNER_TEMP/remote-before"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const matches=fs.readdirSync('.').filter(f=>f==='Api.gs'||f==='Api.js');
+          if(matches.length!==1)throw Error('REMOTE_API_NOT_UNIQUE');
+          const candidate=fs.readFileSync(path.join(process.env.RUNNER_TEMP,'expected-api.js'),'utf8');
+          fs.writeFileSync(matches[0],candidate);
+          NODE
+          node --check "$RUNNER_TEMP/expected-api.js"
+          npx --yes @google/clasp@3 push --force
+          mkdir -p "$RUNNER_TEMP/remote-verify"
+          cp .clasp.json "$RUNNER_TEMP/remote-verify/"
+          cd "$RUNNER_TEMP/remote-verify"
+          npx --yes @google/clasp@3 pull
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP,before=path.join(root,'remote-before');
+          const norm=s=>s.replace(/\r\n/g,'\n').trimEnd();
+          const list=p=>fs.readdirSync(p).filter(f=>!f.startsWith('.')).sort();
+          assert.deepEqual(list('.'),list(before));
+          for(const f of list('.')){
+            const expected=/^Api\.(gs|js)$/.test(f)?path.join(root,'expected-api.js'):path.join(before,f);
+            assert.equal(norm(fs.readFileSync(f,'utf8')),norm(fs.readFileSync(expected,'utf8')),'REMOTE_VERIFY_FAILED:'+f);
+          }
+          NODE
+          target="$(node -e 'const u=process.env.PROD_GAS_EXEC_URL||"";const m=u.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/);if(!m)throw Error("INVALID_DEPLOYMENT_URL");process.stdout.write(m[1]);')"
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-verified.txt"
+          grep -Fq "$target" "$RUNNER_TEMP/deployments-verified.txt"
+          npx --yes @google/clasp@3 update-deployment "$target"
+          npx --yes @google/clasp@3 list-deployments > "$RUNNER_TEMP/deployments-after.txt"
+          grep -Fq "$target" "$RUNNER_TEMP/deployments-after.txt"
+          echo 'Production v0.99.42 sync API deployed to existing endpoint. No workbook operations invoked by this workflow.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"

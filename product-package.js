@@ -34,6 +34,8 @@
   // A double capacity expression requires human confirmation, not a guess.
   const chosen=groups.length===1?groups[0]:null;
   if(groups.length>1)return null;
+  // An unlabeled multiplier is ambiguous; do not fall back to the single-unit weight.
+  if(!chosen&&[...s.matchAll(composed)].length)return null;
   if(chosen){
    const remaining=s.slice(0,chosen.from)+' '+s.slice(chosen.to);
    if([...remaining.matchAll(measureRe)].length)return null;
@@ -49,6 +51,16 @@
   const q=value.packageQuantity,unit=value.packageUnit;
   return valid(q,unit)?{quantity:q,unit,source:'ai'}:null;
  }
- function candidate(name,suggestion=null){return infer(name)||fromAI(suggestion);}
- root.KurashiProductPackage={infer,candidate,valid,UNITS:['個','本','枚','g','kg','mL','L']};
+ function equivalent(a,b){
+  if(!a||!b)return false;
+  const base=x=>({quantity:x.quantity*(['kg','L'].includes(x.unit)?1000:1),unit:x.unit==='kg'?'g':x.unit==='L'?'mL':x.unit});
+  const x=base(a),y=base(b);return x.unit===y.unit&&Math.abs(x.quantity-y.quantity)<1e-8;
+ }
+ function assess(name,suggestion=null){
+  const named=infer(name),ai=fromAI(suggestion);
+  const conflict=!!(named&&ai&&!equivalent(named,ai));
+  return {capacity:conflict?null:ai||named,conflict};
+ }
+ function candidate(name,suggestion=null){return assess(name,suggestion).capacity;}
+ root.KurashiProductPackage={infer,candidate,assess,equivalent,valid,UNITS:['個','本','枚','g','kg','mL','L']};
 })(typeof window==='undefined'?globalThis:window);

@@ -28,14 +28,16 @@ assert.equal((pickerMarkup.match(/type="file"/g)||[]).length,2,
 const reviewModel=readFileSync(new URL('../receipt-review-model.js',import.meta.url),'utf8');
 const schema=vm.runInNewContext(setup+'; KURASHI_NEW_SCHEMA',{});
 
-function fixture(code) {
-  const db=Object.fromEntries(Object.entries(schema).map(([name,heads])=>[name,[Array.from(heads)]]));
+const schemaV2=vm.runInNewContext(setup+'; KURASHI_SCHEMA_V2',{});
+function fixture(code,version=2) {
+  const db=Object.fromEntries(Object.entries(version===2?schemaV2:schema).map(([name,heads])=>[name,[Array.from(heads)]]));
   db.households.push(['household-one','くらしストック',1,'']);
-  db.categories.push([0,'飲食',1],[1,'キッチン',2],[2,'洗面・風呂',3],[3,'洗濯・掃除',4],[4,'その他',5]);
+  if(version===1)db.categories.push([0,'食品・飲料',1],[1,'キッチン',3],[2,'洗面・風呂',4],[3,'洗濯・掃除',5],[4,'その他',6],[5,'調味料',2]);
   let uuid=0,locked=false,failAfterWrites=null,failAfterSheet='household_items';
   const sheet=name=>({
     getLastRow:()=>db[name].length,
-    getLastColumn:()=>Math.max(...db[name].map(r=>r.length)),
+    getLastColumn:()=>Math.max(...db[name].map(row=>row.length)),
+    getMaxColumns:()=>Math.max(26,...db[name].map(row=>row.length)),
     getRange:(start,col,count,width)=>({
       getValues:()=>Array.from({length:count},(_,i)=>Array.from(
         {length:width},(_,j)=>db[name][start+i-1]?.[col+j-1]??'')),
@@ -56,7 +58,7 @@ function fixture(code) {
   const props={
     SPREADSHEET_ID:'new-book',
     KURASHI_NEW_WORKBOOK_ID:'new-book',
-    KURASHI_SCHEMA_VERSION:'1',
+    KURASHI_SCHEMA_VERSION:String(version),
     GOOGLE_CLIENT_ID:'client-id',
     HOUSEHOLD_MEMBER_EMAILS:'a@example.com,b@example.com'
   };
@@ -83,26 +85,92 @@ function fixture(code) {
       createTextOutput:text=>({setMimeType:()=>({text})})}
   });
   vm.runInContext(setup+'\n'+code,context);
-  return {db,failItemWriteAfter(n){failAfterSheet='household_items';failAfterWrites=n},failProductWriteAfter(n){failAfterSheet='products';failAfterWrites=n},failRecordItemWriteAfter(n){failAfterSheet='record_items';failAfterWrites=n},
-    failStoreWriteAfter(n){failAfterSheet='retail_chains';failAfterWrites=n},call:(action,payload={},operation_id=null,id_token='')=>{
-    const req={action,payload,id_token,...(operation_id?{operation_id}:{})};
+  return {db,failItemWriteAfter(n){failAfterSheet='household_items';failAfterWrites=n},failProductWriteAfter(n){failAfterSheet='products';failAfterWrites=n},failRecordItemWriteAfter(n){failAfterSheet='record_items';failAfterWrites=n},failRecordWriteAfter(n){failAfterSheet='records';failAfterWrites=n},
+    failStoreWriteAfter(n){failAfterSheet='retail_chains';failAfterWrites=n},call:(action,payload={},operation_id=null,id_token='',requestFields=null)=>{
+    const req={action,payload,id_token,...(operation_id?{operation_id}:{}),...(requestFields??(version===2?{client_schema_version:2,schema_version:2}:{}))};
     return JSON.parse(context.doPost({postData:{contents:JSON.stringify(req)}}).text);
   }};
 }
 
+// Exercise real v2 API and retained v1 operation journal, not just the migration projection.
+const v2=fixture(api,2);
+assert.equal(Object.keys(schemaV2).length,9);
+assert.equal(Object.values(schemaV2).reduce((n,h)=>n+h.length,0),76);
+assert.equal(v2.call('bootstrap',{},null,'',{}).error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+let initialV2=v2.call('bootstrap');
+assert.equal(initialV2.ok,true,JSON.stringify(initialV2));
+assert.equal(initialV2.data.schema_version,2);
+assert.equal(Object.hasOwn(initialV2.data,'categories'),false);
+const firstV2=v2.call('item.create',{name:'袋 ／ 野菜用'},'op-v2-create-item-123456789');
+assert.equal(firstV2.ok,true,JSON.stringify(firstV2));
+const vi=firstV2.data.entity;
+assert.equal(vi.name,'袋 ／ 野菜用');
+for(const key of ['category_id','sub_name','normalized_name'])assert.equal(Object.hasOwn(vi,key),false);
+assert.equal(v2.call('item.create',{name:'袋 ／ 野菜用'},'op-v2-create-item-123456789').data.entity.household_item_id,vi.household_item_id);
+assert.equal(v2.call('item.create',{name:'袋 / 野菜用'},'op-v2-create-dupe-123456789').error.code,'DUPLICATE');
+const secondV2=v2.call('item.create',{name:'牛乳'},'op-v2-create-second-1234567').data.entity;
+assert.equal(v2.call('item.update',{household_item_id:vi.household_item_id,name:'保存袋',version:1},'op-v2-rename-item-123456789').ok,true);
+assert.equal(v2.call('item.update',{household_item_id:vi.household_item_id,in_stock:true,version:2},'op-v2-stock-item-1234567890').ok,true);
+assert.equal(v2.call('item.reorder',{household_item_ids:[secondV2.household_item_id,vi.household_item_id],versions:[1,3]},'op-v2-reorder-items-1234567').ok,true);
+const v2ProductPayload={name:'商品Ａ',package_quantity:100,package_unit:'g',household_item_id:vi.household_item_id};
+const v2Product=v2.call('product.create',v2ProductPayload,'op-v2-product-create-123456').data.entity;
+assert.equal(Object.hasOwn(v2Product,'normalized_name'),false);
+assert.equal(v2.call('product.create',{...v2ProductPayload,name:'商品a'},'op-v2-product-duplicate-123').error.code,'DUPLICATE');
+const v2Store=v2.call('store.create',{name:'店舗Ａ'},'op-v2-store-create-12345678').data.entity;
+assert.equal(Object.hasOwn(v2Store,'normalized_name'),false);
+assert.equal(v2.call('store.rename',{chain_id:v2Store.chain_id,name:'店舗B',previous_name:'店舗Ａ'},'op-v2-store-rename-12345678').ok,true);
+const oldPayload={name:'履歴の袋',sub_name:'保存用',category_id:1};
+const oldOp='op-v1-completed-item-1234567';
+const oldResult=JSON.stringify({status:'completed',action:'item.create',entity:{household_item_id:'item-legacy-123',household_id:'household-one',name:'履歴の袋',sub_name:'保存用',category_id:1,normalized_name:'履歴の袋',version:1},sequence_no:1});
+const oldHash=Array.from(JSON.stringify({action:'item.create',payload:oldPayload})).map(c=>(c.charCodeAt(0)&255).toString(16).padStart(2,'0')).join('');
+v2.db.processed_operations.push(['household-one',oldOp,oldHash,oldResult,'']);
+const replay=v2.call('item.create',oldPayload,oldOp);
+assert.equal(replay.ok,true,JSON.stringify(replay));
+assert.equal(replay.data.entity.name,'履歴の袋 ／ 保存用');
+assert.equal(Object.hasOwn(replay.data.entity,'sub_name'),false);
+assert.equal(v2.db.processed_operations.at(-1)[3],oldResult);
+const oldJournalLength=v2.db.processed_operations.length;
+assert.equal(v2.call('item.create',{name:'旧操作',category_id:4},'op-v2-legacy-new-123456789').error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+assert.equal(v2.call('item.create',{name:'旧端末'},'op-v2-stale-client-12345678','',{schema_version:1,client_schema_version:2}).error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+assert.equal(v2.db.processed_operations.length,oldJournalLength);
+const v2Snapshot=v2.call('bootstrap').data;
+assert.ok(v2Snapshot.products.some(p=>p.product_id===v2Product.product_id&&p.household_item_id===vi.household_item_id));
+console.log('Schema v2 API creates, edits, reorders and rejects stale clients: OK');
+
+// Old trial sheet: reject missing columns without any read-side mutation.
+const extensionFixture=fixture(api);
+extensionFixture.db.record_items[0].splice(-2);
+assert.equal(extensionFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(extensionFixture.db.record_items[0].length,14);
+const extraFixture=fixture(api);
+extraFixture.db.products[0].push('legacy_column');
+assert.equal(extraFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(extraFixture.db.products[0].at(-1),'legacy_column');
+const collisionFixture=fixture(api);
+collisionFixture.db.record_items[0].splice(-2);
+collisionFixture.db.record_items.push(Array(14).fill('').concat('existing data'));
+assert.equal(collisionFixture.call('bootstrap').error.code,'SCHEMA_ERROR');
+assert.equal(collisionFixture.db.record_items[0].length,14);
+const packageModel=vm.createContext({});
+vm.runInContext(packageCode,packageModel);
+const pkg=packageModel.KurashiProductPackage;
+assert.equal(pkg.candidate('商品',{packageQuantity:1440,packageUnit:'g'}).quantity,1440);
+assert.equal(pkg.candidate('80GX18',{packageQuantity:1440,packageUnit:'g'}).quantity,1440);
+assert.equal(pkg.assess('500g',{packageQuantity:600,packageUnit:'g'}).conflict,true);
+assert.equal(pkg.assess('1kg',{packageQuantity:1000,packageUnit:'g'}).conflict,false);
 const temp=fixture(api);
 const aliasText=(f,line)=>line.non_ocr_name||line.raw_name||f.call('bootstrap').data.receipt_name_mappings.find(a=>
  a.receipt_name_id===line.receipt_name_id)?.ocr_name||'';
 
 assert.equal(temp.call('bootstrap').ok,true,'initial anonymous read');
-assert.equal(temp.db.users.length,1,'anonymous does not register a fake user');
-const create=temp.call('item.create',{name:'牛乳',category_id:0},'op-create-abcdefghijklmn');
+assert.equal(Object.hasOwn(temp.db,'users'),false,'retired user sheet is absent');
+const create=temp.call('item.create',{name:'牛乳'},'op-create-abcdefghijklmn');
 assert.equal(create.ok,true,'anonymous item create');
 assert.equal(create.data.entity.in_stock,false,'new items initially not in stock');
 const id=create.data.entity.household_item_id;
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:0},'op-create-abcdefghijklmn').data.entity.household_item_id,id,'no duplicate replay');
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:0},'op-other-abcdefghijklmn').error.code,'DUPLICATE','same name cannot be created again');
-assert.equal(temp.call('item.create',{name:'牛乳',category_id:4},'op-cross-cat-abcdefghijklmn').error.code,'DUPLICATE','same display name cannot repeat across categories');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-create-abcdefghijklmn').data.entity.household_item_id,id,'no duplicate replay');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-other-abcdefghijklmn').error.code,'DUPLICATE','same name cannot be created again');
+assert.equal(temp.call('item.create',{name:'牛乳'},'op-cross-cat-abcdefghijklmn').error.code,'DUPLICATE','same display name cannot repeat across categories');
 const stockUpdate=temp.call('item.update',{household_item_id:id,version:1,in_stock:true},'op-stock-abcdefghijklmn');
 if(!stockUpdate.ok)console.error('SCHEMA_NAME_DEBUG_STOCK',JSON.stringify(stockUpdate));
 assert.equal(stockUpdate.ok,true,'anonymous stock update');
@@ -112,24 +180,25 @@ assert.equal(temp.db.household_items.length,2,'one item, not two');
 assert.equal(temp.db.processed_operations.length,3,'two successful operations');
 
 
+const legacyCategories=fixture(api);
+legacyCategories.db.categories=[['category_id','name','fixed_order']];
+assert.equal(legacyCategories.call('bootstrap').error.code,'SCHEMA_ERROR','v2 rejects retired active tables');
+assert.equal(legacyCategories.db.categories.length,1,'bootstrap never mutates old tables');
 const groupFixture=fixture(api);
-const migrated=groupFixture.call('bootstrap');
-assert.equal(migrated.ok,true,'legacy five-category workbook migrates without resetting user data');
-assert.equal(migrated.data.categories.length,6,'new seasoning category available');
-assert.equal(migrated.data.categories[0].name,'食品・飲料','existing category ID is renamed in place');
-const vegetable=groupFixture.call('item.create',{name:'袋',sub_name:'野菜用',category_id:1},
+assert.equal(Object.hasOwn(groupFixture.call('bootstrap').data,'categories'),false);
+const vegetable=groupFixture.call('item.create',{name:'袋 ／ 野菜用'},
  'op-sub-vegetable-abcdefghijkl').data.entity;
-const garbage=groupFixture.call('item.create',{name:'袋',sub_name:'生ごみ用',category_id:1},
+const garbage=groupFixture.call('item.create',{name:'袋 ／ 生ごみ用'},
  'op-sub-garbage-abcdefghijkl').data.entity;
 assert.notEqual(vegetable.household_item_id,garbage.household_item_id,'different sub-names remain separate items');
-assert.equal(groupFixture.call('item.create',{name:'袋',sub_name:'野菜用',category_id:1},
+assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用'},
  'op-sub-duplicate-abcdefghijkl').error.code,'DUPLICATE','same category, name and sub-name cannot repeat');
 assert.equal(groupFixture.call('item.update',{household_item_id:vegetable.household_item_id,
  version:1,in_stock:true},'op-sub-stock-abcdefghijkl').ok,true,
  'one child stock updates separately');
 assert.equal(groupFixture.call('bootstrap').data.household_items.find(i=>
  i.household_item_id===garbage.household_item_id).in_stock,false,'sibling remains out of stock');
-assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用',category_id:4},'op-combined-label-abcdefghijkl').error.code,'DUPLICATE','legacy sub-name and combined display label agree');
+assert.equal(groupFixture.call('item.create',{name:'袋 ／ 野菜用'},'op-combined-label-abcdefghijkl').error.code,'DUPLICATE','legacy sub-name and combined display label agree');
 const tiedProduct=groupFixture.call('product.create',{name:'野菜用保存袋50枚',
  package_quantity:50,package_unit:'枚',household_item_id:vegetable.household_item_id},
  'op-sub-product-abcdefghijkl');
@@ -137,36 +206,29 @@ assert.equal(tiedProduct.ok,true,'product links to individual sub-name item');
 assert.equal(tiedProduct.data.entity.household_item_id,vegetable.household_item_id,
  'product must not link to a synthesized group');
 assert.equal(groupFixture.call('item.update',{household_item_id:vegetable.household_item_id,
- version:2,name:'袋',sub_name:'食品保存用',category_id:1},
+ version:2,name:'袋 ／ 食品保存用'},
  'op-sub-edit-abcdefghijkl').ok,true,'sub-name change preserves item ID');
 assert.equal(groupFixture.call('bootstrap').data.products.find(p=>
  p.product_id===tiedProduct.data.entity.product_id).household_item_id,vegetable.household_item_id,
  'editing sub-name does not rewrite product ownership');
-assert.equal(groupFixture.call('item.create',{name:'醤油',category_id:5,sub_name:''},
+assert.equal(groupFixture.call('item.create',{name:'醤油'},
  'op-sub-seasoning-abcdefghijkl').ok,true,'seasoning category accepts items');
-const ordinary=groupFixture.call('item.create',{name:'ラップ',category_id:1,sub_name:''},
+const ordinary=groupFixture.call('item.create',{name:'ラップ'},
  'op-sub-ordinary-abcdefghijkl').data.entity;
 const groupRows=groupFixture.call('bootstrap').data.household_items;
-const mixedOrder=[ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id];
+const mixedOrder=[ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id,...groupRows.filter(x=>![ordinary.household_item_id,vegetable.household_item_id,garbage.household_item_id].includes(x.household_item_id)).map(x=>x.household_item_id)];
 const mixedReorder=groupFixture.call('item.reorder',{
- category_id:1,household_item_ids:mixedOrder,
+ household_item_ids:mixedOrder,
  versions:mixedOrder.map(itemId=>Number(groupRows.find(row=>row.household_item_id===itemId).version))
 },'op-sub-mixed-reorder-abcdefghijkl');
 assert.equal(mixedReorder.ok,true,'collapsed group members can be reordered alongside an ordinary item');
 const reordered=groupFixture.call('bootstrap').data.household_items;
 assert.deepEqual(mixedOrder.map(itemId=>Number(reordered.find(x=>x.household_item_id===itemId).sort_order)),
- [1,2,3],'reorder preserves complete child sequence including an ordinary item');
+ [1,2,3,4],'reorder preserves complete household sequence');
 
-const googleCode=api.replace(
-  "const KURASHI_AUTH_MODE = 'temporary-household';",
-  "const KURASHI_AUTH_MODE = 'google';");
-assert.notEqual(googleCode,api,'flag can be switched back');
-const signed=fixture(googleCode);
-assert.equal(signed.call('bootstrap').error.code,'UNAUTHORIZED','Google mode refuses no-token access');
-assert.equal(signed.call('bootstrap',{},null,'header.payload.signature').ok,true,'verified Google token still works');
-assert.equal(signed.db.users.length,2,'verified account is bound to household');
+assert.ok(!api.includes('kurashiAuthenticate_'),'unused Google authentication code is absent from v2 API');
 
-assert.ok(client.includes('authRequired=true'),'client supports auth restoration');
+assert.ok(!client.includes('authRequired'),'retired authentication mode is absent');
 assert.ok(client.includes("document.addEventListener('DOMContentLoaded'"),'automatic initial load');
 assert.ok(client.includes('kurashi-stock-operations-v1'),'durable IndexedDB queue');
 assert.ok(!app.includes('Googleログイン一時停止中'),'Temporary auth mode does not display obsolete login-paused guidance');
@@ -190,13 +252,13 @@ const mockFetch=async(url,options)=>{
  }
  return {ok:true,text:async()=>JSON.stringify(response)};
 };
-function appSession(idbFactory=factory){
+function appSession(idbFactory=factory,fetcher=mockFetch){
  const dom=new JSDOM('<!doctype html><html lang="ja"><head></head><body><div id="app"></div>'+pickerMarkup+'</body></html>',{
   url:'https://tokky0117.github.io/household-pwa/previews/preview-v46-clean-base/',
   runScripts:'outside-only',pretendToBeVisual:true
  });
  Object.defineProperty(dom.window,'indexedDB',{configurable:true,value:idbFactory});
- dom.window.fetch=mockFetch;dom.window.scrollTo=()=>{};
+ dom.window.fetch=fetcher;dom.window.scrollTo=()=>{};
  dom.window.HTMLElement.prototype.scrollIntoView=()=>{}; // supported by iOS Safari, absent in jsdom
  dom.window.console=console;
  dom.window.eval(packageCode);
@@ -278,6 +340,81 @@ async function waitFor(test,description){
  while(Date.now()<limit){if(test())return;await pause(12)}
  throw Error('Timeout: '+description);
 }
+
+ // Exercise retry from a device with a durable operation held by a server fault,
+ // and bootstrap recovery from a separate device without a pending local queue.
+{
+ const syncServer=fixture(api);
+ const seed=syncServer.call('item.create',{name:'同期検証'},'op-sync-retry-seed-123456789').data.entity;
+ let refuse=true;
+ const requests=[];
+ const fetcher=async(url,options)=>{
+  const req=JSON.parse(options.body);requests.push(req);
+  const data=refuse&&req.action==='item.update'
+   ?{ok:false,error:{code:'RECOVERY_CONFLICT',message:'保存途中の行内容が一致しません'}}
+   :syncServer.call(req.action,req.payload,req.operation_id,req.id_token);
+  return {ok:true,text:async()=>JSON.stringify(data)};
+ };
+ const phone=appSession(new IDBFactory(),fetcher);
+ try{
+  await waitFor(()=>phone.window.KurashiLive.state().loaded,'retry test initial snapshot');
+  await phone.window.KurashiLive.toggleStock(seed.household_item_id);
+  await waitFor(()=>phone.window.KurashiLive.state().blocked&&!phone.window.KurashiLive.state().syncing,'retry test durable hold');
+  assert.equal(phone.window.KurashiLive.state().canRetry,true);
+  const first=requests.find(x=>x.action==='item.update');
+  assert.ok(first);
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  refuse=false;
+  await phone.window.KurashiLive.retry();
+  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'retry test queue drained');
+  const attempts=requests.filter(x=>x.action==='item.update');
+  assert.equal(attempts.length,2);
+  assert.deepEqual(attempts[1],attempts[0],'manual retry preserves operation ID and request payload');
+  assert.equal(syncServer.db.processed_operations.filter(r=>r[1]===first.operation_id).length,1);
+ }finally{phone.window.close()}
+ const another=syncServer.call('item.create',{name:'同期検証2'},'op-sync-retry-second-123456789').data.entity;
+ const old=syncServer.call('bootstrap').data.household_items;
+ const payload={household_item_ids:[another.household_item_id,seed.household_item_id],versions:[another,old.find(x=>x.household_item_id===seed.household_item_id)].map(x=>Number(x.version))};
+ syncServer.failItemWriteAfter(1);
+ assert.equal(syncServer.call('item.reorder',payload,'op-sync-retry-reorder-123456789').ok,false);
+ const beforeActions=requests.length;
+ const second=appSession(new IDBFactory(),fetcher);
+ try{
+  await waitFor(()=>second.window.KurashiLive.state().loaded&&!second.window.KurashiLive.state().busy,'separate device automatically recovers server journal');
+  assert.ok(requests.slice(beforeActions).some(x=>x.action==='sync.recover'));
+  assert.equal(second.window.KurashiLive.state().queued,0);
+  assert.equal(syncServer.call('bootstrap').ok,true);
+ }finally{second.window.close()}
+}
+
+const v2Sent=[],v2Factory=new IDBFactory();
+const v2Fetch=async(url,options)=>{
+ const req=JSON.parse(options.body);v2Sent.push(req);
+ const response=v2.call(req.action,req.payload,req.operation_id,req.id_token,{schema_version:req.schema_version,client_schema_version:req.client_schema_version});
+ return {ok:true,text:async()=>JSON.stringify(response)};
+};
+const v2Session=appSession(v2Factory,v2Fetch);
+await waitFor(()=>v2Session.window.KurashiLive.state().loaded,'v2 bootstrap');
+const v2Local=await v2Session.window.KurashiLive.save('item.create',{name:'端末追加 ／ 試験'});
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 create queue drained');
+assert.deepEqual(v2Sent.find(req=>req.action==='item.create').payload,{name:'端末追加 ／ 試験'});
+const v2Saved=v2.call('bootstrap').data.household_items.find(x=>x.name==='端末追加 ／ 試験');
+assert.ok(v2Saved);
+await v2Session.window.KurashiLive.save('item.update',{household_item_id:v2Saved.household_item_id,name:'端末更新',version:v2Saved.version});
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 edit queue drained');
+assert.ok(v2.call('bootstrap').data.household_items.some(x=>x.name==='端末更新'));
+const v2Ids=v2.call('bootstrap').data.household_items.slice().reverse().map(x=>x.household_item_id);
+await v2Session.window.KurashiLive.reorderItems(v2Ids);
+await waitFor(()=>v2Session.window.KurashiLive.state().queued===0,'v2 reorder queue drained');
+assert.equal(Object.hasOwn(v2Sent.find(req=>req.action==='item.reorder').payload,'category_id'),false);
+assert.equal(v2Sent.find(req=>req.action==='item.reorder').schema_version,2);
+v2Session.window.close();
+const v2Restart=appSession(v2Factory,v2Fetch);
+await waitFor(()=>v2Restart.window.KurashiLive.state().loaded,'v2 IndexedDB reopen');
+assert.equal(v2Restart.window.KurashiLive.state().queued,0);
+v2Restart.window.close();
+console.log('Schema v2 client durable queue and IndexedDB reload: OK');
+
 async function openSavedEdit(session,description){
  session.window.document.querySelector('[data-act="recordEdit"]').click();
  await waitFor(()=>!!session.window.document.querySelector('#scanConfirmForm')||
@@ -444,10 +581,10 @@ assert.ok(liveSettings.querySelector('.settings-version-row'),
 
 // New item IDs can be referenced by edits/hides before the first GAS save.
 online=false;
-const draft=await c.window.KurashiLive.save('item.create',{name:'試作テスト品',category_id:1});
+const draft=await c.window.KurashiLive.save('item.create',{name:'試作テスト品'});
 assert.match(draft.household_item_id,/^local-/);
 await c.window.KurashiLive.save('item.update',{
- household_item_id:draft.household_item_id,name:'試作テスト品・更新',category_id:1,version:1
+ household_item_id:draft.household_item_id,name:'試作テスト品・更新',version:1
 });
 await c.window.KurashiLive.save('item.update',{
  household_item_id:draft.household_item_id,is_hidden:true,version:1
@@ -487,13 +624,13 @@ assert.equal(temp.call('bootstrap').data.household_items.find(x=>x.household_ite
 d.window.close();
 
 // GAS reorder: validation, version check, canonical order, and idempotency.
-const extraA=temp.call('item.create',{name:'パン',category_id:0},'op-reorder-create-a-abcdef12345');
-const extraB=temp.call('item.create',{name:'米',category_id:0},'op-reorder-create-b-abcdef12345');
+const extraA=temp.call('item.create',{name:'パン'},'op-reorder-create-a-abcdef12345');
+const extraB=temp.call('item.create',{name:'米'},'op-reorder-create-b-abcdef12345');
 assert.equal(extraA.ok,true);assert.equal(extraB.ok,true);
 const all=temp.call('bootstrap').data;
 const byId=new Map(all.household_items.map(x=>[x.household_item_id,x]));
 const order1=[extraB.data.entity.household_item_id,id,extraA.data.entity.household_item_id];
-const reorder1={category_id:0,household_item_ids:order1,
+const reorder1={household_item_ids:order1,
  versions:order1.map(id=>Number(byId.get(id).version))};
 const saved=temp.call('item.reorder',reorder1,'op-reorder-first-abcdef12345');
 assert.equal(saved.ok,true,'batch reorder committed');
@@ -556,7 +693,7 @@ assert.deepEqual(displayed(f),order2,'server reorder and PWA order agree after r
 // Response loss AFTER server completed the entire reorder: exact-ID replay.
 loseOneWriteResponse=true;
 const order3=[id,extraA.data.entity.household_item_id,extraB.data.entity.household_item_id];
-await f.window.KurashiLive.reorderItems(-1,order3);
+await f.window.KurashiLive.reorderItems(order3);
 await waitFor(()=>f.window.KurashiLive.state().queued===1 &&
  temp.call('bootstrap').data.household_items.find(x=>x.household_item_id===order3[0]).sort_order===1,
  'server committed reorder but response was dropped');
@@ -572,13 +709,12 @@ assert.equal(temp.db.processed_operations.length,beforeRetry,
 // GAS partial multi-row write: one row applied, next row failed. Exact same
 // operation ID resumes from prepared before/after journal without losing data.
 const interrupted=fixture(api);
-const x=interrupted.call('item.create',{name:'A',category_id:0},'op-partial-create-a-abcdef12345');
-const y=interrupted.call('item.create',{name:'B',category_id:0},'op-partial-create-b-abcdef12345');
-const z=interrupted.call('item.create',{name:'C',category_id:0},'op-partial-create-c-abcdef12345');
+const x=interrupted.call('item.create',{name:'A'},'op-partial-create-a-abcdef12345');
+const y=interrupted.call('item.create',{name:'B'},'op-partial-create-b-abcdef12345');
+const z=interrupted.call('item.create',{name:'C'},'op-partial-create-c-abcdef12345');
 assert.equal(x.ok,true);assert.equal(y.ok,true);assert.equal(z.ok,true);
 const reversed=[z.data.entity,y.data.entity,x.data.entity];
-const partialPayload={category_id:0,
- household_item_ids:reversed.map(e=>e.household_item_id),
+const partialPayload={household_item_ids:reversed.map(e=>e.household_item_id),
  versions:reversed.map(e=>Number(e.version))};
 interrupted.failItemWriteAfter(1);
 const broken=interrupted.call('item.reorder',partialPayload,'op-reorder-partial-abcdef12345');
@@ -592,6 +728,36 @@ assert.equal(interrupted.call('bootstrap').ok,true,'prepared journal is finalize
 assert.equal(interrupted.call('item.reorder',partialPayload,'op-reorder-partial-abcdef12345').ok,true,
  'repeated completed reorder is idempotent');
 g.window.close();
+
+// Recover without access to the originating device, using the stored request.
+const recoverServer=fixture(api);
+const ra=recoverServer.call('item.create',{name:'復旧A'},'op-recovery-a-123456789').data.entity;
+const rb=recoverServer.call('item.create',{name:'復旧B'},'op-recovery-b-123456789').data.entity;
+const rc=recoverServer.call('item.create',{name:'復旧C'},'op-recovery-c-123456789').data.entity;
+const recoverPayload={household_item_ids:[rc,rb,ra].map(x=>x.household_item_id),versions:[1,1,1]};
+const recoverId='op-recovery-reorder-123456789';
+recoverServer.failItemWriteAfter(1);
+assert.equal(recoverServer.call('item.reorder',recoverPayload,recoverId).ok,false);
+const journalIndex=recoverServer.db.processed_operations.findIndex(r=>r[1]===recoverId);
+const syncRecoveryTest_journalBefore=recoverServer.db.processed_operations[journalIndex].slice();
+assert.equal(JSON.parse(syncRecoveryTest_journalBefore[3]).status,'prepared');
+assert.deepEqual(JSON.parse(syncRecoveryTest_journalBefore[3]).recovery_payload,recoverPayload);
+const conflictRow=recoverServer.db.household_items.find(r=>r[0]===ra.household_item_id);
+const versionIndex=schemaV2.household_items.indexOf('version');
+const originalVersion=conflictRow[versionIndex];
+conflictRow[versionIndex]=999;
+const beforeConflict=JSON.stringify(recoverServer.db);
+assert.equal(recoverServer.call('sync.recover').error.code,'RECOVERY_CONFLICT');
+assert.equal(JSON.stringify(recoverServer.db),beforeConflict,'conflict leaves all rows unchanged');
+conflictRow[versionIndex]=originalVersion;
+assert.deepEqual(recoverServer.call('sync.recover'),{ok:true,data:{status:'ready',recovered:1}});
+assert.deepEqual(recoverServer.call('sync.recover'),{ok:true,data:{status:'ready',recovered:0}});
+assert.equal(recoverServer.call('bootstrap').ok,true);
+assert.equal(recoverServer.db.processed_operations[journalIndex][2],syncRecoveryTest_journalBefore[2]);
+assert.equal(JSON.parse(recoverServer.db.processed_operations[journalIndex][3]).status,'completed');
+assert.equal(recoverServer.call('item.reorder',recoverPayload,recoverId).ok,true,'originating device can acknowledge the same operation');
+assert.equal(recoverServer.db.change_log.filter(r=>r[0]===recoverId).length,1);
+assert.equal(recoverServer.call('sync.recover',{operation_id:recoverId}).error.code,'BAD_REQUEST');
 
 // UI form + hide + duplicate recovery all write to the same durable queue.
 let h=appSession();
@@ -652,14 +818,14 @@ await waitFor(()=>pendingCreate.window.KurashiLive.state().loaded,
  'pending-create reorder session bootstrapped');
 online=false;
 const fresh=await pendingCreate.window.KurashiLive.save('item.create',{
- name:'作成前並び替えテスト',category_id:0
+ name:'作成前並び替えテスト'
 });
 assert.match(fresh.household_item_id,/^local-/);
 const remaining=[...pendingCreate.window.document.querySelectorAll('.swipe-item[data-item-id]')]
  .filter(row=>row.dataset.itemId!==fresh.household_item_id)
  .map(row=>row.dataset.itemId);
 const wanted=[fresh.household_item_id,...remaining];
-await pendingCreate.window.KurashiLive.reorderItems(-1,wanted);
+await pendingCreate.window.KurashiLive.reorderItems(wanted);
 assert.equal(pendingCreate.window.KurashiLive.state().queued,2,
  'unsynced creation and reorder are two separately durable commands');
 assert.deepEqual(displayed(pendingCreate),wanted,
@@ -692,9 +858,9 @@ console.log('v46 UI forms + IndexedDB reorder + queued create/reorder + crash re
 // Product master: server-side validation, replay, optimistic offline queue,
 // temporary product-ID substitution, linkage, edit, and conflict recovery.
 const productFixture=fixture(api);
-const itA=productFixture.call('item.create',{name:'飲料',category_id:0},
+const itA=productFixture.call('item.create',{name:'飲料'},
  'op-product-item-a-abcdefghijklmnop').data.entity;
-const itB=productFixture.call('item.create',{name:'食品',category_id:0},
+const itB=productFixture.call('item.create',{name:'食品'},
  'op-product-item-b-abcdefghijklmnop').data.entity;
 const createProductPayload={name:'無糖茶',package_quantity:500,
  package_unit:'mL',household_item_id:itA.household_item_id};
@@ -739,7 +905,7 @@ await waitFor(()=>productSession.window.KurashiLive.state().loaded,
  'product queue ready');
 online=false;
 const localItem=await productSession.window.KurashiLive.save('item.create',
- {name:'仮ID商品用日用品',category_id:4});
+ {name:'仮ID商品用日用品'});
 const localProduct=await productSession.window.KurashiLive.save('product.create',
  {name:'テスト商品',package_quantity:3,package_unit:'本',
  household_item_id:localItem.household_item_id});
@@ -840,7 +1006,7 @@ console.log('v54: product API + durable offline queue + actual v46 create/edit/u
 
 // Product ordering uses the same transaction queue and idempotent GAS journal.
 const orderServer=fixture(api);
-const orderGroup=orderServer.call('item.create',{name:'商品並び替え',category_id:0},
+const orderGroup=orderServer.call('item.create',{name:'商品並び替え'},
  'op-product-order-group-abcdef12345').data.entity.household_item_id;
 const productCreate=(label)=>orderServer.call('product.create',{
  household_item_id:orderGroup,name:label,package_quantity:null,package_unit:null},
@@ -1028,7 +1194,7 @@ const unlinkShelfEdit=unlinkedShelfFixture.call('record.update',{
 },'op-update-shelf-no-product-abcdef12345');
 if(!unlinkShelfEdit.ok)console.error('SCHEMA_NAME_DEBUG_SHELF',JSON.stringify(unlinkShelfEdit));
 assert.equal(unlinkShelfEdit.ok,true,'Unlinked shelf remains editable');
-const itemForPrice=recordFixture.call('item.create',{name:'値札グループ',category_id:0},
+const itemForPrice=recordFixture.call('item.create',{name:'値札グループ'},
  'op-record-item-price-abcdef12345').data.entity;
 const productForPrice=recordFixture.call('product.create',{
  name:'値札商品',package_quantity:500,package_unit:'mL',
@@ -1047,6 +1213,18 @@ assert.equal(recordFixture.call('bootstrap').data.record_items.length,3);
 
 /* Multi-line record updates/deletes must preserve journal recovery and
  * remove the replaced rows from the active catalogue, including price data. */
+// Reproduce Apps Script getValues() returning real Date objects, including
+// a purchase date whose UTC day is one day earlier than its Japanese day.
+const coerceDateCells=(fixture,table)=>{
+ const rows=fixture.db[table],headers=rows[0];
+ for(const row of rows.slice(1))for(const key of ['record_date','created_at','updated_at','deleted_at']){
+  const j=headers.indexOf(key);if(j<0||!row[j]||typeof row[j]!=='string')continue;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(row[j]))row[j]=new Date(row[j]+'T00:00:00+09:00');
+  else if(/^\d{4}-\d{2}-\d{2}T/.test(row[j]))row[j]=new Date(row[j]);
+ }
+};
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
+assert.equal(recordFixture.call('bootstrap').data.records.find(r=>r.record_id===receiptSaved.data.record.record_id).record_date,'2026-10-14','JST purchase date survives Sheets Date coercion');
 const editPayload={record_id:receiptSaved.data.record.record_id,version:1,
  chain_id:newChainId,record_date:'2026-10-15',
  items:[{raw_name:'修正した商品',linked_product_id:productForPrice.product_id,
@@ -1057,6 +1235,7 @@ const partialUpdate=recordFixture.call('record.update',editPayload,
 assert.equal(partialUpdate.ok,false,'simulate crash after record parent write');
 assert.equal(recordFixture.call('bootstrap').error.code,'RECOVERY_REQUIRED',
  'unfinished receipt edit cannot expose partial new state');
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
 const editRecovered=recordFixture.call('record.update',editPayload,
  'op-record-update-retry-abcdefghijk');
 assert.equal(editRecovered.ok,true,'same edit ID completes existing prepared transaction');
@@ -1090,6 +1269,16 @@ assert.equal(recordFixture.db.receipt_name_mappings.filter(row=>
  row[2]===aliasInput.chain_id&&row[3]===aliasInput.raw_alias.normalize('NFKC').toLowerCase()).length,1,
  'same OCR alias is not inserted twice');
 const removePayload={record_id:receiptSaved.data.record.record_id,version:2};
+coerceDateCells(recordFixture,'records');coerceDateCells(recordFixture,'record_items');
+recordFixture.failRecordWriteAfter(0);
+assert.equal(recordFixture.call('record.delete',removePayload,'op-record-delete-abcdefghijk').ok,false);
+const deleteJournal=recordFixture.db.processed_operations.find(row=>row[1]==='op-record-delete-abcdefghijk');
+const oldPlan=JSON.parse(deleteJournal[3]);
+// Simulate the old deployed journal: the Date had been JSON-serialized as UTC.
+oldPlan.beforeRecord.record_date='2026-10-14T15:00:00.000Z';
+oldPlan.record.record_date=oldPlan.beforeRecord.record_date;
+deleteJournal[3]=JSON.stringify(oldPlan);
+assert.equal(recordFixture.call('bootstrap').error.code,'RECOVERY_REQUIRED');
 const deletedRecord=recordFixture.call('record.delete',removePayload,
  'op-record-delete-abcdefghijk');
 assert.equal(deletedRecord.ok,true);
@@ -1113,6 +1302,7 @@ assert.equal(interruptedRecord.call('record.create',crashPayload,
  'simulate failure after parent and first child');
 assert.equal(interruptedRecord.call('bootstrap').error.code,'RECOVERY_REQUIRED',
  'pending record journal prevents reading partly written rows');
+coerceDateCells(interruptedRecord,'records');coerceDateCells(interruptedRecord,'record_items');
 const repaired=interruptedRecord.call('record.create',crashPayload,
  'op-record-crash-parts-abcdef12345');
 assert.equal(repaired.ok,true,'exact request safely resumes incomplete record');
@@ -1643,7 +1833,7 @@ assert.equal(unnamedEdited.data.items[0].line_total_tax_included,300);
 assert.equal(unnamedEdited.data.items[0].non_ocr_name,'');
 assert.equal(unnamedFixture.call('bootstrap').data.receipt_name_mappings.length,0);
 
-const unnamedGroup=unnamedFixture.call('item.create',{name:'未命名価格比較テスト',category_id:0},
+const unnamedGroup=unnamedFixture.call('item.create',{name:'未命名価格比較テスト'},
  'op-unnamed-item-create-abcdef12345').data.entity.household_item_id;
 const unnamedProduct=unnamedFixture.call('product.create',{
  name:'金額が比較できる登録商品',household_item_id:unnamedGroup,
@@ -1764,9 +1954,9 @@ const bulkSaved=temp.call('record.create',{
  record_type:'receipt',chain_id:temp.call('bootstrap').data.retail_chains[0].chain_id,record_date:'2026-11-10',
  items:[
   {non_ocr_name:'一括候補明細 A',quantity:1,line_total_tax_included:101,
-   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new'},
+   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new',package_quantity_candidate:1440,package_unit_candidate:'g'},
   {non_ocr_name:'一括候補明細 B',quantity:1,line_total_tax_included:102,
-   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new'},
+   product_name_candidate:'一括新規商品テスト',candidate_match_type:'new',package_quantity_candidate:1440,package_unit_candidate:'g'},
   {non_ocr_name:'一括候補明細 C',quantity:1,line_total_tax_included:103,
    product_name_candidate:'一括既存商品テスト',candidate_match_type:'existing'},
   {non_ocr_name:'一括除外明細 D',quantity:1,line_total_tax_included:104,
@@ -1777,6 +1967,8 @@ const bulkSaved=temp.call('record.create',{
  ].map(line=>({raw_name:'',linked_product_id:null,...line}))
 },'op-bulk-new-receipt-abcdefghijklmn');
 assert.equal(bulkSaved.ok,true);
+assert.equal(bulkSaved.data.items[0].package_quantity_candidate,1440);
+assert.equal(bulkSaved.data.items[0].package_unit_candidate,'g');
 const bulkRecordId=bulkSaved.data.record.record_id;
 let bulkBatchSession=appSession(new IDBFactory());
 await waitFor(()=>bulkBatchSession.window.KurashiLive.state().loaded&&
@@ -1807,6 +1999,8 @@ const afterBulk=temp.call('bootstrap').data;
 assert.equal(afterBulk.products.filter(x=>x.name==='一括新規商品テスト').length,1,
  'two identical new ChatGPT suggestions create one product master');
 const createdBulkProduct=afterBulk.products.find(x=>x.name==='一括新規商品テスト');
+assert.equal(createdBulkProduct.package_quantity,1440,'AI capacity survives persisted receipt and bulk product registration');
+assert.equal(createdBulkProduct.package_unit,'g');
 const bulkLines=afterBulk.record_items.filter(x=>x.record_id===bulkRecordId)
  .sort((a,b)=>a.line_order-b.line_order);
 assert.equal(bulkLines[0].linked_product_id,createdBulkProduct.product_id);
@@ -1822,7 +2016,7 @@ console.log('stage4: explicit bulk confirmation, dedupe, ambiguous skip and mult
 
 /* COSTCO KitKat: receipt's printed spelling remains historical raw_name,
  * while the canonical master belongs to the household's "チョコ" item. */
-const chocCreated=temp.call('item.create',{name:'チョコ',category_id:0},
+const chocCreated=temp.call('item.create',{name:'チョコ'},
  'op-v61-chocolate-group-create-abcdefghijklmn');
 assert.equal(chocCreated.ok,true);
 const chocId=chocCreated.data.entity.household_item_id;
@@ -2653,7 +2847,7 @@ assert.equal(aliasUI.window.KurashiLive.state().queued,0,
 aliasUI.window.close();
 console.log('v86.1: OCR alias list, shared picker, IME, confirmation, unlink and history preservation OK');
 /* The preview receipt schema is intentionally compact. Master tables are retained. */
-assert.equal(Object.keys(schema).length,11,'unused receipt_rules sheet is absent');
+assert.equal(Object.keys(schema).length,9,'unused receipt_rules sheet is absent');
 for(const column of ['raw_name','category_id','price_eligible','inferred_name'])
  assert.ok(!schema.record_items.includes(column),'legacy receipt column removed: '+column);
 assert.ok(!schema.records.includes('raw_store_name'),'raw store name is removed');
@@ -3350,7 +3544,7 @@ await waitFor(()=>!purgePhone.window.KurashiLive.state().syncing,
 purgePhone.window.document.querySelector('[data-act="pendingOperationsReview"]').click();
 const staleReview=purgePhone.window.KurashiLive.pendingOperationReview();
 await purgePhone.window.KurashiLive.save('item.create',{
- name:'破棄前に追加された日用品',category_id:4
+ name:'破棄前に追加された日用品'
 });
 assert.equal(purgePhone.window.KurashiLive.state().queued,4);
 await assert.rejects(
