@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {IDBFactory} from 'fake-indexeddb';
 
@@ -153,6 +157,69 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
   assert.deepEqual((await idbTxn(e.db,'readonly','primary')).queue,e.source.queue);
  }finally{e.close()}
 }
+// Verify the actual production builder keeps the existing IndexedDB database,
+// drafts, correction cache and v1 snapshot intact through a v2 cutover.
+// A queued v1 request must never be transmitted to the v2 API.
+{
+ const dir=mkdtempSync(join(tmpdir(),'kurashi-prod-v2-client-'));
+ try{
+  const target=join(dir,'live-client.js');
+  const endpoint='https://script.google.com/macros/s/AKfycb'+'P'.repeat(52)+'/exec';
+  writeFileSync(target,client);
+  execFileSync(process.execPath,[fileURLToPath(new URL('../scripts/build-production.mjs',import.meta.url)),target],{
+   env:{...process.env,PROD_GAS_EXEC_URL:endpoint}
+  });
+  const production=readFileSync(target,'utf8');
+  for(const queued of [false,true]){
+   const dom=new JSDOM('<!doctype html><html><body></body></html>',{
+    url:'https://tokky0117.github.io/household-pwa/',runScripts:'outside-only'
+   });
+   const w=dom.window;
+   w.indexedDB=new IDBFactory();
+   const db=await open(w.indexedDB,'kurashi-stock-operations-production-v1');
+   const original={base:JSON.parse(JSON.stringify(converted)),queue:queued?[{
+    id:'op-existing-v1-delete-123456789',kind:'record-delete',targetId:'record1',
+    request:{action:'record.delete',payload:{record_id:'record1',version:2},operationId:'op-existing-v1-delete-123456789'}
+   }]:[],blocked:null,productIdMap:{},householdItemIdMap:{},recordIdMap:{},recordItemIdMap:{}};
+   const draft={date:'2026-11-14',items:[{productId:'product1',quantity:1}]};
+   const corrections={household_id:'h1',rows:[{chainId:'chain1',ocrName:'フクロ',productId:'product1'}]};
+   await idbTxn(db,'readwrite','primary',original);
+   await idbTxn(db,'readwrite','receipt-draft-1',draft);
+   await idbTxn(db,'readwrite','ocr-corrections-1',corrections);
+   let calls=[];
+   w.fetch=async(url,params)=>{
+    calls.push({url,body:JSON.parse(params.body)});
+    assert.equal(url,endpoint);
+    return {ok:true,text:async()=>JSON.stringify({ok:true,data:v2})};
+   };
+   try{
+    w.eval(production);
+    assert.equal(await w.KurashiLive.load(),!queued);
+    const until=Date.now()+3000;
+    while(queued&&!w.KurashiLive.state().blocked&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+    const saved=await idbTxn(db,'readonly','primary');
+    if(queued){
+     assert.equal(w.KurashiLive.state().blocked,true);
+     assert.equal(w.KurashiLive.state().canRetry,false);
+     assert.equal(await w.KurashiLive.retry(),false);
+     assert.deepEqual(saved.queue,original.queue);
+     assert.equal(calls.length,0,'legacy queue must not reach the v2 endpoint');
+    }else{
+     assert.ok(calls.length>0);
+     assert.ok(calls.every(x=>x.body.action==='bootstrap'&&x.body.client_schema_version===2));
+     assert.equal(saved.base.schema_version,2);
+     assert.equal(saved.base.household_items[0].household_item_id,'item1');
+     assert.equal(saved.base.record_items[0].linked_product_id,'product1');
+     assert.deepEqual(await idbTxn(db,'readonly','workspace-v1-backup-before-v2'),original);
+    }
+    assert.deepEqual(await idbTxn(db,'readonly','receipt-draft-1'),draft);
+    assert.deepEqual(await idbTxn(db,'readonly','ocr-corrections-1'),corrections);
+   }finally{db.close();w.close()}
+  }
+ }finally{rmSync(dir,{recursive:true,force:true})}
+}
+console.log('Production v1 to v2 client: database, draft, corrections, snapshot and pending request preserved');
+
 const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 // Keep the v94 release assertions intact; v99 is an isolated household-first
