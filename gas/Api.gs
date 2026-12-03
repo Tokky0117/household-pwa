@@ -118,8 +118,8 @@ function kurashiBook_() {
     kurashiFail_('SCHEMA_ERROR','旧シートが残っています');
   return book;
 }
-function kurashiSheet_(name,book) {
-  const headers=kurashiSchema_()[name],sheet=book.getSheetByName(name);
+function kurashiSheet_(name,book,schema=kurashiSchema_()) {
+  const headers=schema[name],sheet=book.getSheetByName(name);
   if(!headers||!sheet)kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
   // A schema change is an explicit owner-run migration, never an API side effect.
   if(sheet.getMaxColumns()<headers.length||sheet.getLastColumn()!==headers.length||
@@ -147,6 +147,9 @@ function kurashiCellValue_(table,key,value,book){
 }
 function kurashiRows_(name,book) {
   const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
+  return kurashiReadRows_(name,book,sheet,headers);
+}
+function kurashiReadRows_(name,book,sheet,headers) {
   const n=sheet.getLastRow()-1;
   if (n<=0) return [];
   return sheet.getRange(2,1,n,headers.length).getValues()
@@ -177,8 +180,8 @@ function kurashiReplace_(name,row,entry,book) {
 function kurashiPublic_(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
-function kurashiSequence_(hid,book) {
-  return kurashiRows_('change_log',book)
+function kurashiSequence_(hid,book,rows=kurashiRows_('change_log',book)) {
+  return rows
     .filter(x=>String(x.value.household_id)===hid)
     .reduce((n,x)=>Math.max(n,Number(x.value.sequence_no)||0),0);
 }
@@ -187,7 +190,14 @@ function kurashiBootstrap_(user) {
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(20000)) kurashiFail_('BUSY','読み込みが混み合っています');
   try {
-    const pending=kurashiRows_('processed_operations',book)
+    // Only reuse validated sheets and read snapshots within this locked bootstrap.
+    const schema=kurashiSchema_(),sheets=new Map();
+    const sheetFor=name=>{
+      if(!sheets.has(name))sheets.set(name,kurashiSheet_(name,book,schema));
+      return sheets.get(name);
+    };
+    const read=name=>kurashiReadRows_(name,book,sheetFor(name),schema[name]);
+    const pending=read('processed_operations')
       .filter(x=>String(x.value.household_id)===hid)
       .some(x=>{
         let state;
@@ -196,46 +206,32 @@ function kurashiBootstrap_(user) {
         return state.status==='prepared';
       });
     if (pending) kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    Object.keys(kurashiSchema_()).forEach(name=>kurashiSheet_(name,book));
-    // Workbook title is owner-managed. Bootstrap must never
-    // relabel an existing production workbook as a trial workbook.
+    Object.keys(schema).forEach(sheetFor);
+    const products=read('products').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
+    const chains=read('retail_chains').filter(x=>String(x.value.household_id)===hid);
+    const records=read('records').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
+    const own=new Set(products.map(x=>String(x.value.product_id)));
+    const chainIds=new Set(chains.map(x=>String(x.value.chain_id)));
+    const ownedIds=new Set(records.map(x=>String(x.value.record_id)));
     return {
       household_id:hid,
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
       schema_version:2,
       supported_schema_versions:[2],
-      household_items:kurashiRows_('household_items',book)
+      household_items:read('household_items')
         .filter(x=>String(x.value.household_id)===hid)
         .map(x=>kurashiPublic_(x.value)),
-      products:kurashiRows_('products',book)
-        .filter(x=>String(x.value.household_id)===hid && !x.value.deleted_at)
+      products:products.map(x=>kurashiPublic_(x.value)),
+      retail_chains:chains.map(x=>kurashiPublic_(x.value)),
+      receipt_name_mappings:read('receipt_name_mappings').filter(x=>
+        chainIds.has(String(x.value.chain_id))&&
+        (!x.value.auto_match_product_id||own.has(String(x.value.auto_match_product_id))))
         .map(x=>kurashiPublic_(x.value)),
-      retail_chains:kurashiRows_('retail_chains',book)
-        .filter(x=>String(x.value.household_id)===hid)
+      records:records.map(x=>kurashiPublic_(x.value)),
+      record_items:read('record_items').filter(x=>
+        ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at)
         .map(x=>kurashiPublic_(x.value)),
-      receipt_name_mappings:(function(){
-        const own=new Set(kurashiRows_('products',book).filter(x=>
-          String(x.value.household_id)===hid&&!x.value.deleted_at)
-          .map(x=>String(x.value.product_id)));
-        const chainIds=new Set(kurashiRows_('retail_chains',book).filter(x=>
-          String(x.value.household_id)===hid).map(x=>String(x.value.chain_id)));
-        return kurashiRows_('receipt_name_mappings',book).filter(x=>
-          chainIds.has(String(x.value.chain_id))&&
-          (!x.value.auto_match_product_id||own.has(String(x.value.auto_match_product_id))))
-          .map(x=>kurashiPublic_(x.value));
-      })(),
-      records:kurashiRows_('records',book)
-        .filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at)
-        .map(x=>kurashiPublic_(x.value)),
-      record_items:(function(){
-        const ownedIds=new Set(kurashiRows_('records',book).filter(x=>
-          String(x.value.household_id)===hid&&!x.value.deleted_at)
-          .map(x=>String(x.value.record_id)));
-        return kurashiRows_('record_items',book).filter(x=>
-          ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at)
-          .map(x=>kurashiPublic_(x.value));
-      })(),
-      sequence_no:kurashiSequence_(hid,book)
+      sequence_no:kurashiSequence_(hid,book,read('change_log'))
     };
   } finally {
     lock.releaseLock();
