@@ -3101,6 +3101,11 @@ assert.equal(flowForm.querySelector('.ui-picker-value').textContent,'新しい�
  'receipt review shows new store without adding a second visible field');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
+assert.equal(storeSheet.querySelector('#store-picker-search').value,'新しい店舗登録動作テスト',
+ 'the pending store name is retained when reopening the unified picker');
+storeSheet.querySelector('[data-search-clear="store-picker-search"]').click();
+assert.ok(storeSheet.querySelector('.store-picker-results [data-ui-choice]'),
+ 'clearing the pending name restores the registered store list');
 storeSheet.querySelector('.store-picker-results [data-ui-choice]').click();
 flowForm=reviewFlow.window.document.getElementById('scanConfirmForm');
 assert.notEqual(flowForm.querySelector('#scan-chain').value,'__new__',
