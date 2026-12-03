@@ -17,8 +17,15 @@ const shellPaths=new Set(ASSETS.map(path=>absolute(path).pathname));
 const indexUrl=absolute('./index.html').href;
 self.addEventListener('install',event=>{
  event.waitUntil(caches.open(SCOPED_CACHE)
-  .then(cache=>cache.addAll(precache.map(url=>new Request(url,{cache:'reload'}))))
-  .then(()=>self.skipWaiting()));
+  .then(async cache=>{
+   await cache.addAll(precache.map(url=>new Request(url,{cache:'reload'})));
+   // A worker can arrive before its HTML has propagated to the same edge.
+   // Refuse activation until every versioned entry in HTML matches this worker.
+   const page=await cache.match(indexUrl);
+   const html=page&&await page.text();
+   if(!html||[...immutable].some(url=>!html.includes(new URL(url).pathname.slice(scope.pathname.length)+'?v='+SHELL_REVISION+'"')))
+    throw Error('SHELL_REVISION_MISMATCH');
+  }).then(()=>self.skipWaiting()));
 });
 self.addEventListener('activate',event=>{
  event.waitUntil(caches.keys().then(keys=>Promise.all(keys

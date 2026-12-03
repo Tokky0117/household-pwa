@@ -754,7 +754,7 @@ assert.match(source,/picker\.value='';[^]*?picker\.click\(\);/,
 const indexHtml=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const previewWorkflow=readFileSync(new URL('../.github/workflows/pages-previews.yml',import.meta.url),'utf8');
 const serviceWorker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
-assert.ok(indexHtml.includes('src="receipt-validation.js?v=71-p2"'),
+assert.match(indexHtml,/src="receipt-validation\.js\?v=[^"]+"/,
  'P2 validator is loaded before app entry on the iPhone preview');
 assert.ok(indexHtml.indexOf('src="receipt-validation.js')<indexHtml.indexOf('src="app.js'),
  'P2 validator initializes before app.js');

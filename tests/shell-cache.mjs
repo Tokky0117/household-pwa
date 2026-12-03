@@ -6,7 +6,7 @@ async function test(source,html){
  const scope='https://example.test/household-pwa/';
  const callbacks={},stores=new Map(),network=[];
  const requestUrl=r=>typeof r==='string'?r:r.url;
- const response=(name,ok=true)=>({name,ok,clone(){return response(name,ok)}});
+ const response=(name,ok=true)=>({name,ok,async text(){return staleInstall?html.replaceAll(revision,'stale'):html},clone(){return response(name,ok)}});
  const cacheFor=name=>{
    if(!stores.has(name))stores.set(name,new Map());
    const m=stores.get(name);
@@ -14,9 +14,9 @@ async function test(source,html){
      async match(r){return m.get(requestUrl(r))},async put(r,v){m.set(requestUrl(r),v)}};
  };
  const caches={async open(n){return cacheFor(n)},async keys(){return [...stores.keys()]},async delete(n){return stores.delete(n)}};
- let offline=false,failedHttp=false,claimed=false;
+ let offline=false,failedHttp=false,claimed=false,staleInstall=true,skipped=false;
  const self={registration:{scope},location:{origin:'https://example.test'},
-   addEventListener(n,fn){callbacks[n]=fn},async skipWaiting(){},clients:{async claim(){claimed=true}}};
+   addEventListener(n,fn){callbacks[n]=fn},async skipWaiting(){skipped=true},clients:{async claim(){claimed=true}}};
  const fetch=async(r,opt)=>{network.push({url:requestUrl(r),cache:opt?.cache});if(offline)throw Error('OFFLINE');return response('network:'+requestUrl(r),!failedHttp)};
  class Request{constructor(url,options={}){this.url=url;this.method='GET';this.cache=options.cache}}
  const Response={error:()=>response('error',false)};
@@ -29,7 +29,10 @@ async function test(source,html){
  const prefix='kurashi-scope-'+encodeURIComponent('/household-pwa/')+'-';
  const other='kurashi-scope-'+encodeURIComponent('/household-pwa/previews/test/')+'-old';
  await caches.open(prefix+'old');await caches.open(other);
- await lifecycle('install');await lifecycle('activate');
+ await assert.rejects(lifecycle('install'),/SHELL_REVISION_MISMATCH/);
+ assert.equal(skipped,false);assert.equal(stores.has(prefix+'old'),true);
+ staleInstall=false;
+ await lifecycle('install');assert.equal(skipped,true);await lifecycle('activate');
  assert.ok(claimed);assert.equal(stores.has(prefix+'old'),false);assert.equal(stores.has(other),true);
  const assets=[...html.matchAll(/(?:src|href)="([^"]+\?v=[^"]+)"/g)].map(m=>m[1]);
  assert.equal(assets.length,8);
