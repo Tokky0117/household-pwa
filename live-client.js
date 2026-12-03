@@ -394,7 +394,7 @@
   return dbPromise;
  }
  // Text-only receipt draft: separate key in the EXISTING IndexedDB object store.
- // No image, full OCR, membership details or payment data is retained.
+ // Structured draft has no image or full transcript. Recovery photos use a separate key.
  async function saveReceiptDraft(draft){
   await boot();
   const db=await openDatabase(),hid=workspace.base?.household_id||'';
@@ -404,7 +404,7 @@
     const serialized=JSON.stringify(canonicalReceiptDraft(draft));
     if(serialized.length>150000){reject(Error('下書きが大きすぎます'));return;}
     st.put({household_id:hid,draft:JSON.parse(serialized)},RECEIPT_DRAFT_KEY);
-   }else st.delete(RECEIPT_DRAFT_KEY);
+   }else{st.delete(RECEIPT_DRAFT_KEY);st.delete(SCAN_PHOTOS_KEY);}
    tx.oncomplete=()=>resolve(true);
    tx.onerror=()=>reject(tx.error||Error('下書きを保存できません'));
    tx.onabort=()=>reject(tx.error||Error('下書きを保存できません'));

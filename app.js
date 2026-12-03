@@ -201,7 +201,7 @@ let items=load(),tab='items',page='list',selected=null,query='',onlyOut=false,me
 let productCreateOrigin='productPick';
 let pendingDrag=null,activeDrag=null,suppressClick=false,dragScrollFrame=null,syncRenderDeferred=false;
 const app=document.getElementById('app');
-// Native iPhone chooser: Photo Library, Take Photo, or Files. Photos stay in memory.
+// Native chooser: photos are temporarily recoverable in device-only storage.
 let scanPhotos=[],scanIndex=0,scanBusy=false,scanDraft=null,scanStatus='',scanAiChanges=[],scanAssistMessage='',scanToken=0,scanError='',scanReadFailed=false,scanNewStoreMode=false,scanReturnScrollY=null;
 const scanPhotoUrls=new Map(); // Memory-only thumbnails; never persisted.
 function scanThumbnail(file){if(scanPhotoUrls.has(file))return scanPhotoUrls.get(file);const create=window.URL?.createObjectURL;if(typeof create!=='function')return '';const url=create.call(window.URL,file);scanPhotoUrls.set(file,url);return url;}
@@ -286,7 +286,7 @@ function normalizedOcrItemName(item){
 function resetScan({keepDraft=false}={}){
  scanToken++;clearTimeout(scanResumeTimer);scanWasHidden=false;scanResumeStalled=false;scanRecoverySaved=false;closeScanViewer();clearScanThumbnails();scanPhotos=[];scanIndex=0;scanBusy=false;scanStatus='';scanAiChanges=[];scanAssistMessage='';scanError='';scanReadFailed=false;
  
- if(!keepDraft){scanDraft=null;scanNewStoreMode=false;scanReturnScrollY=null;saveScanPhotos([]);return saveScanDraft();}
+ if(!keepDraft){scanDraft=null;scanNewStoreMode=false;scanReturnScrollY=null;scanPhotoRecoveryAvailable=false;return saveScanDraft();}
  return Promise.resolve();
 }
 
@@ -3039,6 +3039,7 @@ function productSavePayload(name,packageValue,product=null,householdItemId=null)
 }
 function submitScanProduct(form,d){
   const name=String(d.get('name')||'').trim();
+  if(unresolvedPackageConflict(form,name)){fieldNotice(form,'内容量候補を確認して入力してください','scan-product-quantity');return;}
   const packageValue=productPackageValues(d);
   if(!validProductName(name)){
    fieldNotice(form,'登録商品名を80文字以内で入力してください','scan-product-name');return;

@@ -1721,6 +1721,29 @@ assert.equal(resumedForm.querySelector('#scan-count-warning').hidden,true,
 await resumedScan.window.KurashiLive.saveReceiptDraft(null);
 resumedScan.window.close();
 
+// Independent recovery session: a closed document can reopen its selected
+// photo without sending photo bytes to GAS or creating a structured draft.
+const photoDb=new IDBFactory();
+let photoSeed=appSession(photoDb);
+await waitFor(()=>photoSeed.window.KurashiLive.state().loaded,'photo recovery household');
+const recoveryFile=new photoSeed.window.File(['local-photo-test'],'receipt-recovery.png',{type:'image/png'});
+await photoSeed.window.KurashiLive.saveReceiptScanPhotos([recoveryFile]);
+assert.equal(await photoSeed.window.KurashiLive.loadReceiptDraft(),null);
+photoSeed.window.close();
+const photoRestart=appSession(photoDb);
+await waitFor(()=>photoRestart.window.KurashiLive.state().loaded,'photo restart household');
+photoRestart.window.document.querySelector('[data-tab="receipt"]').click();
+await waitFor(()=>!!photoRestart.window.document.querySelector('[data-act="resumeScanDraft"]'),'photo-only recovery row');
+photoRestart.window.document.querySelector('[data-act="resumeScanDraft"]').click();
+await waitFor(()=>!!photoRestart.window.document.querySelector('[data-act="scanStart"]'),'restored scan retry action');
+assert.equal(photoRestart.window.document.querySelectorAll('.scan-photo-tile').length,1);
+assert.equal((await photoRestart.window.KurashiLive.loadReceiptScanPhotos())[0].size,recoveryFile.size);
+photoRestart.window.document.querySelector('[data-act="back"]').click();
+await pause(100);
+assert.equal((await photoRestart.window.KurashiLive.loadReceiptScanPhotos()).length,0,'discard deletes local photo recovery');
+photoRestart.window.close();
+console.log('Local-only photo recovery and discard OK');
+
 console.log('v59: PaddleOCR main entry, original queue, budget placeholder: OK');
 
 
