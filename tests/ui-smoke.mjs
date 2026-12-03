@@ -767,7 +767,7 @@ assert.ok(serviceWorker.includes("'./receipt-review-model.js'"),
 assert.ok(serviceWorker.includes("'./receipt-validation.js'"),
  'P2 offline cache preloads the shared validation script');
 assert.ok(serviceWorker.includes('name.startsWith(SCOPE_CACHE_PREFIX)')&&
- serviceWorker.includes("cache.match(event.request,{ignoreSearch:true})"),
+ serviceWorker.includes("cache.match(url.href)")&&serviceWorker.includes("SHELL_REVISION"),
  'Production and preview cache cleanup is scope-specific; versioned scripts remain available offline');
 assert.ok(previewWorkflow.includes('copy_site refs/remotes/origin/main _site')&&
  previewWorkflow.includes('node scripts/build-production.mjs "_site/live-client.js"')&&

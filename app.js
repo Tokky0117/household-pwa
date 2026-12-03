@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.46';
+const APP_VERSION='0.99.48';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -3932,7 +3932,7 @@ app.addEventListener('touchend',e=>{
   say(ok?'最新の状態に更新しました':'更新できませんでした。接続状態をご確認ください'));
 },{passive:true});
 app.addEventListener('touchcancel',()=>{pullToRefresh=null},{passive:true});
-if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>reg.update()).catch(()=>{});
 
 // Long-press ordering applies to item groups and registered products.
 function syncRenderBlocked(){return !!(pendingDrag||activeDrag||dialog||app.querySelector('.sheet-back')||['add','edit','productEdit','productPick','productCreate','masterProductEdit','masterProductNew','storeMasterEdit','scanProduct','recordProduct','recordScan','recordChatGpt','scanExistingProduct'].includes(page));}
