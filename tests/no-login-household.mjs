@@ -1350,10 +1350,9 @@ let recordStoreSheet=recordUI.window.document.querySelector('.store-picker-overl
 assert.ok(recordStoreSheet,'manual receipt opens a single shared store selection sheet');
 assert.equal(recordUI.window.document.body.style.position,'fixed',
  'Store picker locks a full-page editor while it is open');
-assert.ok(recordStoreSheet.querySelector('.store-picker-create>.tertiary>span'),
- 'new store uses the common tertiary action');
-recordStoreSheet.querySelector('[data-act="storePickerShowNew"]').click();
-recordStoreSheet.querySelector('#store-picker-new-name').value='アプリ実機試験用チェーン';
+assert.ok(recordStoreSheet.querySelector('#storePickerNewForm .formactions>.primary'),
+ 'new store uses the common registration action');
+recordStoreSheet.querySelector('#store-picker-search').value='アプリ実機試験用チェーン';
 recordStoreSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.equal(recordForm.querySelector('[name="chain_name"]').value,'アプリ実機試験用チェーン',
@@ -3036,7 +3035,7 @@ assert.equal(storeSheet.querySelectorAll('.store-picker-results .ui-menu-item').
 assert.ok(storeSheet.querySelector('.store-picker-results .ui-choice-row'),
  'store candidates use the common selection-row UI');
 let storeSearch=storeSheet.querySelector('#store-picker-search');
-assert.ok(storeSearch?.closest('.ui-search'),'store search uses shared search field');
+assert.ok(storeSearch?.closest('.ui-text-input'),'store search uses shared search field');
 storeSearch.value='該当しない店舗名xyz';
 storeSearch.dispatchEvent(new reviewFlow.window.Event('input',{bubbles:true}));
 assert.equal(storeSheet.querySelectorAll('.store-picker-results [data-ui-choice]').length,0,
@@ -3060,14 +3059,13 @@ assert.equal(flowForm.querySelector('#scan-chain').value,differentStore.dataset.
  'chosen retailer remains in receipt FormData');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
-storeSheet.querySelector('[data-act="storePickerShowNew"]').click();
 assert.ok(storeSheet.querySelector('#storePickerNewForm'),
  'new retailer form reuses common form field inside the half sheet');
 assert.ok(storeSheet.querySelector('#storePickerNewForm>.formfield>.ui-text-input>input'),
  'the new store form uses one full-width shared form field');
-assert.ok(storeSheet.querySelector('#storePickerNewForm>.primary>span')?.textContent.includes('この店舗名で決定'),
+assert.ok(storeSheet.querySelector('#storePickerNewForm .formactions>.primary>span')?.textContent.includes('新しい店舗を登録'),
  'new store confirmation uses a common primary action builder');
-let newStoreInput=storeSheet.querySelector('#store-picker-new-name');
+let newStoreInput=storeSheet.querySelector('#store-picker-search');
 storeSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new reviewFlow.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.ok(newStoreInput.closest('.formfield').classList.contains('ui-field-error'),
@@ -3077,8 +3075,10 @@ storeSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new reviewFlow.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.match(storeSheet.querySelector('[data-field-hint="store_name"]').textContent,
  /登録済み店舗を選択/,'duplicate retailer names are rejected in the new-store sheet');
-storeSheet.querySelector('[data-act="storePickerShowList"]').click();
-assert.ok(storeSheet.querySelector('#store-picker-search'),'back to existing retail_chains without committing new');
+newStoreInput.dispatchEvent(new reviewFlow.window.Event('input',{bubbles:true}));
+assert.ok(storeSheet.querySelector('#store-picker-results .ui-choice-row'),'matching retailer remains selectable without switching screens');
+storeSheet.querySelector('[data-search-clear="store-picker-search"]').click();
+assert.equal(newStoreInput.value,'','clear uses the same native input');
 storeSheet.querySelector('.sheet-close').click();
 flowForm=reviewFlow.window.document.getElementById('scanConfirmForm');
 assert.equal(flowForm.querySelector('#scan-chain').value,differentStore.dataset.uiChoice,
@@ -3087,8 +3087,7 @@ assert.equal(flowForm.querySelector('[name="date"]').value,'',
  'store picker does not restore an invalid date');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
-storeSheet.querySelector('[data-act="storePickerShowNew"]').click();
-newStoreInput=storeSheet.querySelector('#store-picker-new-name');
+newStoreInput=storeSheet.querySelector('#store-picker-search');
 assert.equal(newStoreInput.value,'','cancelled new-store text is not resurrected');
 newStoreInput.value='新しい店舗登録動作テスト';
 storeSheet.querySelector('#storePickerNewForm').dispatchEvent(

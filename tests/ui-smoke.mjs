@@ -250,7 +250,7 @@ const masterEditPage=ui.masterProductEditorView();
 assert.ok(masterEditPage.includes('おいしい牛乳')&&!masterEditPage.includes('name="group"')&&ui.masterProductRows().includes('data-act="receiptHouseholdLink"'),'Household setup is accessible from master list');
 const masterSheet=ui.masterGroupPickerView();
 assert.ok(masterSheet.includes('class="sheet-back master-group-picker-overlay"')&&
- masterSheet.includes('class="half-sheet editor-sheet master-group-picker-modal"')&&
+ masterSheet.includes('class="half-sheet editor-sheet product-registration-sheet master-group-picker-modal"')&&
  masterSheet.includes('id="master-group-search"')&&
  masterSheet.includes('data-search-clear="master-group-search"')&&
  masterSheet.includes('data-ui-choice=""')&&masterSheet.includes('data-ui-choice="demo-1"'),
@@ -1208,13 +1208,12 @@ assert.ok(source.includes("function syncSheetScrollLock()")&&
  source.includes("body.style.position=saved.position")&&
  css.includes('overscroll-behavior: none;'),
  'all shared half sheets lock and restore iOS background scroll');
-const newStoreSheet=source.slice(source.indexOf("function storePickerBody()"),source.indexOf("function storePickerView()"));
-assert.ok(newStoreSheet.includes("UI.formField({id:'store-picker-new-name'")&&
- newStoreSheet.includes("UI.button({label:'この店舗名で決定'")&&
- newStoreSheet.includes("label:'新しい店舗を追加',variant:'tertiary'")&&
- css.includes('#storePickerNewForm>.formfield>.ui-text-input{width:100%;min-width:0;max-width:100%}')&&
- !css.includes('.store-picker-results>.ui-menu{'),
- 'new-store input is full-width; actions and selectable rows use common UI rather than menu overrides');
+const newStoreSheet=source.slice(source.indexOf("function storePickerView()"),source.indexOf("// Shared overlay lifecycle"));
+assert.ok(newStoreSheet.includes("registrationNameField({id:'store-picker-search'")&&
+ newStoreSheet.includes("submitLabel:'新しい店舗を登録'")&&
+ newStoreSheet.includes("productFullEditor(")&&
+ !source.includes("function showStorePickerMode("),
+ 'store search and registration share one input and editor');
 // A growing retailer master must not silently truncate the searchable list.
 const shopMaster=ui.catalogue().chains;
 const oldCount=shopMaster.length;
@@ -2134,7 +2133,7 @@ assert.ok(source.includes('レシート記載額')&&!source.includes(' ／ 差�
 assert.ok(!source.includes('支店名を追加（任意）')&&
  source.includes("function storePickerView()")&&
  source.includes("variant:'store-picker-modal'")&&
- source.includes("UI.searchField({id:'store-picker-search'")&&
+ source.includes("registrationNameField({id:'store-picker-search'")&&
  source.includes("UI.choiceRow({")&&
  !source.includes("UI.actions({label:'店舗一覧'")&&
  source.includes("storePickerNewForm"),

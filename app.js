@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.49';
+const APP_VERSION='0.99.50';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -209,7 +209,7 @@ function releaseScanThumbnail(file){const url=scanPhotoUrls.get(file);if(!url)re
 function clearScanThumbnails(){for(const f of scanPhotoUrls.keys())releaseScanThumbnail(f)}
 let scanRuntime=null,scanDraftAvailable=false,scanDraftKind='receipt',scanDraftWrites=Promise.resolve(),recordStartPending=false,chatGptError='',recordDetailId=null,scanProductRow=null;
 let scanExistingQuery='',recordDetailOrigin='list';
-let storePickerTarget=null,storePickerQuery='',storePickerNewMode=false;
+let storePickerTarget=null,storePickerQuery='';
 let recordProductItemId=null,recordProductQuery='',recordProductSaving=false,recordBulkSaving=false;
 function saveScanDraft(){
  if(!liveMode||!window.KurashiLive?.saveReceiptDraft)return;
@@ -536,27 +536,12 @@ function storePickerChoices(){
   title:storeDisplayName(c.name),choice:c.id,selected:c.id===selected
  })).join('');
 }
-function storePickerBody(){
- if(storePickerNewMode)return `<form id="storePickerNewForm" novalidate>
-  ${UI.formField({id:'store-picker-new-name',name:'store_name',label:'新しい店舗名',
-   value:storePickerTarget==='scan'&&scanNewStoreMode?scanDraft?.chainName||'':'',
-   maxlength:80,required:true,placeholder:'店舗名を入力',hint:true})}
-  ${UI.button({label:'この店舗名で決定',variant:'primary',type:'submit'})}
-  ${UI.textAction({label:'登録済み店舗から選ぶ',action:'storePickerShowList',arrow:false})}
- </form>`;
- return `<div class="store-picker-content">
-  <div class="store-picker-search">${UI.searchField({id:'store-picker-search',
-   label:'店舗名を検索',placeholder:'店舗名を検索',value:storePickerQuery})}</div>
-  ${liveMode?`<div class="store-picker-create">${UI.button({
-   label:'新しい店舗を追加',variant:'tertiary',action:'storePickerShowNew',icon:'plus'
-  })}</div>`:''}
-  <div class="store-picker-results" id="store-picker-results">${storePickerChoices()}</div>
- </div>`;
-}
 function storePickerView(){
- return UI.sheet({title:storePickerNewMode?'新しい店舗':'店舗を選択',
-  variant:'store-picker-modal',backdropClass:'store-picker-overlay',
-  body:storePickerBody()});
+ return productFullEditor({title:'店舗を設定',formId:'storePickerNewForm',
+  fields:registrationNameField({id:'store-picker-search',name:'store_name',label:'店舗名',value:storePickerQuery})+
+   candidateSection('store-picker-results',storePickerChoices(),'store-picker-results'),
+  submitLabel:'新しい店舗を登録',disabled:!liveMode,variant:'store-picker-modal',
+  backdropClass:'store-picker-overlay',novalidate:true});
 }
 // Shared overlay lifecycle for pickers inserted into the existing screen.
  // Keep state reset before scroll/viewport sync and preserve each close policy.
@@ -578,22 +563,13 @@ function openStorePicker(){
  storePickerTarget=page==='recordScan'?'scan':null;
  if(!storePickerTarget)return;
  if(storePickerTarget==='scan')syncScanReview();
- storePickerQuery='';storePickerNewMode=false;
- openPickerOverlay(storePickerView);
+ storePickerQuery=scanNewStoreMode?scanDraft?.chainName||'':'';
+ openPickerOverlay(storePickerView,{viewport:true});
 }
 function closeStorePicker(){
  closePickerOverlay('.store-picker-overlay',()=>{
-  storePickerTarget=null;storePickerQuery='';storePickerNewMode=false;
- });
-}
-function showStorePickerMode(newMode){
- if(!storePickerTarget)return;
- storePickerNewMode=newMode;
- const sheet=app.querySelector('.store-picker-modal');
- if(!sheet)return;
- sheet.querySelector('.sheet-head h2').textContent=newMode?'新しい店舗':'店舗を選択';
- sheet.querySelector('.sheet-body').innerHTML=storePickerBody();
- if(newMode)sheet.querySelector('#store-picker-new-name')?.focus({preventScroll:true});
+  storePickerTarget=null;storePickerQuery='';
+ },{viewport:true,flush:true});
 }
 function chooseStoreFromPicker(chainId,chainName=''){
  const target=storePickerTarget;
@@ -1853,8 +1829,11 @@ function pickerResults(){
    ariaLabel:p.name+'を選択',endLabel:existing?'登録済み':''});
  }).join('');
 }
+function registrationNameField({id,name='name',label,value=''}){
+ return UI.formField({id,name,label,value,required:true,maxlength:80,placeholder:label+'を入力',hint:true,fieldClass:'product-name-field'});
+}
 function productRegistrationFields({name='',nameId,quantityId,unitId,product=null,candidates='',suggestion=null}){
- return UI.formField({id:nameId,name:'name',label:'商品名',value:name,required:true,maxlength:80,placeholder:'商品名を入力',hint:true,fieldClass:'product-name-field'})+
+ return registrationNameField({id:nameId,label:'商品名',value:name})+
  candidates+productPackageFields({name,quantityId,unitId,quantity:product?.packageQuantity??null,unit:product?.packageUnit||null,editing:!!product,suggestion});
 }
 function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=SEARCH_LIMITS.masterRegistration}={}){
@@ -1862,11 +1841,11 @@ function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=
  const rows=pool.filter(p=>p.id!==exclude).map(p=>UI.choiceRow({title:productTitle(p),subtitle:productHouseholdStatus(p),action,productId:p.id,className:choice?'scan-existing-option':''})).join('');
  return rows?'<h3 class="registration-candidate-heading">登録済みの商品候補</h3>'+rows:'';
 }
-function candidateSection(id,rows){
- return '<div id="'+esc(id)+'" class="registration-candidates">'+rows+'</div>';
+function candidateSection(id,rows,className=''){
+ return '<div id="'+esc(id)+'" class="registration-candidates'+(className?' '+esc(className):'')+'">'+rows+'</div>';
 }
-function productFullEditor({title,subtitle='',formId,fields,submitLabel='登録する',extra='',disabled=false}){
- return UI.sheet({title,subtitle,variant:'editor-sheet product-registration-sheet',backdropClass:'product-registration-overlay',body:'<div class="product-registration-page"><form id="'+esc(formId)+'">'+fields+'<div class="formactions">'+UI.button({label:submitLabel,variant:'primary',type:'submit',disabled})+'</div></form>'+extra+'</div>'});
+function productFullEditor({title,subtitle='',formId,fields,submitLabel='登録する',extra='',disabled=false,variant='',backdropClass='product-registration-overlay',novalidate=false,action=''}){
+ return UI.sheet({title,subtitle,variant:'editor-sheet product-registration-sheet'+(variant?' '+variant:''),backdropClass,body:'<div class="product-registration-page"><form id="'+esc(formId)+'"'+(novalidate?' novalidate':'')+'>'+fields+'<div class="formactions">'+UI.button({label:submitLabel,variant:'primary',type:action?'button':'submit',action,disabled})+'</div></form>'+extra+'</div>'});
 }
 function pickerView(){return productCreateView(true);}
 function productCreateView(registering=false){
@@ -1997,13 +1976,11 @@ function masterGroupPickerRows(){
  })).join('')||'<p class="hint">該当する日用品はありません</p>';
 }
 function masterGroupPickerView(){
- return UI.sheet({title:'日用品に設定',variant:'editor-sheet master-group-picker-modal',
-  backdropClass:'master-group-picker-overlay',
-  body:'<div class="master-group-picker-content"><div class="master-group-picker-search">'+
-   UI.searchField({id:'master-group-search',label:'日用品を検索',
-    placeholder:'日用品を検索',value:masterGroupQuery})+
-   '</div><div class="master-group-picker-results" id="master-group-results">'+
-   masterGroupPickerRows()+'</div>'+UI.button({label:'新しい日用品を登録',variant:'primary',action:'createHouseholdFromPicker'})+'</div>'});
+ return productFullEditor({title:'日用品に設定',formId:'householdPickerForm',
+  fields:registrationNameField({id:'master-group-search',label:'日用品名',value:masterGroupQuery})+
+   candidateSection('master-group-results',masterGroupPickerRows(),'master-group-picker-results'),
+  submitLabel:'新しい日用品を登録',variant:'master-group-picker-modal',
+  backdropClass:'master-group-picker-overlay',action:'createHouseholdFromPicker'});
 }
 function openMasterGroupPicker(productId=null){
  if(productId)productId=currentHouseholdProductId(productId);
@@ -2823,7 +2800,11 @@ function clearTextInput(button){
  input.focus({preventScroll:true});
  input.dispatchEvent(new Event('input',{bubbles:true}));
 }
-function syncSearch(input,refresh=true){const binding=searchBindings[input.id];if(!binding)return;binding.set(input.value);syncClearButton(input);if(refresh)binding.update()}
+function syncSearch(input,refresh=true){
+ const binding=searchBindings[input.id];if(!binding)return;
+ binding.set(input.value);syncClearButton(input);
+ if(refresh){binding.update();if(input.closest?.('.product-registration-sheet'))syncEditorViewport();}
+}
 function refreshRegistrationCandidates(input){
  const id=input.id,v=input.value;let target,html;
  if(page==='recordScan'&&/^scan-name-\d+$/.test(id)&&manualProductEntry()){
@@ -3174,11 +3155,11 @@ function submitReceiptConfirmation(form,d){
 function submitNewStorePicker(form,d){
  const storeName=String(d.get('store_name')||'').trim();
  const issue=scanStoreNameIssue(storeName);
- const field=form.querySelector('#store-picker-new-name')?.closest('.formfield');
+ const field=form.querySelector('#store-picker-search')?.closest('.formfield');
  field?.classList.toggle('ui-field-error',!!issue);
  const hint=field?.querySelector('[data-field-hint="store_name"]');
  if(hint){hint.hidden=!issue;hint.textContent=issue}
- if(issue){form.querySelector('#store-picker-new-name')?.focus();return}
+ if(issue){form.querySelector('#store-picker-search')?.focus();return}
  chooseStoreFromPicker('__new__',storeName);return;
 
 }
@@ -3250,7 +3231,8 @@ function handleFormSubmit(e){
   case 'scanProductForm':return submitScanProduct(form,d);
   case 'recordProductCreateForm':return submitRecordProduct(form,d);
   case 'scanConfirmForm':return submitReceiptConfirmation(form,d);
-  case 'storePickerNewForm':return submitNewStorePicker(form,d);
+  case 'householdPickerForm':return createHouseholdFromPicker(form.querySelector('[data-act="createHouseholdFromPicker"]'));
+   case 'storePickerNewForm':return submitNewStorePicker(form,d);
   case 'itemForm':return submitHouseholdItem(form,d);
   case 'masterProductForm':return submitMasterProduct(form,d);
   case 'storeMasterForm':return submitStoreMaster(form,d);
@@ -3581,8 +3563,7 @@ if(action==='masterGroupPickerOpen'){openMasterGroupPicker();return}
 if(action==='confirmReceiptStock'){confirmReceiptStock();return;}
  if(action==='receiptHouseholdLink'){if(activeActionSnack?.kind==='household')dismissActionSnackbar({advance:false});openMasterGroupPicker(el.dataset.productId);return}
 if(action==='storePickerOpen'){openStorePicker();return}
-if(action==='storePickerShowNew'){if(liveMode)showStorePickerMode(true);return}
-if(action==='storePickerShowList'){showStorePickerMode(false);return}if(action==='add'){listScrollPosition=window.scrollY;duplicateItemId=null;selected=null;menu=false;openSwipeId=null;page='add'}if(action==='menu'){menu=!menu}if(['edit','products'].includes(action)){menu=false;editReturnPage=page;page=action}
+if(action==='add'){listScrollPosition=window.scrollY;duplicateItemId=null;selected=null;menu=false;openSwipeId=null;page='add'}if(action==='menu'){menu=!menu}if(['edit','products'].includes(action)){menu=false;editReturnPage=page;page=action}
 if(action==='productPick'){pickQuery='';openSwipeId=null;page=action}
 if(action==='productCreate'){
  productCreateOrigin=page==='productPick'?'productPick':'compare';
@@ -4295,7 +4276,7 @@ function refreshScanTotalUI(){
  }
 }
 app.addEventListener('input',e=>{
- if(e.target.id==='store-picker-new-name'&&storePickerNewMode){
+ if(e.target.id==='store-picker-search'&&storePickerTarget&&!e.isComposing&&!composing){
   const issue=scanStoreNameIssue(e.target.value);
   const field=e.target.closest('.formfield');
   const message=e.target.value.trim()?issue:'';

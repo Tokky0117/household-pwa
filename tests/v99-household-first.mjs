@@ -375,11 +375,12 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 // Search rendering must preserve input focus, lazy rendering when the result
 // region is missing, and the per-search state and post-render behavior.
 {
- const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart'",from);
+ const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart',e=>{if(searchBindings",from);
  assert.ok(from>=0&&to>from);
  const cases=[["store-master-query","storeMasterQuery","store-master-results","storeMasterRows"],["store-picker-search","storePickerQuery","store-picker-results","storePickerChoices"],["search","query","item-results","listResults"],["alias-query","aliasQuery","alias-results","aliasManageRows"],["alias-product-search","aliasPickerQuery","alias-product-results","aliasProductPickerRows"],["master-group-search","masterGroupQuery","master-group-results","masterGroupPickerRows"],["master-product-query","masterQuery","master-product-results","masterProductRows"]];
  const calls=[],regions=new Map(),ctx=vm.createContext({
   document:{getElementById:id=>regions.get(id)||null},
+  app:{addEventListener(){}},syncEditorViewport(){},
   openSwipeId:'swiped',setOpenSwipe:id=>calls.push(['swipe',id]),aliasVisibleLimit:200
  });
  for(const [,state,target,renderer] of cases){
@@ -389,7 +390,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  ctx.page='masterProductNew';ctx.candidateRows=(v,action)=>{calls.push(['candidate',v,action]);return v;};
  vm.runInContext(app.slice(from,to),ctx);
  for(const [id,state,target,renderer] of cases){
-  const input={id,value:'milk',closest:()=>({querySelector:()=>({toggleAttribute:(attr,on)=>calls.push(['clear',attr,on])})})};
+  const input={id,value:'milk',closest:selector=>selector==='.product-registration-sheet'?null:({querySelector:q=>q==='input'?input:({toggleAttribute:(attr,on)=>calls.push(['clear',attr,on])})})};
   calls.length=0;
   ctx.syncSearch(input,false);
   assert.equal(ctx[state],'milk');

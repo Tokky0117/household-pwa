@@ -2941,3 +2941,19 @@ html,body{touch-action:pan-x pan-y}
 .formfield.ui-field-warning .ui-search{border:1.5px solid var(--ui-field-warning-color)}
 .formfield.ui-field-error .ui-text-input>input:not([type="hidden"]):not([type="date"]):not([type="search"]),
 .formfield.ui-field-warning .ui-text-input>input:not([type="hidden"]):not([type="date"]):not([type="search"]){border:0}
+
+/* Registration/selection sheets share the product editor's unchanged name
+   position, candidate viewport and submit-only keyboard translation. */
+.half-sheet.editor-sheet.product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal){
+ padding-top:max(8px,calc(env(safe-area-inset-top) - 24px));
+}
+.product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal)>.sheet-head{margin-bottom:12px;min-height:44px;}
+.product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal) .registration-candidates{
+ flex:0 1 auto;min-height:0;max-height:254px;overflow-y:auto;overscroll-behavior:contain;
+ border:0;padding:0;margin-top:0;
+}
+.product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal).editor-name-keyboard .registration-candidates:not(:empty){
+ max-height:var(--editor-candidate-visible,254px);
+ margin-bottom:max(0px,calc(var(--editor-candidate-natural,0px) - var(--editor-candidate-visible,0px)));
+}
+.product-registration-sheet:is(.store-picker-modal,.master-group-picker-modal) .registration-candidates>.ui-choice-row{flex:0 0 auto;min-height:60px;}
