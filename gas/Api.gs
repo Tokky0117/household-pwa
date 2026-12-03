@@ -146,7 +146,7 @@ function kurashiCellValue_(table,key,value,book){
  return value;
 }
 function kurashiRows_(name,book) {
-  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
+  const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
   return kurashiReadRows_(name,book,sheet,headers);
 }
 function kurashiReadRows_(name,book,sheet,headers) {
@@ -157,23 +157,30 @@ function kurashiReadRows_(name,book,sheet,headers) {
       headers.map((key,j)=>[key,kurashiCellValue_(name,key,values[j],book)]))}));
 }
 // Prevent Sheets from coercing calendar days or timestamps on every write.
-function kurashiTextDateColumns_(name,sheet,row,count){
-  kurashiSchema_()[name].forEach((key,i)=>{
-    if((name==='records'&&key==='record_date')||
-       ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key))
-      sheet.getRange(row,i+1,count,1).setNumberFormat('@');
-  });
+function kurashiTextDateColumns_(name,sheet,row,count,headers=kurashiSchema_()[name]){
+  // Combine adjacent date columns only. Never change a non-date column format.
+  let first=-1;
+  for(let i=0;i<=headers.length;i++){
+    const key=headers[i];
+    const date=(name==='records'&&key==='record_date')||
+      ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key);
+    if(date){if(first<0)first=i;}
+    else if(first>=0){
+      sheet.getRange(row,first+1,count,i-first).setNumberFormat('@');
+      first=-1;
+    }
+  }
 }
 function kurashiAppend_(name,entry,book) {
-  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
+  const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
   const row=sheet.getLastRow()+1;
-  kurashiTextDateColumns_(name,sheet,row,1);
+  kurashiTextDateColumns_(name,sheet,row,1,headers);
   sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiReplace_(name,row,entry,book) {
-  const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
-  kurashiTextDateColumns_(name,sheet,row,1);
+  const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
+  kurashiTextDateColumns_(name,sheet,row,1,headers);
   sheet.getRange(row,1,1,headers.length)
     .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
@@ -866,7 +873,7 @@ function kurashiVerifyPreparedRows_(book,hid,id,plan){
  const cache={},seen=new Set();
  const schema=kurashiSchema_();
  const get=table=>cache[table]||(cache[table]=kurashiRows_(table,book).map(x=>x.value));
- const equal=(table,a,b)=>kurashiSameSchemaRow_(table,a,b,book);
+ const equal=(table,a,b)=>kurashiSameSchemaRow_(table,a,b,book,schema);
  const keyOf=(table,row)=>String(row?.[schema[table][0]]||'');
  const owned=(table,row)=>{
   if(Object.hasOwn(row,'household_id'))return String(row.household_id)===hid;
@@ -992,8 +999,8 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   },book);
   return result;
 }
-function kurashiSameSchemaRow_(name,a,b,book){
-  return kurashiSchema_()[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
+function kurashiSameSchemaRow_(name,a,b,book,schema=kurashiSchema_()){
+  return schema[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
    String(kurashiCellValue_(name,k,b[k],book)??''));
 }
 // Write adjacent new rows as one Sheets call. Verify already-written rows
@@ -1001,7 +1008,7 @@ function kurashiSameSchemaRow_(name,a,b,book){
 // a receipt line or replace a row belonging to a different operation.
 function kurashiEnsureNewRows_(name,idField,entries,hid,book){
  if(!entries.length)return;
- const rows=kurashiRows_(name,book),byId=new Map();
+ const rows=kurashiRows_(name,book),byId=new Map(),schema=kurashiSchema_();
  for(const row of rows){
   const key=String(row.value[idField]);
   if(byId.has(key))kurashiFail_('RECOVERY_CONFLICT','保存行IDが重複しています');
@@ -1017,16 +1024,16 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
    if(name!=='record_items'&&name!=='receipt_name_mappings'&&
       String(existing.value.household_id)!==hid)
     kurashiFail_('RECOVERY_CONFLICT','保存先が一致しません');
-   if(!kurashiSameSchemaRow_(name,existing.value,entity,book))
+   if(!kurashiSameSchemaRow_(name,existing.value,entity,book,schema))
     kurashiFail_('RECOVERY_CONFLICT','保存途中の行内容が一致しません');
   }else missing.push(entity);
  }
  if(!missing.length)return;
- const sheet=kurashiSheet_(name,book),headers=kurashiSchema_()[name];
+ const sheet=kurashiSheet_(name,book,schema),headers=schema[name];
  const values=missing.map(entry=>headers.map(k=>
   entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book)));
  const row=sheet.getLastRow()+1;
- kurashiTextDateColumns_(name,sheet,row,values.length);
+ kurashiTextDateColumns_(name,sheet,row,values.length,headers);
  sheet.getRange(row,1,values.length,headers.length).setValues(values);
 }
 function kurashiEnsureNewRow_(name,idField,entity,hid,book){

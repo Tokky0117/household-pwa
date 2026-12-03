@@ -42,6 +42,7 @@ jobs:
           node tests/trial-sheet-schema-cutover.mjs
           node tests/schema-v2.mjs
           node tests/bootstrap-performance.mjs
+          node tests/write-performance.mjs
       - name: Prepare temporary credentials and target
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}

@@ -47,7 +47,7 @@ function verify(src){
  assert.deepEqual(d.record_items.map(x=>x.record_item_id),['l']);
  assert.deepEqual(d.receipt_name_mappings.map(x=>x.receipt_name_id),['a','d']);
  assert.equal(d.sequence_no,2);
- assert.equal(normal.count['property.KURASHI_SCHEMA_VERSION'],4);
+ assert.equal(normal.count['property.KURASHI_SCHEMA_VERSION'],3);
  assert.equal(normal.count['header.getValues'],10);
  assert.equal(normal.count['data.getValues'],9);
  assert.equal(normal.spreadsheetCalls,80);
