@@ -1459,7 +1459,7 @@ assert.equal(recordReopened.window.document.querySelector('[data-tab="budget"]')
 recordReopened.window.close();
 
 // A previously saved draft must be protected when opening manual input
-// or editing an existing saved record. No photo data is persisted.
+// or editing an existing saved record. Recovery photos are separate from structured drafts.
 let draftSeed=appSession();
 await waitFor(()=>draftSeed.window.KurashiLive.state().loaded,'draft fixture startup');
 await draftSeed.window.KurashiLive.saveReceiptDraft({

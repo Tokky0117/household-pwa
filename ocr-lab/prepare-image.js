@@ -76,10 +76,12 @@ export async function prepareImage(file,mode='gray',crop=null){
   const region=cropPixels(crop,bitmap.width,bitmap.height);
   const factor=Math.min(mode==='original'?1:2,Math.sqrt(LIMIT_PIXELS/(region.width*region.height)),LIMIT_LONG/Math.max(region.width,region.height));
   const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(region.width*factor));canvas.height=Math.max(1,Math.round(region.height*factor));
+  try{
   const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw Error('画像処理を開始できませんでした。');
   ctx.drawImage(bitmap,region.x,region.y,region.width,region.height,0,0,canvas.width,canvas.height);
   if(mode!=='original'){const d=ctx.getImageData(0,0,canvas.width,canvas.height);filterImage(d,mode);ctx.putImageData(d,0,0);}
   const metadata={originalWidth:bitmap.width,originalHeight:bitmap.height,width:canvas.width,height:canvas.height,scale:factor,mode,crop:crop?region:null};
   return {image:canvas,metadata,release(){canvas.width=1;canvas.height=1;}};
+  }catch(e){canvas.width=1;canvas.height=1;throw e;}
  }finally{bitmap.close();}
 }

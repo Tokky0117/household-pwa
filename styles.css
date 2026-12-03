@@ -2962,3 +2962,6 @@ html,body{touch-action:pan-x pan-y}
 .receipt-chatgpt-page #chatgpt-error:empty{display:none;}
 .package-conflict{color:var(--red);font-size:12px;line-height:1.5;margin:6px 0;}
 .package-conflict[hidden]{display:none;}
+
+.startup-fallback{padding:24px;max-width:420px;margin:48px auto;color:#333;line-height:1.6;}
+.startup-fallback button{min-height:44px;padding:8px 16px;}

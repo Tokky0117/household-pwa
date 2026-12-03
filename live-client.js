@@ -9,7 +9,7 @@
  const ENDPOINT='https://script.google.com/macros/s/AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ/exec';
  const DB_NAME='kurashi-stock-operations-v1',STORE='workspace',KEY='primary';
  const WORKSPACE_DB=householdFlatPreview?'kurashi-stock-operations-v99-flat':DB_NAME;
- const RECEIPT_DRAFT_KEY='receipt-draft-1',OCR_CORRECTIONS_KEY='ocr-corrections-1';
+ const RECEIPT_DRAFT_KEY='receipt-draft-1',OCR_CORRECTIONS_KEY='ocr-corrections-1',SCAN_PHOTOS_KEY='receipt-scan-photos-1';
  const OLD_SNAPSHOT='kurashi-new-confirmed-snapshot-v1';
  const OLD_OPERATION='kurashi-new-write-v1-temporary-household';
  const listeners=new Set();
@@ -425,6 +425,40 @@
      canonicalReceiptDraft(row.draft||null):null);
    };
    req.onerror=()=>reject(req.error||Error('下書きを読み込めません'));
+  });
+ }
+// Separate, device-only recovery data. Never included in a snapshot or queue.
+ async function saveReceiptScanPhotos(files){
+  await boot();
+  const db=await openDatabase(),hid=workspace.base?.household_id||'';
+  if(files.length&&!hid)throw Error('写真の一時保存ができません');
+  if(files.length>3||files.some(f=>!f.type.startsWith('image/')||f.size>12*1024*1024))throw Error('写真の一時保存ができません');
+  const photos=await Promise.all(files.map(async f=>{
+   const bytes=typeof f.arrayBuffer==='function'?await f.arrayBuffer():await new Promise((resolve,reject)=>{
+    const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsArrayBuffer(f);
+   });
+   return {name:f.name||'receipt',type:f.type,bytes};
+  }));
+  return new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readwrite'),st=tx.objectStore(STORE);
+   if(photos.length)st.put({household_id:hid,photos},SCAN_PHOTOS_KEY);else st.delete(SCAN_PHOTOS_KEY);
+   tx.oncomplete=()=>resolve(true);tx.onerror=tx.onabort=()=>reject(tx.error||Error('写真の一時保存に失敗しました'));
+  });
+ }
+ async function loadReceiptScanPhotos(){
+  await boot();
+  if(!workspace.base)await load();
+  if(!workspace.base)return [];
+  const db=await openDatabase();
+  return new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readonly'),req=tx.objectStore(STORE).get(SCAN_PHOTOS_KEY);
+   req.onsuccess=()=>{
+    const row=req.result;
+    if(!row||row.household_id!==workspace.base?.household_id||!Array.isArray(row.photos)){resolve([]);return;}
+    try{resolve(row.photos.slice(0,3).filter(p=>p.type?.startsWith('image/')&&p.bytes?.byteLength<=12*1024*1024).map(p=>new File([p.bytes],p.name,{type:p.type})));}
+    catch(e){reject(e);}
+   };
+   req.onerror=()=>reject(req.error||Error('写真の一時保存を読み込めません'));
   });
  }
 // Local verified OCR corrections; product aliases are separately synced to Sheets.
@@ -1971,7 +2005,7 @@
   resolveHouseholdItemId:id=>workspace.householdItemIdMap?.[id]||id,
   resolveRecordId:id=>workspace.recordIdMap?.[id]||id,
   resolveRecordItemId:id=>workspace.recordItemIdMap?.[id]||id,blockedReceiptChange,discardBlockedReceipt,blockedProductChange,resolveBlockedProduct,refreshBlockedProducts,pendingOperationReview,beginPendingOperationReview,endPendingOperationReview,discardPendingOperations,confirmedProductId,learnAliases,linkAlias,learnStoreAlias,
-  saveReceiptDraft,loadReceiptDraft,saveOcrCorrections,loadOcrCorrections,toggleStock,setItemsInStock,reorderItems,reorderProducts,retry,
+  saveReceiptDraft,loadReceiptDraft,saveReceiptScanPhotos,loadReceiptScanPhotos,saveOcrCorrections,loadOcrCorrections,toggleStock,setItemsInStock,reorderItems,reorderProducts,retry,
   subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},itemsOf,catalogueOf};
  window.addEventListener('online',kick);
  window.addEventListener('pageshow',kick);

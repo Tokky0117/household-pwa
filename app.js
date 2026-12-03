@@ -207,6 +207,7 @@ const scanPhotoUrls=new Map(); // Memory-only thumbnails; never persisted.
 function scanThumbnail(file){if(scanPhotoUrls.has(file))return scanPhotoUrls.get(file);const create=window.URL?.createObjectURL;if(typeof create!=='function')return '';const url=create.call(window.URL,file);scanPhotoUrls.set(file,url);return url;}
 function releaseScanThumbnail(file){const url=scanPhotoUrls.get(file);if(!url)return;scanPhotoUrls.delete(file);window.URL?.revokeObjectURL?.(url);}
 function clearScanThumbnails(){for(const f of scanPhotoUrls.keys())releaseScanThumbnail(f)}
+let scanPhotoRecoveryAvailable=false,scanRecoverySaved=false,scanWasHidden=false,scanResumeTimer=null,scanResumeStalled=false;
 let scanRuntime=null,scanDraftAvailable=false,scanDraftKind='receipt',scanDraftWrites=Promise.resolve(),recordStartPending=false,chatGptError='',recordDetailId=null,scanProductRow=null;
 let scanExistingQuery='',recordDetailOrigin='list';
 let storePickerTarget=null,storePickerQuery='';
@@ -220,6 +221,30 @@ function saveScanDraft(){
  scanDraftWrites.catch(err=>console.warn('レシート下書き保存失敗',err));
  return scanDraftWrites;
 }
+function saveScanPhotos(files=scanPhotos){
+ if(!liveMode||!window.KurashiLive?.saveReceiptScanPhotos)return Promise.resolve(false);
+ const snapshot=[...files];
+ scanPhotoRecoveryAvailable=snapshot.length>0;
+ const job=scanDraftWrites.catch(()=>{}).then(()=>window.KurashiLive.saveReceiptScanPhotos(snapshot));
+ scanDraftWrites=job;
+ job.catch(err=>console.warn('写真の一時保存失敗',err));
+ return job;
+}
+function resumeScanVisibility(){
+ if(document.hidden){if(scanBusy)scanWasHidden=true;return;}
+ if(!scanBusy||!scanWasHidden)return;
+ scanWasHidden=false;
+ clearTimeout(scanResumeTimer);
+ const token=scanToken;
+ scanResumeTimer=setTimeout(()=>{
+  if(!document.hidden&&scanBusy&&scanToken===token&&page==='recordScan'){
+   scanResumeStalled=true;
+   render();
+  }
+ },15000);
+}
+document.addEventListener('visibilitychange',resumeScanVisibility);
+window.addEventListener('pageshow',resumeScanVisibility);
 // New OCR merchandise names only. Normalize malformed glyphs with positional
 // rules (not a product dictionary); never alter the underlying OCR evidence,
 // quantity, price, line geometry, historical aliases or manually entered names.
@@ -259,9 +284,9 @@ function normalizedOcrItemName(item){
  return normalizeOcrProductName(name);
 }
 function resetScan({keepDraft=false}={}){
- scanToken++;closeScanViewer();clearScanThumbnails();scanPhotos=[];scanIndex=0;scanBusy=false;scanStatus='';scanAiChanges=[];scanAssistMessage='';scanError='';scanReadFailed=false;
+ scanToken++;clearTimeout(scanResumeTimer);scanWasHidden=false;scanResumeStalled=false;scanRecoverySaved=false;closeScanViewer();clearScanThumbnails();scanPhotos=[];scanIndex=0;scanBusy=false;scanStatus='';scanAiChanges=[];scanAssistMessage='';scanError='';scanReadFailed=false;
  
- if(!keepDraft){scanDraft=null;scanNewStoreMode=false;scanReturnScrollY=null;return saveScanDraft();}
+ if(!keepDraft){scanDraft=null;scanNewStoreMode=false;scanReturnScrollY=null;saveScanPhotos([]);return saveScanDraft();}
  return Promise.resolve();
 }
 
@@ -312,14 +337,14 @@ function beginRecordEntry(kind,recordId=null){
  if(recordStartPending||!liveMode)return;
  if(kind==='photo'){
   // Native iOS file chooser must be opened synchronously from a tap.
-  if(scanDraftAvailable)confirmPreviousDraft(kind,recordId);
+  if(scanDraftAvailable||scanPhotoRecoveryAvailable)confirmPreviousDraft(kind,recordId);
   else openRecordEntry(kind,recordId);
   return;
  }
  recordStartPending=true;
  scanDraftWrites.catch(()=>{}).then(()=>window.KurashiLive.loadReceiptDraft())
  .then(existing=>{
-  if(existing)confirmPreviousDraft(kind,recordId);
+  if(existing||scanPhotoRecoveryAvailable)confirmPreviousDraft(kind,recordId);
   else openRecordEntry(kind,recordId);
  }).catch(err=>say(err.message||'下書きを確認できませんでした'))
   .finally(()=>{recordStartPending=false;});
@@ -1030,6 +1055,7 @@ function receiptScanView(){
  ${reviewing?'':scanPhotoSection()}
  ${!reviewing&&scanPhotos.length?'<p class="hint scan-photo-ready">写真を確認したら、下のボタンから読み取ってください。</p>':''}
  ${!reviewing&&scanBusy&&scanStatus?UI.statusMessage({text:scanStatus,id:'scan-status',className:'scan-status-progress'}):''}
+ ${!reviewing&&scanBusy&&scanResumeStalled?UI.inlineNotice({message:scanRecoverySaved?'読み取りが中断された場合は、保存した写真から再開できます。':'読み取りが中断された場合は、写真を選び直してください。',action:'scanRestartApp',label:'アプリを再読み込み'}):''}
  ${!reviewing&&scanError?UI.statusMessage({text:scanError,kind:'error',className:'scan-status-error'}):''}
  ${reviewing?scanReadingStatusView():''}
  ${scanFormView()}
@@ -1137,6 +1163,9 @@ async function runReceiptScan(){
  scanStatus='読み取りを準備しています…';
  render();
  try{
+  scanRecoverySaved=false;
+  try{scanRecoverySaved=await saveScanPhotos();}catch(_){scanStatus='写真を一時保存できませんでした。読み取りを続けます。';render();}
+  if(token!==scanToken)return;
   const engine=scanRuntime||(scanRuntime=await import('./ocr-engine/engine.js'));
   const observations=[],allItems=[],receiptTotals=[],taxModes=[],allocationModes=[],allocationReasons=[],taxDiagnostics=[],taxInferredModes=[],taxRateCandidateModes=[];let total=null,printedCount=null;
   const scanWarnings=new Set();
@@ -1147,6 +1176,7 @@ async function runReceiptScan(){
    scanStatus='写真'+(i+1)+'/'+scanPhotos.length+'を読み取り中…';
    const status=document.getElementById('scan-status');if(status)status.textContent=scanStatus;
    const out=await engine.scanReceiptImage(scanPhotos[i],{mode:'gray',crop:null});
+   if(token!==scanToken)return;
    observations.push(out.text);taxModes.push(out.parsed.taxBasis);
    // Aggregate numeric-only quantity evidence. No OCR line text, photo or
    // item identity enters persistent drafts or ChatGPT diagnostics.
@@ -1218,17 +1248,20 @@ async function runReceiptScan(){
    item.productId=isUnconfirmedBarcodeLine(item)?'':scanMatchProduct(item.ocrRawName,scanDraft.chainId);
    item.autoLinked=!!item.productId;
   });
-  saveScanDraft();
+  await saveScanDraft();
   scanIndex=0;
   scanStatus=allItems.length+'件の明細を読み取りました。';
  }catch(e){
   console.error('レシートOCR失敗',e);
   if(token===scanToken){
-   scanRuntime=null;scanStatus='';scanReadFailed=true;
+   scanStatus='';scanReadFailed=true;
    scanError=scanReadableError(e);
   }
  }
- finally{if(token===scanToken){scanBusy=false;render();}}
+ finally{
+  try{await scanRuntime?.disposeReceiptOCR?.();}catch(e){console.warn('読み取りメモリの解放に失敗',e);}
+  if(token===scanToken){clearTimeout(scanResumeTimer);scanResumeStalled=false;scanWasHidden=false;scanBusy=false;render();}
+ }
 }
 
 let previousPage='list', previousSelected=null, listScrollPosition=0, compareQuantity=null,compareUnit='',shopExpanded=false,editReturnPage='list',openSwipeId=null;
@@ -2167,7 +2200,7 @@ function detailHistoryRows(records){
 }
 function detailHomeView(){
  const recent=allPreviewRecords().filter(r=>!r.deleted_at).slice().reverse().slice(0,5);
- const draft=scanDraftAvailable?UI.recordRow({title:'未保存の下書き',subtitle:(scanDraftKind==='price_tag'?'値札':'レシート')+' · 確認を再開',draft:true}):'';
+ const draft=scanDraftAvailable||scanPhotoRecoveryAvailable?UI.recordRow({title:'未保存の下書き',subtitle:scanDraftAvailable?(scanDraftKind==='price_tag'?'値札':'レシート')+' · 確認を再開':'レシート · 読み取りを再開',draft:true}):'';
  const registration=[
   {label:'レシート読取',subject:'receiptText',method:'camera',action:'receiptScan',disabled:!liveMode},
   {label:'明細入力',subject:'receiptText',method:'pencil',action:'newReceipt'},
@@ -2654,7 +2687,7 @@ function back(){
       {id:'saveScanDraftAndExit',label:'下書きに保存',primary:true}]};
     renderDialogOnly();return;
    }
-   // Before analysis, photos exist only in memory and there is no draft to save.
+   // Before analysis, leaving explicitly discards the temporary photos.
    resetScan();page='list';tab='receipt';render();return;
   }
   if(!['add','edit','productEdit','productPick'].includes(page)&&hasUnsavedFormChanges()){
@@ -2882,6 +2915,7 @@ function acceptReceiptPhotos(picker){
   picker.value='';render();return;
  }
  scanPhotos.push(...files);scanIndex=scanPhotos.length-1;
+ saveScanPhotos().catch(()=>{});
  page='recordScan';
  scanDraft=null;scanAiChanges=[];scanAssistMessage='';scanToken++;
  scanStatus='';scanError='';scanReadFailed=false;
@@ -3671,11 +3705,14 @@ if(action==='chatGptImport'){
 function handleRecordClick(action,el){
 if(action==='detailAll'){page='detailAll';tab='receipt';render();return;}
 if(action==='resumeScanDraft'){
- window.KurashiLive.loadReceiptDraft().then(draft=>{
-  if(!draft)return;
-  resetScan({keepDraft:true});scanDraft=draft;scanDraftAvailable=true;scanDraftKind=draft.recordType||'receipt';
-  scanNewStoreMode=!scanDraft.chainId&&!!scanDraft.chainName;
-  scanStatus='下書きを再開しました。';
+ scanDraftWrites.catch(()=>{}).then(()=>Promise.all([window.KurashiLive.loadReceiptDraft(),window.KurashiLive.loadReceiptScanPhotos()])).then(([draft,photos])=>{
+  if(!draft&&!photos.length)return;
+  resetScan({keepDraft:true});scanDraft=draft;scanPhotos=photos;scanPhotoRecoveryAvailable=photos.length>0;
+  scanDraftAvailable=!!draft;scanDraftKind=draft?.recordType||'receipt';
+  scanNewStoreMode=!!draft&&!draft.chainId&&!!draft.chainName;
+  scanStatus=draft?'下書きを再開しました。':'';
+  scanReadFailed=!draft&&photos.length>0;
+  scanError=scanReadFailed?'保存した写真から読み取りを再開できます。':'';
   page='recordScan';render();
  }).catch(e=>say(e?.message||'下書きを再開できません'));return;
 }
@@ -3777,6 +3814,7 @@ if(action==='scanChooseExisting'){
  return;
 }
 if(action==='scanStart'){void runReceiptScan();return}
+if(action==='scanRestartApp'&&scanBusy&&scanResumeStalled){window.location.reload();return}
 if(action==='scanOpenPhoto'){openScanViewer(Number(el.dataset.scanRow));return}
 if(action==='scanOpenCurrentPhoto'){
  if(page==='recordScan'&&scanDraft?.source==='ocr'&&scanPhotos.length)
@@ -3794,6 +3832,7 @@ if(action==='scanRemovePhoto'){
   resetScan();page='recordScan';render();return;
  }
  scanIndex=Math.max(0,Math.min(scanIndex,scanPhotos.length-1));
+ saveScanPhotos().catch(()=>{});
  scanDraft=null;scanToken++;scanAiChanges=[];scanAssistMessage='';scanStatus='';scanError='';scanReadFailed=false;
  render();return;
 }
@@ -4334,8 +4373,8 @@ app.addEventListener('change',e=>{
  }
 });
 if(liveMode){
- window.KurashiLive.loadReceiptDraft().then(draft=>{
-  scanDraftAvailable=!!draft;
+ Promise.all([window.KurashiLive.loadReceiptDraft(),window.KurashiLive.loadReceiptScanPhotos()]).then(([draft,photos])=>{
+  scanDraftAvailable=!!draft;scanPhotoRecoveryAvailable=photos.length>0;
   if(draft)scanDraftKind=draft.recordType||'receipt';
   if(page==='list'&&tab==='receipt')render();
  }).catch(e=>console.warn('下書きを読み込めません',e));
