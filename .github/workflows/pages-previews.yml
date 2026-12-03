@@ -191,3 +191,29 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify live production application shell matches assembled release
+        shell: bash
+        run: |
+          set -euo pipefail
+          base='https://tokky0117.github.io/household-pwa/'
+          expected="$(sed -n "s/^const APP_VERSION='\([^']*\)';$/\1/p" _site/app.js)"
+          test -n "$expected"
+          for attempt in 1 2 3 4 5 6; do
+            ok=true
+            for file in index.html app.js live-client.js sw.js; do
+              if ! curl --fail --silent --show-error --location --max-time 30 \
+                -H 'Cache-Control: no-cache' "$base$file?release-check=$GITHUB_RUN_ID-$attempt" \
+                -o "$RUNNER_TEMP/live-$file" || ! cmp -s "_site/$file" "$RUNNER_TEMP/live-$file"; then
+                echo "Live shell does not yet match release: $file (attempt $attempt)"
+                ok=false
+              fi
+            done
+            if [ "$ok" = true ]; then
+              echo "Live production app v$expected matches all four assembled shell files."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Published shell differs from assembled production release"
+          exit 1
