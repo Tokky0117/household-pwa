@@ -67,28 +67,51 @@ assert.ok(context.dragScrollSpeed(590,50,600)>0);
 // Validate transfer payloads independently of the phone-specific paste destination.
 const transferCode=app.slice(app.indexOf('function receiptAiPrompt(){'),app.indexOf('function receiptChatGptView(){'));
 const photos=[1,2,3].map(i=>new Blob([String(i)],{type:'image/png'}));
-let copied=null,shared=null,notice='';
+let copied=null,shareCalls=0,notice='';
 const transferContext={Blob,scanPhotos:photos,scanDraft:{source:'ocr'},catalogue:{products:[]},
  receiptOcrReference:()=>'',window:{KurashiReceiptImport:{makeChatGptOcrAssistPrompt:()=> 'prompt'}},
  ClipboardItem:class {constructor(data){this.data=data;}},
- navigator:{clipboard:{write:items=>{copied=items;return Promise.resolve()}},canShare:()=>true,share:data=>{shared=data;return Promise.resolve()}},
+ navigator:{clipboard:{write:items=>{copied=items;return Promise.resolve()}},canShare:()=>true,share:()=>{shareCalls++;return Promise.resolve()}},
  say:text=>{notice=text}};
 vm.createContext(transferContext);
 vm.runInContext(transferCode,transferContext);
 for(const count of [1,3]){
  transferContext.scanPhotos=photos.slice(0,count);
- vm.runInContext("transferReceiptPhotos('copy')",transferContext);
+ vm.runInContext("transferReceiptPhotos()",transferContext);
  assert.equal(copied.length,count+1,'Prompt is a separate item from each receipt photo');
  assert.equal(await copied[0].data['text/plain'].text(),'prompt');
  for(let i=0;i<count;i++)assert.equal(await copied[i+1].data['image/png'],photos[i]);
 }
-vm.runInContext("transferReceiptPhotos('share')",transferContext);
-assert.equal(shared.text,'prompt');
-assert.equal(shared.files.length,3);
-transferContext.navigator.canShare=()=>false;
-vm.runInContext("transferReceiptPhotos('share')",transferContext);
-assert.match(notice,/一括共有を利用できません/);
-console.log('v99.9 photo transfer payload checks: OK');
+assert.equal(shareCalls,0,'the photo transfer never opens a share sheet');
+assert.doesNotMatch(app,/chatGptSharePhotos|navigator\.share\(/,'the retired share action must not return');
+transferContext.scanPhotos=[];
+vm.runInContext("transferReceiptPhotos()",transferContext);
+assert.match(notice,/写真がありません/);
+console.log('AI photo copy payload and removed share action: OK');
+
+// A hidden scan may continue, finish, or stall. Only a still-active scan
+// from the same token may offer restart, and never while still hidden.
+{
+ const listeners={},timers=new Map();let seq=0,renders=0;
+ const ctx=vm.createContext({document:{hidden:false,addEventListener:(n,fn)=>{listeners[n]=fn}},
+ window:{addEventListener:(n,fn)=>{listeners[n]=fn}},
+ scanBusy:true,scanWasHidden:false,scanResumeTimer:null,scanResumeStalled:false,scanToken:1,page:'recordScan',
+ setTimeout:(fn,ms)=>{assert.equal(ms,15000);timers.set(++seq,fn);return seq},
+ clearTimeout:id=>timers.delete(id),render:()=>renders++});
+ vm.runInContext(app.slice(app.indexOf('function resumeScanVisibility(){'),app.indexOf('// New OCR merchandise names only.')),ctx);
+ ctx.document.hidden=true;listeners.visibilitychange();
+ assert.equal(ctx.scanWasHidden,true);assert.equal(timers.size,0);
+ ctx.document.hidden=false;listeners.pageshow();
+ assert.equal(timers.size,1);
+ ctx.scanBusy=false;[...timers.values()][0]();assert.equal(renders,0,'completed scan is not interrupted');
+ ctx.scanBusy=true;ctx.document.hidden=true;listeners.visibilitychange();
+ ctx.document.hidden=false;listeners.visibilitychange();
+ ctx.scanToken++;[...timers.values()][0]();assert.equal(renders,0,'stale callback cannot interrupt a later scan');
+ ctx.document.hidden=true;listeners.visibilitychange();
+ ctx.document.hidden=false;listeners.visibilitychange();
+ [...timers.values()][0]();assert.equal(renders,1);assert.equal(ctx.scanResumeStalled,true);
+}
+console.log('Scan resume watchdog checks: OK');
 
 // Candidate-only ranking includes numbered household alternatives.
 const rankContext={norm:v=>String(v||'').normalize('NFKC').toLowerCase().trim(),scanVariantKey:v=>String(v||'').normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu,''),scanVoicingKey:v=>String(v||''),scanOcrCandidateKey:v=>String(v||''),scanNumericTokens:v=>(v.match(/\d+/g)||[]).join('|'),scanNearVariant:()=>false};
