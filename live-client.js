@@ -688,9 +688,17 @@
  }
  function makeProductOperation(action,payload,doc){
   const snap=project(doc),products=snap?.products||[];
+  // Resolve temporary household IDs against the same durable transaction
+  // that validates the target. A sync acknowledgement may arrive after the
+  // caller reads its selected ID but before the IndexedDB write begins.
+  const resolveGroupId=value=>{
+   if(value===null)return null;
+   const id=String(value||'');
+   return doc.householdItemIdMap?.[id]||id;
+  };
   if(action==='product.create'){
    const fields=productFields(payload),
-    groupId=payload.household_item_id===null?null:String(payload.household_item_id||'');
+    groupId=resolveGroupId(payload.household_item_id);
    if(groupId!==null&&!snap.household_items.some(i=>i.household_item_id===groupId&&!i.deleted_at))
     throw Error('登録先の日用品が見つかりません');
    if(products.some(p=>p.name.normalize('NFKC')===fields.name.normalize('NFKC')&&
@@ -705,7 +713,7 @@
    product=products.find(p=>p.product_id===targetId);
   if(!product)throw Error('商品が見つかりません');
   if(Object.prototype.hasOwnProperty.call(payload,'household_item_id')){
-   const groupId=payload.household_item_id===null?null:String(payload.household_item_id);
+   const groupId=resolveGroupId(payload.household_item_id);
    if(groupId!==null&&!snap.household_items.some(i=>i.household_item_id===groupId&&!i.deleted_at))
     throw Error('登録先の日用品が見つかりません');
    return {id:operationId(),kind:'product-link',targetId,groupId,retries:0};

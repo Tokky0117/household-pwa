@@ -1007,6 +1007,13 @@ assert.equal(savedProduct.household_item_id,savedItem.household_item_id,
 assert.equal(Number(savedProduct.version),4,'create, edit, unlink, relink all persisted');
 assert.equal(productRestart.window.KurashiLive.catalogueOf(
  temp.call('bootstrap').data).products.find(x=>x.id===savedProduct.product_id).version,4);
+// A stale temporary group ID captured before acknowledgement is still valid
+// for creating or assigning a product after the parent has been synchronized.
+const staleGroupProduct=await productRestart.window.KurashiLive.save('product.create',{
+ name:'正式ID切替後の仮ID商品',package_quantity:null,package_unit:null,
+ household_item_id:localItem.household_item_id});
+assert.equal(staleGroupProduct.household_item_id,savedItem.household_item_id);
+await waitFor(()=>productRestart.window.KurashiLive.state().queued===0,'stale group ID creation synchronized');
 productRestart.window.close();
 
 /* Exercise product management via the original v46 DOM instead of only direct
@@ -1098,6 +1105,37 @@ await waitFor(()=>productUI.window.KurashiLive.state().queued===0 &&
  'v46 picker relink persists to Sheets');
 productUI.window.close();
 console.log('v54: product API + durable offline queue + actual v46 create/edit/unlink/relink UI: OK');
+
+// Regression: create a household offline, open its product editor before
+// its ID is acknowledged, then submit via the real button after acknowledgement.
+let newParentUI=appSession();
+await waitFor(()=>newParentUI.window.KurashiLive.state().loaded&&!newParentUI.window.KurashiLive.state().busy,'new household ID test ready');
+online=false;
+newParentUI.window.document.querySelector('[data-act="add"]').click();
+const newParentForm=newParentUI.window.document.getElementById('itemForm');
+newParentForm.querySelector('#name').value='新規日用品ID切替検証';
+newParentForm.querySelector('[type="submit"]').click();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===1&&!!newParentUI.window.document.querySelector('[data-act="productPick"]'),'temporary household comparison opens');
+newParentUI.window.document.querySelector('[data-act="productPick"]').click();
+const newParentProductForm=newParentUI.window.document.getElementById('productCreateForm');
+const newParentProductName=newParentProductForm.querySelector('#new-product-name');
+newParentProductName.value='読み取り名なしの商品ID切替検証';
+newParentProductName.dispatchEvent(new newParentUI.window.Event('input',{bubbles:true}));
+online=true;
+await newParentUI.window.KurashiLive.retry();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.household_items.some(x=>x.name==='新規日用品ID切替検証'),'parent ID acknowledged while editor open');
+assert.equal(newParentUI.window.document.getElementById('productCreateForm'),newParentProductForm,'acknowledgement preserves open form');
+assert.equal(newParentProductName.value,'読み取り名なしの商品ID切替検証');
+newParentProductForm.querySelector('[type="submit"]').click();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(x=>x.name==='読み取り名なしの商品ID切替検証'),'product without receipt alias saves after ID acknowledgement');
+const parentSnapshot=temp.call('bootstrap').data;
+const newParent=parentSnapshot.household_items.find(x=>x.name==='新規日用品ID切替検証');
+const newChild=parentSnapshot.products.find(x=>x.name==='読み取り名なしの商品ID切替検証');
+assert.equal(newChild.household_item_id,newParent.household_item_id);
+assert.ok(!parentSnapshot.receipt_name_mappings.some(x=>x.auto_match_product_id===newChild.product_id));
+assert.ok(newParentUI.window.document.querySelector('[data-pedit="'+newChild.product_id+'"]'),'comparison shows the newly registered product');
+newParentUI.window.close();
+console.log('v99.58: temporary household ID reconciled during open product editor; no receipt alias required');
 
 // Product ordering uses the same transaction queue and idempotent GAS journal.
 const orderServer=fixture(api);

@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.57';
+const APP_VERSION='0.99.58';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2940,7 +2940,7 @@ function commitItem(name){
   window.KurashiLive.save(editing?'item.update':'item.create',payload).then(entity=>{
    if(!editing){
     query='';onlyOut=false;
-    selected=entity.household_item_id;
+    selected=window.KurashiLive.resolveHouseholdItemId(entity.household_item_id);
     initializeCompare();
    }
    page=editing?editReturnPage:'compare';openSwipeId=null;render();
@@ -4148,6 +4148,15 @@ if(liveMode)window.KurashiLive.subscribe((state,data)=>{
   const next=nextItems[i];
   return next&&old.id===next.id&&old.name===next.name&&old.hidden===next.hidden&&old.order===next.order;
  });
+ // Reconcile the selected household with its permanent ID before rendering
+ // or deferring a render. An open product editor must keep its form intact.
+ if(selected){
+  const confirmed=window.KurashiLive.resolveHouseholdItemId(selected);
+  if(confirmed!==selected){
+   if(previousSelected===selected)previousSelected=confirmed;
+   selected=confirmed;
+  }
+ }
  items=nextItems;
  const catalogueSignature=JSON.stringify([data.products,data.retail_chains,data.receipt_name_mappings]);
  if(liveCatalogueSignature!==catalogueSignature){
