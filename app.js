@@ -150,6 +150,7 @@ function savedPricePeriod(itemId){try{return validPricePeriod(localStorage.getIt
 function savePricePeriod(itemId,value){if(!itemId)return;try{localStorage.setItem(pricePeriodKey(itemId),validPricePeriod(value));}catch{}}
 let priceHistorySignature=null;
 let liveCatalogueSignature=null,livePriceDisplaySignature=null,liveInventoryPriceDirty=true;
+let liveSourceTables=null;
 const pricePeriodCache=new Map();
 function refreshPriceHistoryCache(records,details){
  const signature=JSON.stringify([
@@ -4180,7 +4181,7 @@ if(liveMode)window.KurashiLive.setCleanupGuard?.(()=>
 if(liveMode)window.KurashiLive.subscribe((state,data)=>{
  if(!window.document)return;
  updateHeaderSync(state);
- const nextItems=data?window.KurashiLive.itemsOf(data):null;
+ const nextItems=data?(liveSourceTables?.household_items===data.household_items?items:window.KurashiLive.itemsOf(data)):null;
  if(!nextItems){if(syncRenderBlocked()){syncRenderDeferred=true;return;}if(tab==='settings'||page==='list'&&!items.length)render();return}
  const structureSame=items.length===nextItems.length&&items.every((old,i)=>{
   const next=nextItems[i];
@@ -4196,24 +4197,31 @@ if(liveMode)window.KurashiLive.subscribe((state,data)=>{
   }
  }
  items=nextItems;
- const catalogueSignature=JSON.stringify([data.products,data.retail_chains,data.receipt_name_mappings]);
- if(liveCatalogueSignature!==catalogueSignature){
-  liveCatalogueSignature=catalogueSignature;
-  catalogue=window.KurashiLive.catalogueOf(data);
-  scanMatchCache=null;
+ let catalogueChanged=false;
+ if(!liveSourceTables||['products','retail_chains','receipt_name_mappings'].some(t=>liveSourceTables[t]!==data[t])){
+  const catalogueSignature=JSON.stringify([data.products,data.retail_chains,data.receipt_name_mappings]);
+  if(liveCatalogueSignature!==catalogueSignature){
+   liveCatalogueSignature=catalogueSignature;
+   catalogue=window.KurashiLive.catalogueOf(data);
+   scanMatchCache=null;catalogueChanged=true;
+  }
  }
- const priceDisplaySignature=JSON.stringify([
-  catalogue.products.map(p=>[p.id,p.name,p.householdItemId,p.householdItemOrder]),
-  catalogue.chains.map(c=>[c.id,c.name,c.deletedAt])
- ]);
- const records=data.records||[],details=(data.record_items||[]).map(line=>({
-  ...line,quantity:Number(line.quantity),line_total_tax_included:Number(line.line_total_tax_included)
- }));
- const historyChanged=refreshPriceHistoryCache(records,details);
- // Keep all non-price fields current too (receipt names, suggestions, versions).
- liveRecords={records,record_items:details};
- const priceChanged=historyChanged||livePriceDisplaySignature!==priceDisplaySignature;
- livePriceDisplaySignature=priceDisplaySignature;
+ let priceChanged=false;
+ if(catalogueChanged||livePriceDisplaySignature===null){
+  const sig=JSON.stringify([
+   catalogue.products.map(p=>[p.id,p.name,p.householdItemId,p.householdItemOrder]),
+   catalogue.chains.map(c=>[c.id,c.name,c.deletedAt])
+  ]);
+  priceChanged=livePriceDisplaySignature!==sig;livePriceDisplaySignature=sig;
+ }
+ if(!liveSourceTables||liveSourceTables.records!==data.records||liveSourceTables.record_items!==data.record_items){
+  const records=data.records||[],details=liveSourceTables?.record_items===data.record_items?liveRecords.record_items:(data.record_items||[]).map(line=>({
+   ...line,quantity:Number(line.quantity),line_total_tax_included:Number(line.line_total_tax_included)
+  }));
+  priceChanged=refreshPriceHistoryCache(records,details)||priceChanged;
+  liveRecords={records,record_items:details};
+ }
+ liveSourceTables=data;
  if(priceChanged)liveInventoryPriceDirty=true;
  if(syncRenderBlocked()){syncRenderDeferred=true;return;}
  syncRenderDeferred=false;

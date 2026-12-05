@@ -1389,9 +1389,14 @@ function kurashiRawName_(raw){
   return raw.trim();
 }
 /* OCR names are immutable. Prepare new aliases before journaling a record. */
-function kurashiAliasIndex_(book){
+function kurashiAliasIndex_(book,chainId,lines){
  const index=new Map();
- for(const {value} of kurashiRows_('receipt_name_mappings',book)){
+ const managed=kurashiSyncStateCache_&&Number.isSafeInteger(kurashiSyncStateCache_.delta_floor);
+ const keys=managed?[...new Set(lines.map(line=>kurashiNormalize_(kurashiRawName_(line?.raw_name))).filter(Boolean))]:[];
+ const rows=managed?
+  kurashiFindWriteRows_(book,'receipt_name_mappings','normalized_receipt_name',keys).filter(x=>String(x.value.chain_id)===chainId):
+  kurashiRows_('receipt_name_mappings',book);
+ for(const {value} of rows){
   const key=String(value.chain_id)+'|'+String(value.normalized_receipt_name);
   if(index.has(key))kurashiFail_('RECOVERY_CONFLICT','同じチェーンのOCR名が重複しています');
   index.set(key,{...value});
@@ -1473,7 +1478,7 @@ function kurashiCreateRecord_(user,payload,id){
         String(x.value.household_id)===hid&&!x.value.deleted_at)
         .map(x=>String(x.value.product_id)));
       const now=new Date().toISOString(),recordId='record-'+Utilities.getUuid();
-      const aliasIndex=kurashiAliasIndex_(book),newAliases=[],aliasUpdates=[];
+      const aliasIndex=kurashiAliasIndex_(book,payload.chain_id,payload.items),newAliases=[],aliasUpdates=[];
       const lineItems=payload.items.map((line,n)=>{
         const suggestion=kurashiRecordLineFields_(line);
         const prod=line.linked_product_id;
@@ -1577,7 +1582,7 @@ function kurashiMutateRecord_(user,action,payload,id){
     const known=new Set(kurashiRows_('products',book).filter(x=>
      String(x.value.household_id)===hid&&!x.value.deleted_at)
      .map(x=>String(x.value.product_id)));
-    const aliasIndex=kurashiAliasIndex_(book),newAliases=[];
+    const aliasIndex=kurashiAliasIndex_(book,payload.chain_id,payload.items),newAliases=[];
     fresh=payload.items.map((line,n)=>{
      const suggestion=kurashiRecordLineFields_(line);
      const prod=line.linked_product_id;
@@ -1650,13 +1655,11 @@ function kurashiLinkRecordItem_(user,payload,id){
   let plan=check.found;
   if(plan?.status==='completed')return kurashiPublic_(plan);
   if(!plan){
-   const rows=kurashiRows_('record_items',book).filter(x=>
-    String(x.value.record_item_id)===String(payload.record_item_id));
+   const rows=kurashiFindWriteRows_(book,'record_items','record_item_id',[payload.record_item_id]);
    if(rows.length!==1||rows[0].value.deleted_at)
     kurashiFail_('NOT_FOUND','購入明細が見つかりません');
    const before=kurashiPublic_(rows[0].value);
-   const record=kurashiRows_('records',book).find(x=>
-    String(x.value.record_id)===String(before.record_id)&&
+   const record=kurashiFindWriteRows_(book,'records','record_id',[before.record_id]).find(x=>
     String(x.value.household_id)===hid&&!x.value.deleted_at);
    if(!record)kurashiFail_('NOT_FOUND','対象のレシートが見つかりません');
    if(!Number.isSafeInteger(payload.version)||payload.version<1||
@@ -1714,7 +1717,7 @@ function kurashiUpsertAlias_(user,payload,id){
    const original=kurashiRawName_(payload.raw_alias);
    if(!original)kurashiFail_('BAD_REQUEST','OCR名を確認してください');
    const normalized=kurashiNormalize_(original);
-   const found=kurashiRows_('receipt_name_mappings',book).filter(x=>
+   const found=kurashiFindWriteRows_(book,'receipt_name_mappings','normalized_receipt_name',[normalized]).filter(x=>
      String(x.value.chain_id)===payload.chain_id&&
      String(x.value.normalized_receipt_name)===normalized);
    if(found.length>1)kurashiFail_('RECOVERY_CONFLICT','商品別名が重複しています');
@@ -1761,8 +1764,7 @@ function kurashiLinkAlias_(user,payload,id){
   let plan=check.found;
   if(plan?.status==='completed')return kurashiPublic_(plan);
   if(!plan){
-   const rows=kurashiRows_('receipt_name_mappings',book).filter(x=>
-     String(x.value.receipt_name_id)===String(payload.receipt_name_id));
+   const rows=kurashiFindWriteRows_(book,'receipt_name_mappings','receipt_name_id',[payload.receipt_name_id]);
    const retail_chains=new Set(kurashiRows_('retail_chains',book).filter(x=>
      String(x.value.household_id)===hid).map(x=>String(x.value.chain_id)));
    if(rows.length!==1||!retail_chains.has(String(rows[0].value.chain_id)))

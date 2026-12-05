@@ -384,3 +384,31 @@ console.log('Large journal: gzip, fragment fallback, incomplete preparation and 
  assert.equal(f.call('sync.delta',{generation_id:base.generation_id,sequence_no:1}).result.data.changes.household_items[0].in_stock,false);
 }
 console.log('Migration: dry-run, interrupted cutover, blocked writes, resume and delta passed');
+
+{
+ const f=fixture(api,true);f.init();
+ const receipt={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[{raw_name:'商品',linked_product_id:'p',quantity:1,line_total_tax_included:100}]};
+ const saved=f.call('record.create',receipt,'targeted-link-seed-0001').result;assert.equal(saved.ok,true);
+ const line=saved.data.items[0];
+ // Unrelated historical rows must not be materialized during a single link.
+ const headers=f.db.record_items[0];
+ for(let i=0;i<1000;i++)f.db.record_items.push(headers.map(k=>({record_item_id:'old-line-'+i,record_id:saved.data.record.record_id,version:1,deleted_at:'2026-01-01T00:00:00.000Z'})[k]??''));
+ const linked=f.call('record.item.link',{record_item_id:line.record_item_id,linked_product_id:null,version:1},'targeted-link-update-0001');
+ assert.equal(linked.result.ok,true);assert.ok((linked.count['rows.record_items']||0)<10);
+ const alias=saved.data.aliases[0];
+ const a=f.call('alias.link',{receipt_name_id:alias.receipt_name_id,auto_match_product_id:null,version:1},'targeted-alias-link-0001');
+ assert.equal(a.result.ok,true);
+ const projectCode=client.slice(client.indexOf(' let notificationProjection='),client.indexOf(' const notify='));
+ const tablesCode=client.slice(client.indexOf(' const deltaTables='),client.indexOf(' function syncCursor('));
+ const projection=new Function('project',tablesCode+projectCode+'return notificationSnapshot;')(doc=>({...doc.base,household_items:doc.base.household_items.map(x=>({...x,in_stock:false}))}));
+ const base=f.call('bootstrap').result.data;
+ const initial=projection({base,queue:[]});
+ assert.equal(projection({base,queue:[]}),initial);
+ const stock=projection({base,queue:[{kind:'toggle'}]});
+ assert.equal(stock.record_items,initial.record_items);assert.equal(stock.products,initial.products);
+ const next={...base,household_items:base.household_items.map(x=>({...x,in_stock:false}))};
+ const confirmed=projection({base:next,queue:[]});
+ assert.equal(confirmed.record_items,initial.record_items);assert.equal(confirmed.products,initial.products);
+ assert.ok(confirmed.household_items!==initial.household_items);
+}
+console.log('Targeted historical link and status/stock projection reuse passed');

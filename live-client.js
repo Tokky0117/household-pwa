@@ -51,7 +51,33 @@
   delete next.normalized_name;return next;
  };
  const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;
- const notify=()=>{const snap=project();for(const cb of listeners){
+ let notificationProjection=null;
+ function notificationSnapshot(doc){
+  if(!doc.base){notificationProjection=null;return null}
+  const queueKey=JSON.stringify(doc.queue);
+  const prior=notificationProjection;
+  if(prior&&prior.base===doc.base&&prior.queueKey===queueKey)return prior.snap;
+  const stockOnly=doc.queue.every(q=>['toggle','set-stock','reorder','hide','edit','create'].includes(q.kind));
+  const stable=stockOnly&&prior?.stockOnly;
+  let snap;
+  if(!doc.queue.length){
+   snap={...doc.base};
+   for(const table of Object.keys(deltaTables))
+    snap[table]=stable&&prior.base[table]===doc.base[table]&&table!=='household_items'?prior.snap[table]:
+     (doc.base[table]||[]).map(row=>({...row}));
+   if(stable&&prior.queueKey==='[]'&&prior.base.household_items===doc.base.household_items)
+    snap.household_items=prior.snap.household_items;
+  }else if(stockOnly){
+   // Stock/item operations cannot mutate catalogue or receipt tables.
+   const small={...doc.base,products:[],retail_chains:[],receipt_name_mappings:[],records:[],record_items:[]};
+   snap=project({...doc,base:small});
+   for(const table of Object.keys(deltaTables))if(table!=='household_items')
+    snap[table]=stable&&prior.base[table]===doc.base[table]?prior.snap[table]:(doc.base[table]||[]).map(row=>({...row}));
+  }else snap=project(doc);
+  notificationProjection={base:doc.base,queueKey,stockOnly,snap};
+  return snap;
+ }
+ const notify=()=>{const snap=notificationSnapshot(workspace);for(const cb of listeners){
   try{cb(state(),snap)}catch(e){console.error('Kurashi listener error',e)}
  }};
  // Only a retryable server failure may release an existing queue hold.
