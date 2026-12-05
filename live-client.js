@@ -779,7 +779,7 @@
   const cursor=syncCursor(base);
   if(!cursor)return fullSnapshot(cleanup);
   let delta=bundled;
-  if(!delta||delta.status==='retry_required')delta=await requestWithRecovery('sync.delta',cursor);
+  if(!delta||delta.status==='retry_required')delta=await requestWithRecovery('sync.delta',cleanup?{...cursor,cleanup_unused_products:true}:cursor);
   if(delta?.status==='delta')return applyDelta(base,delta);
   if(delta?.status==='range_too_large'){
    const latest=await pagedDelta(base);if(latest)return latest;

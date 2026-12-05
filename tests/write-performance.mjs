@@ -5,7 +5,7 @@ const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 
 const schema=new Function(setup+';return KURASHI_NEW_SCHEMA')();
-const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','processed_at']);
+const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','processed_at','cleanup_after']);
 const isDate=(n,k)=>dates.has(k)||n==='records'&&k==='record_date';
 function fixture(src,delta=false){
  const schema=delta?new Function(setup+';return KURASHI_SYNC_SCHEMA')():new Function(setup+';return KURASHI_NEW_SCHEMA')();
@@ -15,7 +15,7 @@ function fixture(src,delta=false){
  add('retail_chains',{chain_id:'c',household_id:'h',canonical_name:'店',version:1});
  add('household_items',{household_item_id:'i',household_id:'h',name:'袋',version:1,in_stock:false});
  add('products',{product_id:'p',household_id:'h',name:'商品',version:1,household_item_id:'i'});
- const formats=new Set(),count={};let locked=false,uuid=0,failTable=null,failProperty=false,failAt=null; const props={};
+ const formats=new Set(),count={};let locked=false,uuid=0,failTable=null,failProperty=false,failAt=null,clock='2026-12-04T00:00:00.000Z'; const props={};
  const bump=k=>{count[k]=(count[k]||0)+1};
  const sheet=n=>({
    getLastRow(){bump('getLastRow');return db[n].length},
@@ -38,10 +38,10 @@ function fixture(src,delta=false){
  const locks={getScriptLock(){return {tryLock(){if(locked)return false;locked=true;return true},releaseLock(){locked=false}}}};
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return Array.from(t).map(c=>c.charCodeAt(0)&255)},formatDate(d){return d.toISOString().slice(0,10)}};
- class Clock extends Date{constructor(...args){super(...(args.length?args:['2026-12-04T00:00:00.000Z']))}}
+ class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
  const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
  const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,props,init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
+ return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -258,3 +258,36 @@ console.log('Bundled save: concurrent updates, replay and client merge passed');
  assert.ok(new TextEncoder().encode(JSON.stringify({ok:true,data:bounded})).length<=800000);
 }
 console.log('Paged synchronization: fixed-head restart, full snapshot catch-up and UTF-8 response bound passed');
+
+{
+ const f=fixture(api,true),g=f.init().generation_id,delta=()=>f.call('sync.delta',{generation_id:g,sequence_no:0,cleanup_unused_products:true});
+ const product=()=>{const r=f.call('product.create',{household_item_id:null,name:'整理候補'+f.db.products.length,package_quantity:null,package_unit:null},'cleanup-create-'+String(f.db.products.length).padStart(12,'0')).result;assert.equal(r.ok,true);return r.data.entity.product_id};
+ const row=id=>f.db.products.find(r=>r[0]===id),col=f.db.products[0].indexOf('cleanup_after'),deleted=f.db.products[0].indexOf('deleted_at');
+ const id=product();
+ assert.equal(row(id)[col],'2026-12-05T00:00:00.000Z');
+ assert.equal(delta().result.ok,true);assert.equal(row(id)[deleted],'');
+ f.clock('2026-12-04T12:00:00.000Z');
+ const alias=f.call('alias.upsert',{auto_match_product_id:id,chain_id:'c',raw_alias:'候補'},'cleanup-alias-create-01').result;
+ assert.equal(alias.ok,true);assert.equal(row(id)[col],'');
+ f.clock('2026-12-05T12:00:00.000Z');
+ assert.equal(delta().result.ok,true);assert.equal(row(id)[deleted],'');
+ assert.equal(f.call('alias.link',{auto_match_product_id:null,receipt_name_id:alias.data.entity.receipt_name_id,version:1},'cleanup-alias-unlink-01').result.ok,true);
+ assert.equal(row(id)[col],'2026-12-06T12:00:00.000Z');
+ f.clock('2026-12-06T11:59:59.000Z');assert.equal(delta().result.ok,true);assert.equal(row(id)[deleted],'');
+ f.clock('2026-12-06T12:00:00.000Z');const removed=delta().result;assert.equal(removed.ok,true);assert.ok(row(id)[deleted]);assert.equal(row(id)[col],'');assert.ok(removed.data.deleted.products.includes(id));
+ const idle=f.call('sync.delta',{generation_id:g,sequence_no:removed.data.sequence_no,cleanup_unused_products:true});
+ assert.equal(idle.result.ok,true);assert.equal(idle.count['rows.record_items']??0,0);assert.equal(idle.count['rows.receipt_name_mappings']??0,0);
+ const second=product(),receipt={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[{raw_name:'',non_ocr_name:'確認商品',linked_product_id:second,quantity:1,line_total_tax_included:100}]};
+ const saved=f.call('record.create',receipt,'cleanup-record-create-01').result;assert.equal(saved.ok,true);assert.equal(row(second)[col],'');
+ const rec=saved.data.record;
+ assert.equal(f.call('record.delete',{record_id:rec.record_id,version:1},'cleanup-record-delete-01').result.ok,true);
+ assert.equal(row(second)[col],'2026-12-07T12:00:00.000Z');
+ assert.equal(f.call('product.delete_unused',{product_id:second,version:1},'cleanup-old-client-0001').result.ok,true);assert.equal(row(second)[deleted],'');
+ f.clock('2026-12-07T12:00:00.000Z');
+ f.fail('products',1);
+ assert.equal(delta().result.ok,false);
+ assert.equal(f.call('sync.recover').result.ok,true);
+ assert.ok(row(second)[deleted]);assert.equal(row(second)[col],'');
+ assert.equal(f.call('bootstrap').result.data.products.some(p=>Object.hasOwn(p,'cleanup_after')),false);
+}
+console.log('Cleanup: grace, re-reference, receipt deletion, old-client guard, interrupted deletion and idle read budget passed');

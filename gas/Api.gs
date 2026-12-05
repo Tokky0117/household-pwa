@@ -21,7 +21,7 @@ function kurashiReplay_(table,plan){
   const result={...plan};
   const convert=row=>{
     const value=table==='household_items'?{...row,name:String(row.name)+(row.sub_name?' ／ '+row.sub_name:'')}:row;
-    return Object.fromEntries(kurashiSchema_()[table].filter(k=>Object.prototype.hasOwnProperty.call(value,k)).map(k=>[k,value[k]]));
+    return Object.fromEntries(kurashiSchema_()[table].filter(k=>k!=='cleanup_after'&&Object.prototype.hasOwnProperty.call(value,k)).map(k=>[k,value[k]]));
   };
   if(result.entity)result.entity=convert(result.entity);
   if(Array.isArray(result.entities))result.entities=result.entities.map(convert);
@@ -58,7 +58,7 @@ function doPost(e) {
          ('cleanup_unused_products'in payload&&typeof payload.cleanup_unused_products!=='boolean'))
         kurashiFail_('BAD_REQUEST','同期の形式が不正です');
       if(input.snapshot_protocol===1){
-       const manifest=kurashiSnapshotManifest_(user);
+       const manifest=kurashiSnapshotManifest_(user,payload.cleanup_unused_products===true);
        if(manifest)return kurashiReply_({ok:true,data:manifest});
       }
       return kurashiReply_({ok:true,data:kurashiBootstrap_(user,payload.cleanup_unused_products===true)});
@@ -69,7 +69,9 @@ function doPost(e) {
     }
     if(action==='sync.delta'){
       if(input.operation_id)kurashiFail_('BAD_REQUEST','同期の形式が不正です');
-      return kurashiReply_({ok:true,data:kurashiDelta_(user,payload)});
+      const {cleanup_unused_products:cleanup,...cursor}=payload;
+      if(cleanup!==undefined&&typeof cleanup!=='boolean')kurashiFail_('BAD_REQUEST','同期の形式が不正です');
+      return kurashiReply_({ok:true,data:kurashiDelta_(user,cursor,cleanup===true)});
     }
     if(action==='sync.recover'){
       if(Object.keys(payload).length||input.operation_id)kurashiFail_('BAD_REQUEST','復旧要求が不正です');
@@ -245,7 +247,7 @@ function kurashiTextDateColumns_(name,sheet,row,count,headers=kurashiSchema_()[n
   for(let i=0;i<=headers.length;i++){
     const key=headers[i];
     const date=(name==='records'&&key==='record_date')||
-      ['created_at','updated_at','deleted_at','occurred_at','processed_at'].includes(key);
+      ['created_at','updated_at','deleted_at','occurred_at','processed_at','cleanup_after'].includes(key);
     if(date){if(first<0)first=i;}
     else if(first>=0){
       sheet.getRange(row,first+1,count,i-first).setNumberFormat('@');
@@ -378,6 +380,7 @@ function kurashiInitializeSyncControl(){
     committed_sequence:logs.length,committed_operation_id:logs.length?String(logs[logs.length-1].value.change_id):'',
     journal_last_row:journals.length+1,pending:null,
     ...(kurashiSchemaVersion_()==='2-sync'?{delta_floor:logs.length}:{})};
+  if(Number.isSafeInteger(state.delta_floor))kurashiSeedCleanup_(book,hid);
   SpreadsheetApp.flush();
   kurashiSyncWriteState_(state);
   props.setProperty(KURASHI_SYNC_FLAG_,'yes');
@@ -413,6 +416,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
         return state.status==='prepared';
       });
     if (pending) kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+    if(cleanupUnused&&syncState&&Number.isSafeInteger(syncState.delta_floor))kurashiCleanupDue_(book,hid);
     Object.keys(schema).forEach(sheetFor);
     let products=read('products').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
     const chains=read('retail_chains').filter(x=>String(x.value.household_id)===hid);
@@ -422,7 +426,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
     const mappings=read('receipt_name_mappings');
     const lines=read('record_items').filter(x=>ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at);
     let sequence=kurashiSequence_(hid,book,syncState?undefined:read('change_log'));
-    if(cleanupUnused){
+    if(cleanupUnused&&!(syncState&&Number.isSafeInteger(syncState.delta_floor))){
       // All three reference sources and product rows were read under the
       // same script lock. The returned snapshot is the committed result.
       const unused=kurashiUnusedProductRows_(products,mappings,lines);
@@ -440,7 +444,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
       household_items:read('household_items')
         .filter(x=>String(x.value.household_id)===hid)
         .map(x=>kurashiPublic_(x.value)),
-      products:products.map(x=>kurashiPublic_(x.value)),
+      products:products.map(x=>kurashiProductPublic_(x.value)),
       retail_chains:chains.map(x=>kurashiPublic_(x.value)),
       receipt_name_mappings:mappings.filter(x=>
         chainIds.has(String(x.value.chain_id))&&
@@ -771,7 +775,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
       kurashiReplace_('products',current[0].row,entity,book);
     }
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
-      entity:kurashiPublic_(entity),sequence_no:plan.sequence_no},'products',productId);
+      entity:kurashiProductPublic_(entity),sequence_no:plan.sequence_no},'products',productId);
   }finally{kurashiReleaseLock_(lock)}
 }
 
@@ -851,7 +855,7 @@ function kurashiReorderProducts_(user,payload,operationId){
       kurashiReplace_('products',record.row,next,book);
     }
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
-      entities:plan.entities,household_item_id:groupId,sequence_no:plan.sequence_no},'products','itemgroup:'+groupId);
+      entities:plan.entities.map(kurashiProductPublic_),household_item_id:groupId,sequence_no:plan.sequence_no},'products','itemgroup:'+groupId);
   }finally{kurashiReleaseLock_(lock)}
 }
 
@@ -1039,6 +1043,7 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   const state=kurashiSyncState_(book,hid);
   if(state&&(!state.pending||state.pending.id!==id||state.pending.hash!==hash||
      state.pending.sequence!==Number(plan.sequence_no)))kurashiSyncConflict_();
+  if(state&&Number.isSafeInteger(state.delta_floor))kurashiTrackCleanup_(book,hid,plan);
   if(state)SpreadsheetApp.flush();
   const logs=state?kurashiSyncPendingLogs_(book,state):kurashiRows_('change_log',book);
   const affected=state&&Number.isSafeInteger(state.delta_floor)?kurashiEncodeTargets_(plan):null;
@@ -1078,7 +1083,7 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   return result;
 }
 function kurashiSameSchemaRow_(name,a,b,book,schema=kurashiSchema_()){
-  return schema[name].every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
+  return schema[name].filter(k=>k!=='cleanup_after').every(k=>String(kurashiCellValue_(name,k,a[k],book)??'')===
    String(kurashiCellValue_(name,k,b[k],book)??''));
 }
 // Write adjacent new rows as one Sheets call. Verify already-written rows
@@ -1729,11 +1734,17 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
    const before=kurashiPublic_(matches[0].value);
    // Do not delete changed, grouped, or referenced products. A no-op is not
    // a user-facing error; the subsequent bootstrap obtains current state.
-   const skip=()=>({status:'completed',action,entity:before,sequence_no:kurashiSequence_(hid,book)});
+   const skip=()=>({status:'completed',action,entity:kurashiProductPublic_(before),sequence_no:kurashiSequence_(hid,book)});
    if(before.deleted_at||before.household_item_id||Number(before.version)!==payload.version)return skip();
-   const activeRecords=new Set(kurashiRows_('records',book).filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at).map(x=>String(x.value.record_id)));
-   const lines=kurashiRows_('record_items',book).filter(x=>!x.value.deleted_at&&activeRecords.has(String(x.value.record_id)));
-   if(!kurashiUnusedProductRows_(matches,kurashiRows_('receipt_name_mappings',book),lines).length)return skip();
+   const state=kurashiSyncState_(book,hid);
+   if(state&&Number.isSafeInteger(state.delta_floor)&&!kurashiCleanupIsDue_(before,new Date().getTime()))return skip();
+   if(state&&Number.isSafeInteger(state.delta_floor)){
+    if(kurashiCleanupReferenced_(book,hid,new Set([payload.product_id])).has(payload.product_id))return skip();
+   }else{
+    const activeRecords=new Set(kurashiRows_('records',book).filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at).map(x=>String(x.value.record_id)));
+    const lines=kurashiRows_('record_items',book).filter(x=>!x.value.deleted_at&&activeRecords.has(String(x.value.record_id)));
+    if(!kurashiUnusedProductRows_(matches,kurashiRows_('receipt_name_mappings',book),lines).length)return skip();
+   }
    const now=new Date().toISOString();
    plan={status:'prepared',action,before,entity:{...before,deleted_at:now,updated_at:now,version:Number(before.version)+1},sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
    kurashiPrepareOperation_(book,hid,id,check.hash,plan,payload);
@@ -1742,7 +1753,7 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
      String(plan.entity.product_id)!==payload.product_id||!plan.entity.deleted_at)
    kurashiFail_('RECOVERY_CONFLICT','商品整理の保存履歴が不正です');
   kurashiRecordTransition_('products','product_id',plan.before,plan.entity,book);
-  return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no},'products',payload.product_id);
+  return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:kurashiProductPublic_(plan.entity),sequence_no:plan.sequence_no},'products',payload.product_id);
  }finally{kurashiReleaseLock_(lock)}
 }
 
@@ -1922,7 +1933,7 @@ function kurashiDeltaMaterialize_(book,hid,targets){
    const removed=(['products','records','record_items'].includes(table)&&row.deleted_at)||
      (table==='record_items'&&parent.deleted_at)||(product&&product.deleted_at);
    if(removed)(deleted[table]||(deleted[table]=[])).push(id);
-   else (changes[table]||(changes[table]=[])).push(row);
+   else (changes[table]||(changes[table]=[])).push(table==='products'?kurashiProductPublic_(row):row);
   }
  }
  // Replacement is explicit, including an empty or deleted record. Client
@@ -1939,7 +1950,7 @@ function kurashiUtf8Size_(json){
  let bytes=0;for(const c of json){const n=c.codePointAt(0);bytes+=n<128?1:n<2048?2:n<65536?3:4}
  return bytes;
 }
-function kurashiDelta_(user,payload){
+function kurashiDelta_(user,payload,cleanup=false){
  if(!kurashiValidDeltaCursor_(payload))
   kurashiFail_('BAD_REQUEST','差分同期の形式が不正です');
  const hid=user.householdId,lock=LockService.getScriptLock();
@@ -1948,7 +1959,8 @@ function kurashiDelta_(user,payload){
   const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
   if(!state||!Number.isSafeInteger(state.delta_floor))return {status:'unsupported'};
   if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-  const head=state.committed_sequence,from=payload.sequence_no,meta={household_id:hid,generation_id:state.generation_id,sequence_no:head};
+  if(cleanup)kurashiCleanupDue_(book,hid);
+  const head=kurashiSyncState_(book,hid).committed_sequence,from=payload.sequence_no,meta={household_id:hid,generation_id:state.generation_id,sequence_no:head};
   if(payload.generation_id!==state.generation_id||from<state.delta_floor||from>head)return {status:'reset_required',...meta};
   if(head===from)return {status:'delta',...meta,from_sequence:from,changes:{},deleted:{},replace_record_items:[]};
   // A later phase introduces staged paging. Never return an incomplete prefix
@@ -1984,17 +1996,18 @@ function kurashiBoundPage_(meta,entries,offset,moreAfter){
  result.done=result.entries.length===entries.length&&!moreAfter;
  return result;
 }
-function kurashiSnapshotManifest_(user){
+function kurashiSnapshotManifest_(user,cleanup=false){
  const hid=user.householdId,lock=LockService.getScriptLock();
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期が混み合っています');
  try{
   const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
   if(!state||!Number.isSafeInteger(state.delta_floor))return null;
   if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+  if(cleanup)kurashiCleanupDue_(book,hid);
   const bounds={};
   for(const table of Object.keys(KURASHI_DELTA_TABLES_))bounds[table]=kurashiSyncLastRow_(book,table);
   return {status:'snapshot_manifest',household_id:hid,generation_id:state.generation_id,
-   sequence_no:state.committed_sequence,delta_floor:state.delta_floor,bounds,schema_version:2,supported_schema_versions:[2],
+   sequence_no:kurashiSyncState_(book,hid).committed_sequence,delta_floor:state.delta_floor,bounds,schema_version:2,supported_schema_versions:[2],
    household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes'};
  }finally{kurashiReleaseLock_(lock)}
 }
@@ -2024,7 +2037,7 @@ function kurashiSnapshotPage_(user,p){
    if(!parent||String(parent.household_id)!==hid)kurashiSyncConflict_();
   }
   return kurashiBoundPage_({status:'snapshot_page',household_id:hid,generation_id:state.generation_id,
-   sequence_no:p.sequence_no,table:p.table,end_row:p.end_row,offset:p.next_row},entries,p.next_row,p.next_row+n<=p.end_row);
+   sequence_no:p.sequence_no,table:p.table,end_row:p.end_row,offset:p.next_row},p.table==='products'?entries.map(kurashiProductPublic_):entries,p.next_row,p.next_row+n<=p.end_row);
  }finally{kurashiReleaseLock_(lock)}
 }
 function kurashiDeltaPage_(user,p){
@@ -2056,4 +2069,104 @@ function kurashiDeltaPage_(user,p){
   return kurashiBoundPage_({status:'delta_page',household_id:hid,generation_id:state.generation_id,
    sequence_no:head,from_sequence:p.sequence_no,window_from:p.window_from,window_to:to,offset:p.offset},entries.slice(p.offset),p.offset,false);
  }finally{kurashiReleaseLock_(lock)}
+}
+
+const KURASHI_CLEANUP_GRACE_MS_=24*60*60*1000;
+function kurashiProductPublic_(row){
+ const {cleanup_after,...publicRow}=row;return kurashiPublic_(publicRow);
+}
+function kurashiCleanupIsDue_(row,now){
+ const due=Date.parse(row.cleanup_after||'');
+ return !!row.cleanup_after&&Number.isFinite(due)&&due<=now;
+}
+// Derived internal metadata, not a business version. Recomputed idempotently
+// before the enclosing operation commits, including after interrupted writes.
+function kurashiCleanupWrite_(book,entry,value){
+ const schema=kurashiSchema_(),headers=schema.products,col=headers.indexOf('cleanup_after')+1;
+ if(!col)kurashiSyncConflict_();
+ const sheet=kurashiSheet_('products',book,schema),row=entry.row;
+ if(String(sheet.getRange(row,1,1,1).getValues()[0][0])!==String(entry.value.product_id))kurashiSyncConflict_();
+ const range=sheet.getRange(row,col,1,1);
+ range.setNumberFormat('@');
+ try{range.setValues([[value]])}finally{const cache=kurashiRowCache_(book);if(cache)cache.delete('products')}
+}
+function kurashiCleanupReferenced_(book,hid,ids){
+ const used=new Set();
+ if(!ids.size)return used;
+ for(const a of kurashiDeltaLookup_(book,'receipt_name_mappings','auto_match_product_id',ids))used.add(String(a.auto_match_product_id));
+ const remaining=new Set([...ids].filter(id=>!used.has(id)));
+ const lines=kurashiDeltaLookup_(book,'record_items','linked_product_id',remaining).filter(r=>!r.deleted_at);
+ const parents=new Map(kurashiDeltaLookup_(book,'records','record_id',new Set(lines.map(r=>String(r.record_id))),true).map(r=>[String(r.record_id),r]));
+ for(const line of lines){
+  const parent=parents.get(String(line.record_id));
+  if(!parent||String(parent.household_id)!==hid)kurashiSyncConflict_();
+  if(!parent.deleted_at)used.add(String(line.linked_product_id));
+ }
+ return used;
+}
+function kurashiCleanupCandidateIds_(plan){
+ const ids=new Set(),add=v=>{if(typeof v==='string'&&v)ids.add(v)};
+ const alias=r=>add(r?.auto_match_product_id),line=r=>add(r?.linked_product_id);
+ if(plan.action==='product.create'||plan.action==='product.update'&&
+    String(plan.before?.household_item_id||'')!==String(plan.entity?.household_item_id||''))add(plan.entity?.product_id);
+ else if(plan.action==='product.delete_unused')add(plan.entity?.product_id);
+ else if(plan.action==='product.cleanup_unused')for(const r of plan.entities||[])add(r.product_id);
+ else if(['alias.upsert','alias.link'].includes(plan.action)){alias(plan.before);alias(plan.entity)}
+ else if(plan.action==='record.item.link'){line(plan.before);line(plan.entity)}
+ else if(['record.create','record.update','record.delete'].includes(plan.action)){
+  for(const r of [...(plan.beforeItems||[]),...(plan.items||[])])line(r);
+  for(const r of plan.aliases||[])alias(r);
+  for(const change of plan.aliasUpdates||[]){alias(change.before);alias(change.after)}
+ }
+ return ids;
+}
+function kurashiCleanupApplyMetadata_(book,hid,rows,referenced){
+ const due=new Date(new Date().getTime()+KURASHI_CLEANUP_GRACE_MS_).toISOString();
+ for(const entry of rows){
+  const p=entry.value,id=String(p.product_id);
+  if(String(p.household_id)!==hid)kurashiSyncConflict_();
+  const next=p.deleted_at||p.household_item_id||referenced.has(id)?'':
+    (p.cleanup_after&&Number.isFinite(Date.parse(p.cleanup_after))?p.cleanup_after:due);
+  if(String(p.cleanup_after||'')!==next)kurashiCleanupWrite_(book,entry,next);
+ }
+}
+function kurashiTrackCleanup_(book,hid,plan){
+ const ids=kurashiCleanupCandidateIds_(plan);
+ if(!ids.size)return;
+ const schema=kurashiSchema_(),sheet=kurashiSheet_('products',book,schema),n=sheet.getLastRow()-1;
+ if(n<=0)return;
+ const col=sheet.getRange(2,1,n,1),positions=[];
+ if(ids.size<=8){
+  for(const id of ids)for(const hit of col.createTextFinder(id).matchEntireCell(true).matchCase(true).findAll())positions.push(hit.getRow());
+ }else col.getValues().forEach((v,i)=>{if(ids.has(String(v[0])))positions.push(i+2)});
+ const rows=positions.map(row=>kurashiSyncReadRow_(book,'products',row)),seen=new Set();
+ for(const {value:p} of rows){if(seen.has(String(p.product_id)))kurashiSyncConflict_();seen.add(String(p.product_id))}
+ const active=new Set(rows.filter(x=>!x.value.deleted_at&&!x.value.household_item_id).map(x=>String(x.value.product_id)));
+ kurashiCleanupApplyMetadata_(book,hid,rows,kurashiCleanupReferenced_(book,hid,active));
+}
+function kurashiSeedCleanup_(book,hid){
+ const products=kurashiRows_('products',book).filter(x=>String(x.value.household_id)===hid);
+ const records=new Set(kurashiRows_('records',book).filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at).map(x=>String(x.value.record_id)));
+ const lines=kurashiRows_('record_items',book).filter(x=>!x.value.deleted_at&&records.has(String(x.value.record_id)));
+ const mappings=kurashiRows_('receipt_name_mappings',book),used=new Set(mappings.map(x=>String(x.value.auto_match_product_id||'')).filter(Boolean));
+ for(const {value:r} of lines)if(r.linked_product_id)used.add(String(r.linked_product_id));
+ kurashiCleanupApplyMetadata_(book,hid,products,used);
+}
+function kurashiCleanupDue_(book,hid){
+ const state=kurashiSyncState_(book,hid);
+ if(!state||!Number.isSafeInteger(state.delta_floor)||state.pending)kurashiSyncConflict_();
+ const schema=kurashiSchema_(),sheet=kurashiSheet_('products',book,schema),n=sheet.getLastRow()-1;
+ if(n<=0)return;
+ const col=schema.products.indexOf('cleanup_after')+1,now=new Date().getTime(),due=[];
+ const dates=sheet.getRange(2,col,n,1).getValues();
+ for(let i=0;i<dates.length&&due.length<20;i++){
+  if(kurashiCleanupIsDue_({cleanup_after:dates[i][0]},now))due.push(kurashiSyncReadRow_(book,'products',i+2));
+ }
+ if(!due.length)return;
+ const ids=new Set(due.filter(x=>!x.value.deleted_at&&!x.value.household_item_id).map(x=>String(x.value.product_id)));
+ const used=kurashiCleanupReferenced_(book,hid,ids);
+ const unused=due.filter(x=>!x.value.deleted_at&&!x.value.household_item_id&&!used.has(String(x.value.product_id))&&kurashiCleanupIsDue_(x.value,now)&&Number.isSafeInteger(Number(x.value.version))&&Number(x.value.version)>=1);
+ const selected=new Set(unused.map(x=>String(x.value.product_id)));
+ kurashiCleanupApplyMetadata_(book,hid,due.filter(x=>!selected.has(String(x.value.product_id))),used);
+ if(unused.length)kurashiSweepUnusedProducts_(book,hid,due,unused,state.committed_sequence);
 }
