@@ -3889,9 +3889,15 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
 // recoverable journaled tombstone without modifying the schema.
 {
  const f=fixture(api);
- const group=f.call('bootstrap').data.household_items[0];
- const chain=f.call('bootstrap').data.retail_chains[0];
- const make=(name,groupId=null)=>f.call('product.create',{name,household_item_id:groupId,package_quantity:null,package_unit:null},'op-clean-create-'+name+'-abcdefghijkl').data.entity;
+ const groupResult=f.call('item.create',{name:'整理テスト日用品'},'op-clean-group-abcdefghijkl');
+ const chainResult=f.call('store.create',{name:'整理テスト店舗'},'op-clean-chain-abcdefghijkl');
+ assert.equal(groupResult.ok,true,JSON.stringify(groupResult));
+ assert.equal(chainResult.ok,true,JSON.stringify(chainResult));
+ const group=groupResult.data.entity,chain=chainResult.data.entity;
+ const make=(name,groupId=null)=>{
+  const result=f.call('product.create',{name,household_item_id:groupId,package_quantity:null,package_unit:null},'op-clean-create-'+name+'-abcdefghijkl');
+  assert.equal(result.ok,true,JSON.stringify(result));return result.data.entity;
+ };
  const unused=make('unused'),linked=make('linked'),alias=make('alias'),grouped=make('grouped',group.household_item_id),changed=make('changed');
  assert.equal(f.call('record.create',{record_type:'receipt',chain_id:chain.chain_id,record_date:'2026-11-30',items:[{raw_name:'',linked_product_id:linked.product_id,quantity:1,line_total_tax_included:100}]},'op-clean-record-abcdefghijkl').ok,true);
  assert.equal(f.call('alias.upsert',{chain_id:chain.chain_id,raw_alias:'alias fixture',auto_match_product_id:alias.product_id},'op-clean-alias-abcdefghijkl').ok,true);
