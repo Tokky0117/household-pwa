@@ -40,7 +40,7 @@ function fixture(src,delta=false){
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return Array.from(t).map(c=>c.charCodeAt(0)&255)},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:['2026-12-04T00:00:00.000Z']))}}
  const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
- const call=(action,payload={},operation_id,sync_cursor)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
+ const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
  return {call,db,formats,props,init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
@@ -213,3 +213,48 @@ console.log('Delta: cursor, deduplication, receipt replacement and deletion pass
  assert.equal(f.db.change_log.length,before);
 }
 console.log('Bundled save: concurrent updates, replay and client merge passed');
+
+{
+ const f=fixture(api,true),g=f.init().generation_id;
+ const m=f.call('bootstrap',{},undefined,undefined,1).result.data;
+ assert.equal(m.status,'snapshot_manifest');
+ assert.equal(m.bounds.household_items,2);
+ const page=f.call('sync.snapshot.page',{generation_id:g,sequence_no:0,table:'household_items',next_row:2,end_row:2}).result.data;
+ assert.equal(page.done,true);assert.equal(page.next_offset,3);assert.equal(page.entries[0].household_item_id,'i');
+ const base=f.call('bootstrap').result.data;
+ for(let i=0;i<501;i++){
+  const id='paged-test-op-'+String(i).padStart(10,'0');
+  assert.equal(f.call('item.update',{household_item_id:'i',version:i+1,in_stock:i%2===0},id).result.ok,true);
+ }
+ assert.equal(f.call('sync.delta',{generation_id:g,sequence_no:0}).result.data.status,'range_too_large');
+ const request={generation_id:g,sequence_no:0,head:null,window_from:0,offset:0};
+ const first=f.call('sync.delta.page',request).result.data;
+ assert.equal(first.sequence_no,501);assert.equal(first.window_to,100);assert.equal(first.entries.length,1);assert.equal(first.entries[0][2].version,502);
+ assert.equal(f.call('item.update',{household_item_id:'i',version:502,in_stock:false},'paged-test-intervening-001').result.ok,true);
+ assert.equal(f.call('sync.delta.page',{...request,head:501,window_from:100}).result.data.status,'restart_required');
+ const snapshotCode=client.slice(client.indexOf(' function invalidSnapshot('),client.indexOf(' function upgradeV46Snapshot('));
+ const deltaCode=client.slice(client.indexOf(' const deltaTables='),client.indexOf(' function installConfirmed('));
+ let inject=false;
+ const requestWithRecovery=async(action,payload={})=>{
+  const r=f.call(action,payload,undefined,undefined,action==='bootstrap'?1:undefined).result;
+  if(!r.ok)throw Error(JSON.stringify(r.error));
+  if(inject&&action==='sync.snapshot.page'&&payload.table==='household_items'){
+   inject=false;assert.equal(f.call('item.update',{household_item_id:'i',version:503,in_stock:true},'snapshot-intervening-0001').result.ok,true);
+  }
+  return r.data;
+ };
+ const methods=new Function('requestWithRecovery','const householdFlatPreview=true;const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;const isV2=b=>Number(b.schema_version)===2;const canonicalPurchaseDate=v=>v;'+snapshotCode+deltaCode+'return {pagedDelta,fullSnapshot};')(requestWithRecovery);
+ const latest=await methods.pagedDelta(base);
+ assert.equal(latest.sequence_no,502);assert.equal(latest.household_items[0].version,503);
+ assert.deepEqual(await methods.fullSnapshot(),latest);
+ inject=true;
+ const after=await methods.fullSnapshot();
+ assert.equal(after.sequence_no,503);assert.equal(after.household_items[0].in_stock,true);
+ assert.deepEqual(after,f.call('bootstrap').result.data);
+ const bound=new Function(api.slice(api.indexOf('function kurashiUtf8Size_('),api.indexOf('function kurashiDelta_('))+api.slice(api.indexOf('function kurashiBoundPage_('),api.indexOf('function kurashiSnapshotManifest_('))+'return kurashiBoundPage_;')();
+ const big=Array.from({length:20},()=>({name:'あ'.repeat(30000)}));
+ const bounded=bound({status:'test'},big,0,false);
+ assert.equal(bounded.done,false);assert.ok(bounded.next_offset>0&&bounded.next_offset<big.length);
+ assert.ok(new TextEncoder().encode(JSON.stringify({ok:true,data:bounded})).length<=800000);
+}
+console.log('Paged synchronization: fixed-head restart, full snapshot catch-up and UTF-8 response bound passed');

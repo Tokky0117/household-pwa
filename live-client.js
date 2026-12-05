@@ -609,7 +609,7 @@
     method:'POST',mode:'cors',redirect:'follow',credentials:'omit',
     headers:{'Content-Type':'text/plain;charset=utf-8'},
     body:JSON.stringify({action,payload,client_schema_version:2,schema_version:2,
-      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{})}),signal:abort.signal
+      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{}),...(action==='bootstrap'?{snapshot_protocol:1}:{})}),signal:abort.signal
    });
    if(!response.ok)throw Error('HTTP_'+response.status);
    const raw=await response.text();
@@ -692,10 +692,88 @@
   next.records=next.records.map(r=>({...r}));
   return validateSnapshot(next,'server');
  }
+ async function pagedDelta(base){
+  const cursor=syncCursor(base),bad=()=>{throw Error('DELTA_PAGE_INVALID')};
+  for(let attempt=0;attempt<3;attempt++){
+   let head=null,windowFrom=cursor.sequence_no,offset=0;
+   const merged={},replaced=new Set();
+   for(;;){
+    const p=await requestWithRecovery('sync.delta.page',{...cursor,head,window_from:windowFrom,offset});
+    if(p?.status==='restart_required')break;
+    if(p?.status==='reset_required')return null;
+    if(p?.status!=='delta_page'||p.household_id!==base.household_id||p.generation_id!==cursor.generation_id||
+       p.from_sequence!==cursor.sequence_no||p.window_from!==windowFrom||p.offset!==offset||
+       !Number.isSafeInteger(p.sequence_no)||p.sequence_no<windowFrom||
+       head!==null&&head!==p.sequence_no||p.window_to!==Math.min(p.sequence_no,windowFrom+100)||
+       !Array.isArray(p.entries)||p.next_offset!==offset+p.entries.length||
+       typeof p.done!=='boolean'||!p.done&&!p.entries.length)bad();
+    head=p.sequence_no;
+    for(const e of p.entries){
+     if(!Array.isArray(e)||e.length!==3||!Object.hasOwn(deltaTables,e[1]))bad();
+     const [kind,table,value]=e;
+     if(kind==='replace'){if(table!=='record_items'||typeof value!=='string'||!value)bad();replaced.add(value);continue}
+     const id=kind==='upsert'?value?.[deltaTables[table]]:value;
+     if(!['upsert','delete'].includes(kind)||typeof id!=='string'||!id)bad();
+     const map=merged[table]||(merged[table]=new Map()),prior=map.get(id);
+     if(prior&&JSON.stringify(prior)!==JSON.stringify(e))bad();
+     map.set(id,e);
+    }
+    if(!p.done){offset=p.next_offset;continue}
+    if(p.window_to===head){
+     const changes={},deleted={};
+     for(const [table,map] of Object.entries(merged))for(const [kind,,value] of map.values()){
+      const dest=kind==='upsert'?changes:deleted;
+      (dest[table]||(dest[table]=[])).push(value);
+     }
+     return applyDelta(base,{status:'delta',household_id:base.household_id,generation_id:cursor.generation_id,
+      from_sequence:cursor.sequence_no,sequence_no:head,changes,deleted,replace_record_items:[...replaced]});
+    }
+    windowFrom=p.window_to;offset=0;
+   }
+  }
+  throw Error('同期中に別の端末で更新されました。再試行してください。');
+ }
+ function assembleSnapshot(manifest,rows){
+  const {bounds,status,...meta}=manifest,base={...meta,...rows};
+  for(const table of ['products','records'])base[table]=base[table].filter(r=>!r.deleted_at);
+  const products=new Set(base.products.map(r=>r.product_id)),records=new Set(base.records.map(r=>r.record_id)),
+    chains=new Set(base.retail_chains.map(r=>r.chain_id));
+  base.record_items=base.record_items.filter(r=>!r.deleted_at&&records.has(r.record_id));
+  base.receipt_name_mappings=base.receipt_name_mappings.filter(r=>chains.has(r.chain_id)&&
+    (!r.auto_match_product_id||products.has(r.auto_match_product_id)));
+  return validateSnapshot(base,'server');
+ }
  async function fullSnapshot(cleanup=false){
-  const raw=await requestWithRecovery('bootstrap',cleanup?{cleanup_unused_products:true}:{});
-  if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
-  return validateSnapshot(raw,'server');
+  for(let attempt=0;attempt<3;attempt++){
+   const raw=await requestWithRecovery('bootstrap',cleanup?{cleanup_unused_products:true}:{});
+   if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
+   if(raw?.status!=='snapshot_manifest')return validateSnapshot(raw,'server');
+   const cursor=syncCursor(raw),rows={},bad=()=>{throw Error('SNAPSHOT_PAGE_INVALID')};
+   if(!cursor||!raw.bounds||typeof raw.household_id!=='string')bad();
+   let reset=false;
+   for(const table of Object.keys(deltaTables)){
+    const end=raw.bounds[table];if(!Number.isSafeInteger(end)||end<1)bad();
+    rows[table]=[];
+    for(let pos=2;pos<=end;){
+     const p=await requestWithRecovery('sync.snapshot.page',{...cursor,table,next_row:pos,end_row:end});
+     if(p?.status==='reset_required'){reset=true;break}
+     if(p?.status!=='snapshot_page'||p.household_id!==raw.household_id||p.generation_id!==cursor.generation_id||
+        p.sequence_no!==cursor.sequence_no||p.table!==table||p.end_row!==end||p.offset!==pos||
+        !Array.isArray(p.entries)||!p.entries.length||p.next_offset!==pos+p.entries.length||
+        p.next_offset>end+1||p.done!==(p.next_offset===end+1))bad();
+     rows[table].push(...p.entries);pos=p.next_offset;
+    }
+    if(reset)break;
+   }
+   if(reset)continue;
+   // Fixed physical bounds followed by catch-up from the manifest cursor.
+   const base=assembleSnapshot(raw,rows);
+   const delta=await requestWithRecovery('sync.delta',cursor);
+   if(delta?.status==='delta')return applyDelta(base,delta);
+   if(delta?.status==='range_too_large'){const latest=await pagedDelta(base);if(latest)return latest}
+   else if(delta?.status!=='reset_required')bad();
+  }
+  throw Error('全取得中にデータが変更されました。再試行してください。');
  }
  async function currentSnapshot(base,bundled=null,cleanup=false){
   const cursor=syncCursor(base);
@@ -703,8 +781,11 @@
   let delta=bundled;
   if(!delta||delta.status==='retry_required')delta=await requestWithRecovery('sync.delta',cursor);
   if(delta?.status==='delta')return applyDelta(base,delta);
-  if(['reset_required','range_too_large','unsupported'].includes(delta?.status))
-   return fullSnapshot(false); // Staged large-volume fallback follows.
+  if(delta?.status==='range_too_large'){
+   const latest=await pagedDelta(base);if(latest)return latest;
+   return fullSnapshot(false);
+  }
+  if(['reset_required','unsupported'].includes(delta?.status))return fullSnapshot(false);
   throw Error('DELTA_RESPONSE_INVALID');
  }
  function installConfirmed(ws,prior,next){
@@ -1674,7 +1755,7 @@
  async function refreshBlockedProducts(){
   await boot();
   if(!blockedProductChange())throw Error('要確認の操作がありません');
-  const latest=validateSnapshot(await request('bootstrap'),'server');
+  const latest=await fullSnapshot();
   await modify(ws=>{
    if(ws.base&&ws.base.household_id!==latest.household_id)throw Error('HOUSEHOLD_CHANGED');
    ws.base=latest;return ws;
@@ -1688,7 +1769,7 @@
   const chosen=productId?String(productId):null;
   if(!chosen&&!held.canUnlink)throw Error('登録済みの商品を選んでください');
   // Always verify the authoritative product list before changing a queued ID.
-  const latest=validateSnapshot(await request('bootstrap'),'server');
+  const latest=await fullSnapshot();
   if(chosen&&!latest.products.some(p=>p.product_id===chosen&&!p.deleted_at))
    throw Error('選択した商品が見つかりません');
   const oldId=workspace.queue[0].id;
@@ -1794,7 +1875,7 @@
   // VERSION_CONFLICT is a definite rejection (no GAS operation journal).
   // Obtain fresh server versions, keep the user intent, assign a new operation ID.
   if((op.retries||0)>=3)throw Error('VERSION_CONFLICT_RETRY_LIMIT');
-  const base=validateSnapshot(await request('bootstrap'),'server');
+  const base=await fullSnapshot();
   await modify(ws=>{
    if(ws.base&&ws.base.household_id!==base.household_id)throw Error('HOUSEHOLD_CHANGED');
    const first=ws.queue[0];if(!first||first.id!==op.id)throw Error('QUEUE_CHANGED');
@@ -1952,7 +2033,7 @@
   if(!held)throw Error('取り消せる競合レシートがありません');
   const oldId=workspace.queue[0].id;
   // Fetch first. If offline, leave both the original draft and queue intact.
-  const latest=validateSnapshot(await request('bootstrap'),'server');
+  const latest=await fullSnapshot();
   await modify(ws=>{
    if(ws.queue[0]?.id!==oldId||ws.blocked?.id!==oldId||
       ws.blocked.reason!=='RECORD_CONFLICT'||

@@ -13,9 +13,9 @@ const endpoint=/const ENDPOINT='[^']*';/;
 const db="const DB_NAME='kurashi-stock-operations-v1'";
 const oldSnapshot="const OLD_SNAPSHOT='kurashi-new-confirmed-snapshot-v1'";
 const oldOperation="const OLD_OPERATION='kurashi-new-write-v1-temporary-household'";
-const request=' async function request(action,payload={},id=null){';
+const request=source.match(/ async function request\(action,payload=\{\},id=null(?:,cursor=null)?\)\{/)?.[0];
 if(!endpoint.test(source)||!source.includes(db)||!source.includes(oldSnapshot)||
- !source.includes(oldOperation)||!source.includes(request))
+ !source.includes(oldOperation)||!request||!source.includes(request))
  throw Error('PRODUCTION_CLIENT_TEMPLATE_CHANGED');
 source=source.replace(endpoint,"const ENDPOINT='"+supplied+"';");
 source=source.replace(db,"const DB_NAME='kurashi-stock-operations-production-v1'");

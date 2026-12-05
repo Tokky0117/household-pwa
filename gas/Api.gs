@@ -57,7 +57,15 @@ function doPost(e) {
       if(Object.keys(payload).some(k=>k!=='cleanup_unused_products')||
          ('cleanup_unused_products'in payload&&typeof payload.cleanup_unused_products!=='boolean'))
         kurashiFail_('BAD_REQUEST','同期の形式が不正です');
+      if(input.snapshot_protocol===1){
+       const manifest=kurashiSnapshotManifest_(user);
+       if(manifest)return kurashiReply_({ok:true,data:manifest});
+      }
       return kurashiReply_({ok:true,data:kurashiBootstrap_(user,payload.cleanup_unused_products===true)});
+    }
+    if(action==='sync.snapshot.page'||action==='sync.delta.page'){
+      if(input.operation_id)kurashiFail_('BAD_REQUEST','同期の形式が不正です');
+      return kurashiReply_({ok:true,data:action==='sync.snapshot.page'?kurashiSnapshotPage_(user,payload):kurashiDeltaPage_(user,payload)});
     }
     if(action==='sync.delta'){
       if(input.operation_id)kurashiFail_('BAD_REQUEST','同期の形式が不正です');
@@ -1946,16 +1954,106 @@ function kurashiDelta_(user,payload){
   // A later phase introduces staged paging. Never return an incomplete prefix
   // as if its cursor were committed.
   if(head-from>500)return {status:'range_too_large',...meta,from_sequence:from};
-  const schema=kurashiSchema_(),headers=schema.change_log,sheet=kurashiSheet_('change_log',book,schema);
-  const logs=sheet.getRange(from+2,1,head-from,headers.length).getValues(),targets=[];
-  logs.forEach((v,i)=>{
-   const log=Object.fromEntries(headers.map((k,j)=>[k,v[j]]));
-   if(Number(log.sequence_no)!==from+i+1||String(log.household_id)!==hid)kurashiSyncConflict_();
-   targets.push(...kurashiDecodeTargets_(log.affected_targets));
-  });
-  const data={status:'delta',...meta,from_sequence:from,...kurashiDeltaMaterialize_(book,hid,targets)};
+  const data={status:'delta',...meta,from_sequence:from,...kurashiDeltaMaterialize_(book,hid,kurashiDeltaTargets_(book,hid,from,head))};
   const json=JSON.stringify({ok:true,data});
   // Conservative UTF-8 bound; BMP Japanese and supplementary characters.
    return kurashiUtf8Size_(json)>800000?{status:'range_too_large',...meta,from_sequence:from}:data;
+ }finally{kurashiReleaseLock_(lock)}
+}
+
+function kurashiDeltaTargets_(book,hid,from,to){
+ const schema=kurashiSchema_(),headers=schema.change_log,sheet=kurashiSheet_('change_log',book,schema);
+ const logs=sheet.getRange(from+2,1,to-from,headers.length).getValues(),targets=[];
+ logs.forEach((v,i)=>{
+  const log=Object.fromEntries(headers.map((k,j)=>[k,v[j]]));
+  if(Number(log.sequence_no)!==from+i+1||String(log.household_id)!==hid)kurashiSyncConflict_();
+  targets.push(...kurashiDecodeTargets_(log.affected_targets));
+ });
+ return targets;
+}
+// Actual UTF-8 response budget, with room for changing offset metadata.
+function kurashiBoundPage_(meta,entries,offset,moreAfter){
+ const result={...meta,entries:[],next_offset:offset,done:false};
+ let bytes=kurashiUtf8Size_(JSON.stringify({ok:true,data:result}))+64;
+ for(const entry of entries){
+  const size=kurashiUtf8Size_(JSON.stringify(entry))+1;
+  if(bytes+size>800000)break;
+  result.entries.push(entry);bytes+=size;result.next_offset++;
+ }
+ if(entries.length&&!result.entries.length)kurashiFail_('SYNC_ROW_TOO_LARGE','同期データ1件が上限を超えています');
+ result.done=result.entries.length===entries.length&&!moreAfter;
+ return result;
+}
+function kurashiSnapshotManifest_(user){
+ const hid=user.householdId,lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期が混み合っています');
+ try{
+  const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
+  if(!state||!Number.isSafeInteger(state.delta_floor))return null;
+  if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+  const bounds={};
+  for(const table of Object.keys(KURASHI_DELTA_TABLES_))bounds[table]=kurashiSyncLastRow_(book,table);
+  return {status:'snapshot_manifest',household_id:hid,generation_id:state.generation_id,
+   sequence_no:state.committed_sequence,delta_floor:state.delta_floor,bounds,schema_version:2,supported_schema_versions:[2],
+   household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes'};
+ }finally{kurashiReleaseLock_(lock)}
+}
+function kurashiSnapshotPage_(user,p){
+ if(Object.keys(p).sort().join(',')!=='end_row,generation_id,next_row,sequence_no,table'||
+    !Object.hasOwn(KURASHI_DELTA_TABLES_,p.table)||typeof p.generation_id!=='string'||
+    !Number.isSafeInteger(p.sequence_no)||p.sequence_no<0||
+    !Number.isSafeInteger(p.next_row)||p.next_row<2||!Number.isSafeInteger(p.end_row)||p.end_row<p.next_row)
+  kurashiFail_('BAD_REQUEST','全取得の形式が不正です');
+ const hid=user.householdId,lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期が混み合っています');
+ try{
+  const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
+  if(!state||state.generation_id!==p.generation_id||p.sequence_no<state.delta_floor||p.sequence_no>state.committed_sequence)
+   return {status:'reset_required'};
+  if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+  const schema=kurashiSchema_(),headers=schema[p.table],sheet=kurashiSheet_(p.table,book,schema);
+  if(p.end_row>sheet.getLastRow())kurashiSyncConflict_();
+  const n=Math.min(500,p.end_row-p.next_row+1);
+  const entries=sheet.getRange(p.next_row,1,n,headers.length).getValues().map(v=>
+   Object.fromEntries(headers.map((k,i)=>[k,kurashiCellValue_(p.table,k,v[i],book)])));
+  const parentTable=p.table==='record_items'?'records':p.table==='receipt_name_mappings'?'retail_chains':null;
+  const parentKey=parentTable?KURASHI_DELTA_TABLES_[parentTable]:null;
+  const owned=parentTable?new Map(kurashiDeltaLookup_(book,parentTable,parentKey,new Set(entries.map(r=>String(r[parentKey]))),true).map(r=>[String(r[parentKey]),r])):null;
+  for(const row of entries){
+   const parent=owned?owned.get(String(row[parentKey])):row;
+   if(!parent||String(parent.household_id)!==hid)kurashiSyncConflict_();
+  }
+  return kurashiBoundPage_({status:'snapshot_page',household_id:hid,generation_id:state.generation_id,
+   sequence_no:p.sequence_no,table:p.table,end_row:p.end_row,offset:p.next_row},entries,p.next_row,p.next_row+n<=p.end_row);
+ }finally{kurashiReleaseLock_(lock)}
+}
+function kurashiDeltaPage_(user,p){
+ if(Object.keys(p).sort().join(',')!=='generation_id,head,offset,sequence_no,window_from'||
+    typeof p.generation_id!=='string'||!Number.isSafeInteger(p.sequence_no)||p.sequence_no<0||
+    !(p.head===null||Number.isSafeInteger(p.head)&&p.head>=p.sequence_no)||
+    !Number.isSafeInteger(p.window_from)||p.window_from<p.sequence_no||
+    !Number.isSafeInteger(p.offset)||p.offset<0)
+  kurashiFail_('BAD_REQUEST','差分分割の形式が不正です');
+ const hid=user.householdId,lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期が混み合っています');
+ try{
+  const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
+  if(!state||state.generation_id!==p.generation_id||p.sequence_no<state.delta_floor||p.sequence_no>state.committed_sequence)
+   return {status:'reset_required'};
+  if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+  const head=state.committed_sequence;
+  if(p.head!==null&&p.head!==head)return {status:'restart_required'};
+  if(p.window_from>head)kurashiSyncConflict_();
+  const to=Math.min(head,p.window_from+100),entries=[];
+  if(to>p.window_from){
+   const d=kurashiDeltaMaterialize_(book,hid,kurashiDeltaTargets_(book,hid,p.window_from,to));
+   for(const id of d.replace_record_items)entries.push(['replace','record_items',id]);
+   for(const [table,rows] of Object.entries(d.changes))for(const row of rows)entries.push(['upsert',table,row]);
+   for(const [table,ids] of Object.entries(d.deleted))for(const id of ids)entries.push(['delete',table,id]);
+   entries.sort((a,b)=>{const key=x=>x[0]+'|'+x[1]+'|'+(typeof x[2]==='object'?x[2][KURASHI_DELTA_TABLES_[x[1]]]:x[2]);return key(a)<key(b)?-1:key(a)>key(b)?1:0});
+  }
+  if(p.offset>entries.length)kurashiSyncConflict_();
+  return kurashiBoundPage_({status:'delta_page',household_id:hid,generation_id:state.generation_id,
+   sequence_no:head,from_sequence:p.sequence_no,window_from:p.window_from,window_to:to,offset:p.offset},entries.slice(p.offset),p.offset,false);
  }finally{kurashiReleaseLock_(lock)}
 }
