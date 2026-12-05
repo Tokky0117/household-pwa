@@ -628,7 +628,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  vm.runInContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
  vm.runInContext('let scanMatchCache=null;'+app.slice(app.indexOf('const scanVariantKey='),app.indexOf('const scanDate=')),ctx);
  vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
- vm.runInContext(app.slice(app.indexOf('function registrationCandidates('),app.indexOf('function pickerResults(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function searchSimilarity('),app.indexOf('function pickerResults(')),ctx);
  for(const [query,id] of [['はん','bread'],['金ちやん鍋焼肉うどむ','noodle'],['チャルメラ バリカ夕豚骨','shape']]){
   assert.ok(ctx.registrationCandidates(query).some(p=>p.id===id),query);
   assert.ok(!ctx.registrationCandidates(query,Infinity,4).some(p=>p.id===id),query);
