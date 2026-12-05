@@ -291,3 +291,33 @@ console.log('Paged synchronization: fixed-head restart, full snapshot catch-up a
  assert.equal(f.call('bootstrap').result.data.products.some(p=>Object.hasOwn(p,'cleanup_after')),false);
 }
 console.log('Cleanup: grace, re-reference, receipt deletion, old-client guard, interrupted deletion and idle read budget passed');
+
+{
+ const helperCode=client.slice(client.indexOf(" const ENTITY_PREFIX="),client.indexOf(" // One atomic IndexedDB transaction per change."));
+ const deltaCode=client.slice(client.indexOf(" const deltaTables="),client.indexOf(" async function pagedDelta("));
+ const snapshotCode=client.slice(client.indexOf(" function invalidSnapshot("),client.indexOf(" function upgradeV46Snapshot("));
+ const helpers=new Function('const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;const isV2=b=>Number(b.schema_version)===2;const canonicalPurchaseDate=v=>v;'+snapshotCode+deltaCode+helperCode+'return {entityDiff,entityMetadata,assembleEntities,applyDelta};')();
+ const f=fixture(api,true),g=f.init().generation_id,base=f.call('bootstrap').result.data;
+ const initial=helpers.entityDiff(null,base);
+ assert.equal(initial.puts.length,3);assert.equal(initial.deletes.length,0);
+ assert.deepEqual(helpers.assembleEntities(helpers.entityMetadata(base),initial.puts.map(x=>x.value)),base);
+ const unchanged=helpers.applyDelta(base,f.call('sync.delta',{generation_id:g,sequence_no:0}).result.data);
+ assert.equal(unchanged,base);
+ assert.equal(f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'idb-selective-stock-0001').result.ok,true);
+ const next=helpers.applyDelta(base,f.call('sync.delta',{generation_id:g,sequence_no:0}).result.data);
+ const diff=helpers.entityDiff(base,next);
+ assert.equal(diff.puts.length,1);assert.equal(diff.deletes.length,0);
+ assert.equal(diff.puts[0].value.table,'household_items');
+ const receipt={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[{raw_name:'商品',linked_product_id:'p',quantity:1,line_total_tax_included:100}]};
+ const created=f.call('record.create',receipt,'idb-selective-receipt-01').result.data;
+ const withRecord=helpers.applyDelta(next,f.call('sync.delta',{generation_id:g,sequence_no:1}).result.data);
+ assert.equal(f.call('record.delete',{record_id:created.record.record_id,version:1},'idb-selective-delete-01').result.ok,true);
+ const withoutRecord=helpers.applyDelta(withRecord,f.call('sync.delta',{generation_id:g,sequence_no:2}).result.data);
+ assert.equal(helpers.entityDiff(withRecord,withoutRecord).deletes.length,2);
+ // A stock change in a 50,000-line base never writes those receipt rows.
+ const big={...base,record_items:Array.from({length:50000},(_,i)=>({record_item_id:'line-'+i}))};
+ const changed={...big,household_items:next.household_items,sequence_no:next.sequence_no};
+ assert.equal(helpers.entityDiff(big,changed).puts.length,1);
+ assert.equal(helpers.entityDiff(big,big).puts.length,0);
+}
+console.log('Entity storage: selective rows, no-change reuse, deletion and 50,000-line write budget passed');

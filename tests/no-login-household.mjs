@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
-import {IDBFactory} from 'fake-indexeddb';
+import {IDBFactory,IDBKeyRange} from 'fake-indexeddb';
 
 const setup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
 const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
@@ -258,6 +258,7 @@ function appSession(idbFactory=factory,fetcher=mockFetch){
   runScripts:'outside-only',pretendToBeVisual:true
  });
  Object.defineProperty(dom.window,'indexedDB',{configurable:true,value:idbFactory});
+ Object.defineProperty(dom.window,'IDBKeyRange',{configurable:true,value:IDBKeyRange});
  dom.window.fetch=fetcher;dom.window.scrollTo=()=>{};
  dom.window.HTMLElement.prototype.scrollIntoView=()=>{}; // supported by iOS Safari, absent in jsdom
  dom.window.console=console;
@@ -4079,4 +4080,66 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
  assert.ok(present().includes(linked.product_id)&&present().includes(alias.product_id)&&present().includes(grouped.product_id));
  cleanupUI.window.close();
  console.log('Server-only batch cleanup, read-only default, partial recovery and one-round-trip guarded bootstrap: OK');
+}
+
+ // Managed storage migration and restart use the real fake-indexeddb engine.
+{
+ const f=fixture(api,2);
+ const seed=f.call('item.create',{name:'分割保存テスト'},'op-idb-entity-seed-123456789').data.entity;
+ const generation='idb-managed-generation',factory=new IDBFactory();
+ let managed=false,online=true;
+ const requests=[];
+ const full=()=>({...f.call('bootstrap').data,...(managed?{generation_id:generation,delta_floor:0}:{})});
+ const fetcher=async(_url,opts)=>{
+  const req=JSON.parse(opts.body);requests.push(req);
+  if(!online)throw Error('SIMULATED_OFFLINE');
+  const base=full();
+  const delta=cursor=>({status:'delta',household_id:base.household_id,generation_id:generation,
+   from_sequence:cursor.sequence_no,sequence_no:base.sequence_no,
+   changes:cursor.sequence_no===base.sequence_no?{}:{household_items:base.household_items},deleted:{},replace_record_items:[]});
+  let result;
+  if(req.action==='bootstrap')result={ok:true,data:full()};
+  else if(req.action==='sync.delta')result={ok:true,data:delta(req.payload)};
+  else{
+   result=f.call(req.action,req.payload,req.operation_id);
+   if(result.ok&&req.sync_cursor){const now=full();result.data.sync={status:'delta',household_id:now.household_id,generation_id:generation,
+    from_sequence:req.sync_cursor.sequence_no,sequence_no:now.sequence_no,changes:{household_items:now.household_items},deleted:{},replace_record_items:[]}}
+  }
+  return {ok:true,text:async()=>JSON.stringify(result)};
+ };
+ const open=()=>new Promise((resolve,reject)=>{const r=factory.open('kurashi-stock-operations-v1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+ const read=async()=>{
+  const db=await open();return new Promise((resolve,reject)=>{
+   const tx=db.transaction('workspace','readonly'),s=tx.objectStore('workspace'),primary=s.get('primary'),entities=s.getAll(IDBKeyRange.bound('entity-v2:','entity-v2:\uffff'));
+   tx.oncomplete=()=>{db.close();resolve({primary:primary.result,entities:entities.result})};tx.onerror=()=>reject(tx.error);
+  });
+ };
+ let phone=appSession(factory,fetcher);
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'legacy storage ready');
+ await phone.window.KurashiLive.saveReceiptDraft({source:'manual',items:[]});
+ assert.ok(Array.isArray((await read()).primary.base.household_items));
+ managed=true;
+ assert.equal(await phone.window.KurashiLive.load(),true);
+ let state=await read();
+ assert.equal(state.primary.storage_format,2);
+ assert.equal(Object.hasOwn(state.primary.base,'household_items'),false);
+ assert.ok(state.entities.some(x=>x.table==='household_items'&&x.row.household_item_id===seed.household_item_id));
+ const revision=state.primary.entity_revision;
+ assert.equal(await phone.window.KurashiLive.load(),true);
+ assert.equal((await read()).primary.entity_revision,revision);
+ online=false;
+ await phone.window.KurashiLive.toggleStock(seed.household_item_id);
+ await waitFor(()=>phone.window.KurashiLive.state().queued===1&&!phone.window.KurashiLive.state().busy,'offline split queue retained');
+ state=await read();assert.equal(state.primary.queue.length,1);
+ const pendingId=state.primary.queue[0].id;
+ phone.window.close();
+ online=true;phone=appSession(factory,fetcher);
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'split snapshot restart and queue replay');
+ state=await read();
+ assert.equal(state.primary.queue.length,0);
+ assert.ok(requests.some(r=>r.operation_id===pendingId));
+ assert.ok(state.entities.some(x=>x.table==='household_items'&&x.row.household_item_id===seed.household_item_id&&x.row.in_stock===true));
+ assert.equal((await phone.window.KurashiLive.loadReceiptDraft()).source,'manual');
+ phone.window.close();
+ console.log('Managed IndexedDB migration, offline queue and draft preservation: OK');
 }

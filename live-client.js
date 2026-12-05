@@ -195,11 +195,11 @@
   delete upgraded.item_groups;delete upgraded.stores;delete upgraded.product_aliases;
   return validateSnapshot(upgraded);
  }
- const normalizeWorkspace=doc=>{
+ const normalizeWorkspace=(doc,trustedBase=undefined)=>{
   if(!doc||!Array.isArray(doc.queue))return blank();
   if(doc.base&&legacyV46Snapshot(doc.base)&&doc.queue.length)
    throw Error('旧試作版の未送信操作が残っています。操作データを削除せず、移行を停止しました。');
-  const base=doc.base?upgradeV46Snapshot(doc.base):null;
+  const base=trustedBase!==undefined?trustedBase:doc.base?upgradeV46Snapshot(doc.base):null;
   return {base,queue:doc.queue,blocked:doc.blocked||null,
    productIdMap:doc.productIdMap&&typeof doc.productIdMap==='object'?doc.productIdMap:{},
    householdItemIdMap:doc.householdItemIdMap&&typeof doc.householdItemIdMap==='object'?doc.householdItemIdMap:{},
@@ -525,35 +525,100 @@
    tx.onabort=()=>reject(tx.error||Error('読み取り補正候補を保存できません'));
   });
  }
+ // Managed snapshots: each authoritative entity is a separate key. Queue,
+ // temporary IDs, base metadata and the entity changes share one transaction.
+ // No second permanent copy of the confirmed snapshot is retained.
+ const ENTITY_PREFIX='entity-v2:';
+ let cachedEntityRevision=null,cachedEntityBase=null;
+ function entityKey(table,id){return ENTITY_PREFIX+table+':'+id}
+ function entityRange(){return window.IDBKeyRange.bound(ENTITY_PREFIX,ENTITY_PREFIX+'\uffff')}
+ function entityMetadata(base){
+  const meta={...base};for(const table of Object.keys(deltaTables))delete meta[table];
+  return meta;
+ }
+ function assembleEntities(meta,entries){
+  const base={...meta};
+  for(const table of Object.keys(deltaTables))base[table]=[];
+  for(const entry of entries){
+   if(!entry||!Object.hasOwn(deltaTables,entry.table)||!entry.row)throw Error('LOCAL_ENTITY_INVALID');
+   base[entry.table].push(entry.row);
+  }
+  return validateSnapshot(base);
+ }
+ function entityDiff(before,after){
+  const puts=[],deletes=[];
+  for(const [table,key] of Object.entries(deltaTables)){
+   const old=before?.[table]||[],next=after[table]||[];
+   if(old===next)continue;
+   const previous=new Map(old.map(row=>[row[key],row])),seen=new Set();
+   for(const row of next){
+    const id=row[key];if(typeof id!=='string'||!id||seen.has(id))throw Error('LOCAL_ENTITY_INVALID');
+    seen.add(id);
+    const prior=previous.get(id);
+    if(prior!==row&&(!prior||JSON.stringify(prior)!==JSON.stringify(row)))
+     puts.push({key:entityKey(table,id),value:{table,row}});
+   }
+   for(const id of previous.keys())if(!seen.has(id))deletes.push(entityKey(table,id));
+  }
+  return {puts,deletes};
+ }
  // One atomic IndexedDB transaction per change. No UI update before disk commit.
  async function modify(change,allowLegacyImport=false){
   const db=await openDatabase();
   return new Promise((resolve,reject)=>{
-   let next,done=false,reason=null;
+   let next,done=false,reason=null,nextRevision=null;
    const tx=db.transaction(STORE,'readwrite'),store=tx.objectStore(STORE);
    const read=store.get(KEY);
-   read.onsuccess=()=>{
+   const fail=e=>{reason=e;tx.abort()};
+   const run=(prior,base,split)=>{
     try{
-     const prior=read.result;
      if(legacyV46Snapshot(prior?.base)){
       if(prior.queue?.length)throw Error('旧試作版の未送信操作が残っています。データを削除せず、移行を停止しました。');
-      // Preserve the unmodified local snapshot and IDs before converting.
-      // Both writes belong to one IndexedDB transaction.
       store.put(prior,'workspace-v46-backup-before-v94');
      }
      const priorQueue=(prior?.queue||[]).map(q=>JSON.stringify(q));
-     next=change(normalizeWorkspace(prior));
+     next=change(normalizeWorkspace(prior,split?base:undefined));
      if(!next||!Array.isArray(next.queue))throw Error('QUEUE_STATE_INVALID');
      if(!allowLegacyImport&&!isV2(next.base)&&next.queue.some(q=>!priorQueue.includes(JSON.stringify(q))))
       throw Error('最新のデータ構造で同期してから保存してください。既存の操作は保持しています。');
      if(prior?.base&&!isV2(prior.base)&&isV2(next.base))
       store.put(prior,'workspace-v1-backup-before-v2');
-     store.put(next,KEY);
-    }catch(e){reason=e;tx.abort()}
+     if(split||syncCursor(next.base)){
+      if(!syncCursor(next.base))throw Error('同期方式が変更されています。最新のアプリで同期してください');
+      const diff=entityDiff(split?base:null,next.base);
+      for(const entry of diff.puts)store.put(entry.value,entry.key);
+      for(const key of diff.deletes)store.delete(key);
+      const meta=entityMetadata(next.base);
+      const changed=!split||diff.puts.length||diff.deletes.length||
+       JSON.stringify(meta)!==JSON.stringify(prior.base);
+      nextRevision=changed?uid():prior.entity_revision;
+      const persisted={...next,base:meta,storage_format:2,entity_revision:nextRevision};
+      // An unchanged sync needs neither a row write nor a metadata write.
+      if(!split||changed||JSON.stringify(persisted)!==JSON.stringify(prior))
+       store.put(persisted,KEY);
+     }else store.put(next,KEY);
+    }catch(e){fail(e)}
    };
-   tx.oncomplete=()=>{done=true;workspace=next;notify();resolve(next)};
+   read.onsuccess=()=>{
+    const prior=read.result;
+    if(prior?.storage_format!==2){run(prior,null,false);return}
+    if(typeof prior.entity_revision!=='string'||!prior.entity_revision||!syncCursor(prior.base)){
+     fail(Error('LOCAL_ENTITY_INVALID'));return;
+    }
+    if(cachedEntityBase&&cachedEntityRevision===prior.entity_revision){
+     run(prior,cachedEntityBase,true);return;
+    }
+    try{
+     const req=store.getAll(entityRange());
+     req.onsuccess=()=>{try{run(prior,assembleEntities(prior.base,req.result),true)}catch(e){fail(e)}};
+    }catch(e){fail(e)}
+   };
+   tx.oncomplete=()=>{
+    done=true;cachedEntityRevision=nextRevision;cachedEntityBase=nextRevision?next.base:null;
+    workspace=next;notify();resolve(next)
+   };
    tx.onabort=()=>{if(!done)reject(reason||tx.error||Error('LOCAL_SAVE_FAILED'))};
-   tx.onerror=()=>{}; // onabort handles transaction failure.
+   tx.onerror=()=>{};
   });
  }
  async function boot(){
@@ -686,10 +751,13 @@
    }
    next[table]=[...map.values()];
   }
-  if(delta.sequence_no===cursor.sequence_no&&(parents.size||Object.keys(changes).length||Object.keys(deleted).length))bad();
+  if(delta.sequence_no===cursor.sequence_no){
+   if(parents.size||Object.keys(changes).length||Object.keys(deleted).length)bad();
+   return base;
+  }
   // validateSnapshot normalizes dates in place; use copied record rows so
   // a rejected response cannot mutate the confirmed cache.
-  next.records=next.records.map(r=>({...r}));
+  if(next.records!==base.records)next.records=next.records.map(r=>({...r}));
   return validateSnapshot(next,'server');
  }
  async function pagedDelta(base){
