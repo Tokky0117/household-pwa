@@ -576,6 +576,7 @@
       if(prior.queue?.length)throw Error('旧試作版の未送信操作が残っています。データを削除せず、移行を停止しました。');
       store.put(prior,'workspace-v46-backup-before-v94');
      }
+     const priorSerialized=split?JSON.stringify(prior):null;
      const priorQueue=(prior?.queue||[]).map(q=>JSON.stringify(q));
      next=change(normalizeWorkspace(prior,split?base:undefined));
      if(!next||!Array.isArray(next.queue))throw Error('QUEUE_STATE_INVALID');
@@ -594,7 +595,7 @@
       nextRevision=changed?uid():prior.entity_revision;
       const persisted={...next,base:meta,storage_format:2,entity_revision:nextRevision};
       // An unchanged sync needs neither a row write nor a metadata write.
-      if(!split||changed||JSON.stringify(persisted)!==JSON.stringify(prior))
+      if(!split||changed||JSON.stringify(persisted)!==priorSerialized)
        store.put(persisted,KEY);
      }else store.put(next,KEY);
     }catch(e){fail(e)}

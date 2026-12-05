@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {gzipSync,gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
 const setup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
 const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
@@ -7,7 +9,7 @@ const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const schema=new Function(setup+';return KURASHI_NEW_SCHEMA')();
 const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','processed_at','cleanup_after']);
 const isDate=(n,k)=>dates.has(k)||n==='records'&&k==='record_date';
-function fixture(src,delta=false){
+function fixture(src,delta=false,rawJournal=false){
  const schema=delta?new Function(setup+';return KURASHI_SYNC_SCHEMA')():new Function(setup+';return KURASHI_NEW_SCHEMA')();
  const db=Object.fromEntries(Object.entries(schema).map(([n,h])=>[n,[h.slice()]]));
  const add=(n,o)=>db[n].push(schema[n].map(k=>o[k]??''));
@@ -29,7 +31,7 @@ function fixture(src,delta=false){
      }},
      setValues(matrix){bump('setValues');assert.equal(locked,true);if(failTable===n){if(failAt!==null&&failAt>0)failAt--;else{failTable=null;failAt=null;throw Error('INJECTED_WRITE_FAILURE')}}
        matrix.forEach((values,i)=>{const r=row+i;const dest=db[n][r-1]||Array(schema[n].length).fill('');
-       values.forEach((v,j)=>{const c=col+j;if(isDate(n,schema[n][c-1]))assert.ok(formats.has(n+':'+r+':'+c));dest[c-1]=v});db[n][r-1]=dest});
+       values.forEach((v,j)=>{if(typeof v==='string')assert.ok(v.length<=50000);const c=col+j;if(isDate(n,schema[n][c-1]))assert.ok(formats.has(n+':'+r+':'+c));dest[c-1]=v});db[n][r-1]=dest});
      }
    }}
  });
@@ -37,7 +39,7 @@ function fixture(src,delta=false){
  const spreadsheet={flush(){assert.equal(locked,true)},openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
  const locks={getScriptLock(){return {tryLock(){if(locked)return false;locked=true;return true},releaseLock(){locked=false}}}};
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
- const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return Array.from(t).map(c=>c.charCodeAt(0)&255)},formatDate(d){return d.toISOString().slice(0,10)}};
+ const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
  const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
  const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
@@ -321,3 +323,42 @@ console.log('Cleanup: grace, re-reference, receipt deletion, old-client guard, i
  assert.equal(helpers.entityDiff(big,big).puts.length,0);
 }
 console.log('Entity storage: selective rows, no-change reuse, deletion and 50,000-line write budget passed');
+
+{
+ // 100 long receipt lines, then a full replacement. Force incompressible
+ // storage in the fixture to exercise the multi-row path as well as gzip.
+ for(const raw of [false,true]){
+  const f=fixture(api,true,raw);f.init();
+  const items=Array.from({length:100},(_,i)=>({raw_name:'商品'+i+'あ'.repeat(90),linked_product_id:'p',quantity:1,line_total_tax_included:100}));
+  const payload={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items};
+  const op='large-journal-create-00001';
+  const result=f.call('record.create',payload,op).result;
+  assert.equal(result.ok,true,JSON.stringify(result));
+  const record=result.data.record;
+  const change={chain_id:'c',record_id:record.record_id,version:1,record_date:'2026-12-05',items:items.map(x=>({...x,quantity:2}))};
+  const id='large-journal-update-00001';
+  f.fail('record_items');
+  assert.equal(f.call('record.update',change,id).result.ok,false);
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const replay=f.call('record.update',change,id).result;
+  assert.equal(replay.ok,true);
+  assert.equal(replay.data.items.length,100);
+  assert.equal(f.call('bootstrap').result.data.record_items.length,100);
+  assert.equal(f.call('bootstrap').result.data.sequence_no,2);
+  assert.equal(f.db.change_log.length,3);
+  if(raw)assert.ok(f.db.processed_operations.some(r=>String(r[1]).startsWith('~retired~')));
+  else assert.ok(f.db.processed_operations.some(r=>String(r[3]).includes('"codec":"gzip"')));
+ }
+ // Failure before the fragment set is complete must not touch entities.
+ const f=fixture(api,true,true);f.init();
+ const payload={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:Array.from({length:100},(_,i)=>({raw_name:'商品'+i+'あ'.repeat(90),linked_product_id:'p',quantity:1,line_total_tax_included:100}))};
+ f.fail('processed_operations',1);
+ const id='large-journal-part-failure-01';
+ assert.equal(f.call('record.create',payload,id).result.ok,false);
+ assert.equal(f.db.records.length,1);
+ assert.equal(f.call('sync.recover').result.ok,true);
+ assert.equal(f.call('record.create',payload,id).result.ok,true);
+ assert.equal(f.call('bootstrap').result.data.sequence_no,1);
+ assert.equal(f.db.records.length,2);
+}
+console.log('Large journal: gzip, fragment fallback, incomplete preparation and replay passed');
