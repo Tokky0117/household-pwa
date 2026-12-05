@@ -11,6 +11,7 @@ const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','proce
 const isDate=(n,k)=>dates.has(k)||n==='records'&&k==='record_date';
 function fixture(src,delta=false,rawJournal=false){
  const schema=delta?new Function(setup+';return KURASHI_SYNC_SCHEMA')():new Function(setup+';return KURASHI_NEW_SCHEMA')();
+ const syncSchema=new Function(setup+';return KURASHI_SYNC_SCHEMA')();
  const db=Object.fromEntries(Object.entries(schema).map(([n,h])=>[n,[h.slice()]]));
  const add=(n,o)=>db[n].push(schema[n].map(k=>o[k]??''));
  add('households',{household_id:'h',version:1});
@@ -27,11 +28,11 @@ function fixture(src,delta=false,rawJournal=false){
      createTextFinder(id){return {matchEntireCell(){return this},matchCase(){return this},findAll(){return db[n].slice(1).flatMap((r,i)=>String(r[col-1])===id?[{getRow:()=>i+2}]:[])}}},
      getValues(){bump('getValues');if(row>1){bump('read.'+n);count['rows.'+n]=(count['rows.'+n]||0)+height;}return Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>db[n][row+i-1]?.[col+j-1]??''))},
      setNumberFormat(fmt){bump('setNumberFormat');assert.equal(locked,true);assert.equal(fmt,'@');assert.ok(row>1);for(let i=0;i<height;i++)for(let j=0;j<width;j++){
-       assert.equal(isDate(n,schema[n][col+j-1]),true);formats.add(n+':'+(row+i)+':'+(col+j));
+       assert.equal(isDate(n,syncSchema[n][col+j-1]),true);formats.add(n+':'+(row+i)+':'+(col+j));
      }},
      setValues(matrix){bump('setValues');assert.equal(locked,true);if(failTable===n){if(failAt!==null&&failAt>0)failAt--;else{failTable=null;failAt=null;throw Error('INJECTED_WRITE_FAILURE')}}
        matrix.forEach((values,i)=>{const r=row+i;const dest=db[n][r-1]||Array(schema[n].length).fill('');
-       values.forEach((v,j)=>{if(typeof v==='string')assert.ok(v.length<=50000);const c=col+j;if(isDate(n,schema[n][c-1]))assert.ok(formats.has(n+':'+r+':'+c));dest[c-1]=v});db[n][r-1]=dest});
+       values.forEach((v,j)=>{if(typeof v==='string')assert.ok(v.length<=50000);const c=col+j;if(r>1&&isDate(n,syncSchema[n][c-1]))assert.ok(formats.has(n+':'+r+':'+c));dest[c-1]=v});db[n][r-1]=dest});
      }
    }}
  });
@@ -41,9 +42,9 @@ function fixture(src,delta=false,rawJournal=false){
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
- const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
+ const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
  const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
+ return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -362,3 +363,24 @@ console.log('Entity storage: selective rows, no-change reuse, deletion and 50,00
  assert.equal(f.db.records.length,2);
 }
 console.log('Large journal: gzip, fragment fallback, incomplete preparation and replay passed');
+
+{
+ const f=fixture(api);
+ assert.equal(f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'migration-stock-seed-0001').result.ok,true);
+ const before=JSON.stringify(f.db),ready=f.inspect();
+ assert.equal(ready.status,'SYNC_MIGRATION_READY');assert.equal(ready.sequence_no,1);assert.equal(JSON.stringify(f.db),before);
+ f.fail('change_log');
+ let failed=false;try{f.migrate()}catch(e){failed=true}
+ assert.equal(failed,true);
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync-migrating');
+ assert.equal(f.call('bootstrap').result.error.code,'SCHEMA_CUTOVER_REQUIRED');
+ assert.equal(f.call('item.update',{household_item_id:'i',version:2,in_stock:false},'migration-blocked-0001').result.ok,false);
+ const done=f.migrate();assert.equal(done.status,'SYNC_MIGRATION_COMPLETE');assert.equal(done.sequence_no,1);
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync');
+ assert.equal(f.migrate().status,'SYNC_MIGRATION_ALREADY_COMPLETE');
+ const base=f.call('bootstrap').result.data;
+ assert.equal(base.sequence_no,1);assert.equal(base.household_items[0].in_stock,true);
+ assert.equal(f.call('item.update',{household_item_id:'i',version:2,in_stock:false},'migration-after-0001').result.ok,true);
+ assert.equal(f.call('sync.delta',{generation_id:base.generation_id,sequence_no:1}).result.data.changes.household_items[0].in_stock,false);
+}
+console.log('Migration: dry-run, interrupted cutover, blocked writes, resume and delta passed');

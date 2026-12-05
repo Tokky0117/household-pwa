@@ -8,7 +8,8 @@
  * 商品の並び替えは、関連商品の更新前に全行を処理履歴へ記録してから実行する。
  */
 // Existing shared-household access model; no unused Google-auth table.
-function kurashiSchemaVersion_(){return String(PropertiesService.getScriptProperties().getProperty('KURASHI_SCHEMA_VERSION')||'')}
+let kurashiMigrationSchema_ = null;
+function kurashiSchemaVersion_(){return kurashiMigrationSchema_||String(PropertiesService.getScriptProperties().getProperty('KURASHI_SCHEMA_VERSION')||'')}
 function kurashiSchemaForVersion_(version){
   if(String(version)==='2')return KURASHI_NEW_SCHEMA;
   if(String(version)==='2-sync')return KURASHI_SYNC_SCHEMA;
@@ -426,41 +427,152 @@ function kurashiSyncPendingLogs_(book,state){
  return [kurashiSyncReadRow_(book,'change_log',last)];
 }
 // Run only after backup and completion of legacy prepared operations.
+function kurashiValidateLegacyJournal_(book,hid){
+ const logs=kurashiRows_('change_log',book),journals=kurashiRows_('processed_operations',book),byId=new Map();
+ for(const {value:j} of journals){
+  const id=String(j.operation_id),plan=kurashiSyncParseJournal_(j,book);
+  if(!id||id.startsWith('~')||byId.has(id)||String(j.household_id)!==hid||plan.status!=='completed')kurashiSyncConflict_();
+  byId.set(id,plan);
+ }
+ const used=new Set();
+ for(let i=0;i<logs.length;i++){
+  const log=logs[i].value,id=String(log.change_id),plan=byId.get(id);
+  if(!id||used.has(id)||String(log.household_id)!==hid||Number(log.sequence_no)!==i+1||
+     !plan||Number(plan.sequence_no)!==i+1||plan.action!==log.action)kurashiSyncConflict_();
+  used.add(id);
+ }
+ if(used.size!==byId.size)kurashiSyncConflict_();
+ return {committed_sequence:logs.length,committed_operation_id:logs.length?String(logs[logs.length-1].value.change_id):'',journal_last_row:journals.length+1};
+}
+function kurashiInitializeSyncLocked_(book,hid,props){
+ if(props.getProperty(KURASHI_SYNC_FLAG_)==='yes'){
+  const state=kurashiSyncState_(book,hid);
+  if(state.pending)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+  return {status:'ALREADY_INITIALIZED',sequence_no:state.committed_sequence,generation_id:state.generation_id};
+ }
+ const journal=kurashiValidateLegacyJournal_(book,hid);
+ const state={household_id:hid,workbook_id:props.getProperty('SPREADSHEET_ID'),generation_id:Utilities.getUuid(),
+   ...journal,pending:null,...(kurashiSchemaVersion_()==='2-sync'?{delta_floor:journal.committed_sequence}:{})};
+ if(Number.isSafeInteger(state.delta_floor))kurashiSeedCleanup_(book,hid);
+ SpreadsheetApp.flush();
+ kurashiSyncWriteState_(state);
+ props.setProperty(KURASHI_SYNC_FLAG_,'yes');
+ return {status:'SYNC_CONTROL_READY',sequence_no:state.committed_sequence,generation_id:state.generation_id};
+}
 function kurashiInitializeSyncControl(){
- const user=kurashiTemporaryHousehold_(),hid=user.householdId,lock=LockService.getScriptLock();
+ const lock=LockService.getScriptLock();
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期管理の初期化が混み合っています');
  try{
-  const book=kurashiBook_(),props=PropertiesService.getScriptProperties();
-  if(props.getProperty(KURASHI_SYNC_FLAG_)==='yes'){
-   const state=kurashiSyncState_(book,hid);
-   return {status:'ALREADY_INITIALIZED',sequence_no:state.committed_sequence};
-  }
-  const logs=kurashiRows_('change_log',book),journals=kurashiRows_('processed_operations',book),byId=new Map();
-  for(const {value:j} of journals){
-   const id=String(j.operation_id);
-   if(id.startsWith('~'))continue; // fragment/retired rows are not operations
-   const plan=kurashiSyncParseJournal_(j,book);
-   if(!id||byId.has(id)||String(j.household_id)!==hid||plan.status!=='completed')kurashiSyncConflict_();
-   byId.set(id,plan);
-  }
-  const used=new Set();
-  for(let i=0;i<logs.length;i++){
-   const log=logs[i].value,id=String(log.change_id),plan=byId.get(id);
-   if(!id||used.has(id)||String(log.household_id)!==hid||Number(log.sequence_no)!==i+1||
-      !plan||Number(plan.sequence_no)!==i+1||plan.action!==log.action)kurashiSyncConflict_();
-   used.add(id);
-  }
-  if(used.size!==byId.size)kurashiSyncConflict_();
-  const state={household_id:hid,workbook_id:props.getProperty('SPREADSHEET_ID'),generation_id:Utilities.getUuid(),
-    committed_sequence:logs.length,committed_operation_id:logs.length?String(logs[logs.length-1].value.change_id):'',
-    journal_last_row:journals.length+1,pending:null,
-    ...(kurashiSchemaVersion_()==='2-sync'?{delta_floor:logs.length}:{})};
-  if(Number.isSafeInteger(state.delta_floor))kurashiSeedCleanup_(book,hid);
-  SpreadsheetApp.flush();
-  kurashiSyncWriteState_(state);
-  props.setProperty(KURASHI_SYNC_FLAG_,'yes');
-  return {status:'SYNC_CONTROL_READY',sequence_no:state.committed_sequence,generation_id:state.generation_id};
+  const user=kurashiTemporaryHousehold_();
+  return kurashiInitializeSyncLocked_(user.book,user.householdId,PropertiesService.getScriptProperties());
  }finally{kurashiReleaseLock_(lock)}
+}
+// Explicit owner invocation, after backing up the workbook and draining
+// old queues. Never runs as part of an API request.
+function kurashiSyncMigrationBook_(props){
+ const id=props.getProperty('SPREADSHEET_ID');
+ if(!id||id!==props.getProperty('KURASHI_NEW_WORKBOOK_ID')||props.getProperty('KURASHI_HOUSEHOLD_FLAT_READY')!=='yes')
+  kurashiFail_('CONFIG_REQUIRED','家庭の初期設定を確認してください');
+ const book=SpreadsheetApp.openById(id);
+ if(book.getSheetByName('users')||book.getSheetByName('categories'))kurashiSyncConflict_();
+ return book;
+}
+function kurashiSyncMigrationLayout_(book,allowExtended){
+ const layout={},counts={};
+ for(const [table,old] of Object.entries(KURASHI_NEW_SCHEMA)){
+  const sheet=book.getSheetByName(table),next=KURASHI_SYNC_SCHEMA[table];
+  if(!sheet)kurashiSyncConflict_();
+  const cols=sheet.getLastColumn(),header=sheet.getRange(1,1,1,cols).getValues()[0];
+  const same=expected=>JSON.stringify(header)===JSON.stringify(expected);
+  if(same(old))layout[table]='legacy';
+  else if(allowExtended&&same(next))layout[table]='extended';
+  else kurashiSyncConflict_();
+  counts[table]=sheet.getLastRow()-1;
+ }
+ return {layout,counts};
+}
+function kurashiSyncMigrationVerifyRows_(book,hid){
+ const ids={};
+ for(const [table,key] of Object.entries(KURASHI_DELTA_TABLES_)){
+  const rows=kurashiRows_(table,book);
+  const set=new Set();
+  for(const {value:r} of rows){
+   const id=String(r[key]||'');
+   if(!id||set.has(id)||('household_id'in r&&String(r.household_id)!==hid))kurashiSyncConflict_();
+   set.add(id);
+  }
+  ids[table]=set;
+ }
+ for(const {value:r} of kurashiRows_('record_items',book))if(!ids.records.has(String(r.record_id)))kurashiSyncConflict_();
+ for(const {value:r} of kurashiRows_('receipt_name_mappings',book))if(!ids.retail_chains.has(String(r.chain_id)))kurashiSyncConflict_();
+}
+function kurashiInspectSyncMigration(){
+ const lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','移行確認が混み合っています');
+ try{
+  const props=PropertiesService.getScriptProperties(),book=kurashiSyncMigrationBook_(props),version=kurashiSchemaVersion_();
+  if(version!=='2'||props.getProperty(KURASHI_SYNC_FLAG_)==='yes')kurashiSyncConflict_();
+  const {counts}=kurashiSyncMigrationLayout_(book,false);
+  const homes=kurashiRows_('households',book);
+  if(homes.length!==1||!homes[0].value.household_id)kurashiSyncConflict_();
+  const hid=String(homes[0].value.household_id);
+  kurashiSyncMigrationVerifyRows_(book,hid);
+  const journal=kurashiValidateLegacyJournal_(book,hid);
+  const result={status:'SYNC_MIGRATION_READY',rows:counts,sequence_no:journal.committed_sequence,added_columns:2};
+  console.log(JSON.stringify(result));return result;
+ }finally{kurashiReleaseLock_(lock)}
+}
+function kurashiMigrateSyncSchema(){
+ const lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','移行処理が混み合っています');
+ try{
+  const props=PropertiesService.getScriptProperties(),book=kurashiSyncMigrationBook_(props),version=kurashiSchemaVersion_();
+  if(!['2','2-sync-migrating','2-sync'].includes(version))kurashiSyncConflict_();
+  const {layout,counts}=kurashiSyncMigrationLayout_(book,version!=='2');
+  if(version==='2-sync'){
+   if(props.getProperty(KURASHI_SYNC_FLAG_)!=='yes')kurashiSyncConflict_();
+   for(const table of Object.keys(layout))kurashiSheet_(table,book,KURASHI_SYNC_SCHEMA);
+   const homes=kurashiRows_('households',book);
+   if(homes.length!==1)kurashiSyncConflict_();
+   const state=kurashiSyncState_(book,String(homes[0].value.household_id));
+   if(state.pending||!Number.isSafeInteger(state.delta_floor))kurashiSyncConflict_();
+   const result={status:'SYNC_MIGRATION_ALREADY_COMPLETE',rows:counts,sequence_no:state.committed_sequence};
+   console.log(JSON.stringify(result));return result;
+  }
+  if(version==='2'){
+   if(props.getProperty(KURASHI_SYNC_FLAG_)==='yes')kurashiSyncConflict_();
+   const homes=kurashiRows_('households',book);
+   if(homes.length!==1||!homes[0].value.household_id)kurashiSyncConflict_();
+   const hid=String(homes[0].value.household_id);
+   kurashiSyncMigrationVerifyRows_(book,hid);kurashiValidateLegacyJournal_(book,hid);
+   props.setProperty('KURASHI_SCHEMA_VERSION','2-sync-migrating');
+  }
+  for(const table of ['products','change_log']){
+   const sheet=book.getSheetByName(table),headers=KURASHI_SYNC_SCHEMA[table],col=headers.length;
+   if(layout[table]==='legacy'){
+    if(sheet.getMaxColumns()<col)sheet.insertColumnsAfter(sheet.getMaxColumns(),col-sheet.getMaxColumns());
+    sheet.getRange(1,col,1,1).setValues([[headers[col-1]]]);
+   }
+  }
+  SpreadsheetApp.flush();
+  // Override only in this locked execution. External requests still see
+  // the fail-closed migration version until all data and properties are ready.
+  kurashiMigrationSchema_='2-sync';
+  kurashiLockedRows_=new WeakMap();
+  kurashiSyncStateCache_=undefined;
+  for(const table of Object.keys(KURASHI_SYNC_SCHEMA))kurashiSheet_(table,book,KURASHI_SYNC_SCHEMA);
+  const homes=kurashiRows_('households',book);
+  if(homes.length!==1||!homes[0].value.household_id)kurashiSyncConflict_();
+  const hid=String(homes[0].value.household_id);
+  kurashiSyncMigrationVerifyRows_(book,hid);
+  const initialized=kurashiInitializeSyncLocked_(book,hid,props);
+  const state=kurashiSyncState_(book,hid);
+  if(!state||!Number.isSafeInteger(state.delta_floor)||state.pending)kurashiSyncConflict_();
+  SpreadsheetApp.flush();
+  props.setProperty('KURASHI_SCHEMA_VERSION','2-sync');
+  const result={status:'SYNC_MIGRATION_COMPLETE',rows:counts,sequence_no:initialized.sequence_no,generation_id:state.generation_id,added_columns:2};
+  console.log(JSON.stringify(result));return result;
+ }finally{kurashiMigrationSchema_=null;kurashiReleaseLock_(lock)}
 }
 function kurashiSequence_(hid,book,rows) {
   const state=kurashiSyncState_(book,hid);
@@ -1127,7 +1239,10 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
   const state=kurashiSyncState_(book,hid);
   if(state&&(!state.pending||state.pending.id!==id||state.pending.hash!==hash||
      state.pending.sequence!==Number(plan.sequence_no)))kurashiSyncConflict_();
-  if(state&&Number.isSafeInteger(state.delta_floor))kurashiTrackCleanup_(book,hid,plan);
+  if(state&&Number.isSafeInteger(state.delta_floor)){
+   if(kurashiCleanupCandidateIds_(plan).size)SpreadsheetApp.flush();
+   kurashiTrackCleanup_(book,hid,plan);
+  }
   if(state)SpreadsheetApp.flush();
   const logs=state?kurashiSyncPendingLogs_(book,state):kurashiRows_('change_log',book);
   const affected=state&&Number.isSafeInteger(state.delta_floor)?kurashiEncodeTargets_(plan):null;
@@ -1187,7 +1302,7 @@ function kurashiSameSchemaRow_(name,a,b,book,schema=kurashiSchema_()){
 // a receipt line or replace a row belonging to a different operation.
 function kurashiEnsureNewRows_(name,idField,entries,hid,book){
  if(!entries.length)return;
- const rows=kurashiRows_(name,book),byId=new Map(),schema=kurashiSchema_();
+ const rows=kurashiSyncStateCache_&&Number.isSafeInteger(kurashiSyncStateCache_.delta_floor)?kurashiFindWriteRows_(book,name,idField,entries.map(e=>e[idField])):kurashiRows_(name,book),byId=new Map(),schema=kurashiSchema_();
  for(const row of rows){
   const key=String(row.value[idField]);
   if(byId.has(key))kurashiFail_('RECOVERY_CONFLICT','保存行IDが重複しています');
@@ -1217,7 +1332,7 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
 }
 function kurashiEnsureNewRow_(name,idField,entity,hid,book){
   const id=String(entity[idField]);
-  const matches=kurashiRows_(name,book).filter(x=>String(x.value[idField])===id);
+  const matches=kurashiFindWriteRows_(book,name,idField,[id]);
   if(matches.length>1||matches.some(x=>
     name!=='record_items'&&name!=='receipt_name_mappings'&&String(x.value.household_id)!==hid))
     kurashiFail_('RECOVERY_CONFLICT','保存行IDが重複しています');
@@ -1410,8 +1525,14 @@ function kurashiCreateRecord_(user,payload,id){
  * record parent + tombstones for old lines + replacement lines. Replays
  * after a partial Sheets write must re-use the exact operation ID.
  */
+function kurashiFindWriteRows_(book,table,column,keys){
+ const wanted=new Set(keys.map(String)),cache=kurashiRowCache_(book);
+ if(cache?.has(table)||!kurashiSyncStateCache_||!Number.isSafeInteger(kurashiSyncStateCache_.delta_floor))
+  return kurashiRows_(table,book).filter(x=>wanted.has(String(x.value[column])));
+ return kurashiDeltaLookup_(book,table,column,wanted,false,true);
+}
 function kurashiRecordTransition_(name,idField,before,after,book){
- const found=kurashiRows_(name,book).filter(x=>String(x.value[idField])===String(after[idField]));
+ const found=kurashiFindWriteRows_(book,name,idField,[after[idField]]);
  if(found.length!==1)kurashiFail_('RECOVERY_CONFLICT','更新対象の行が見つかりません');
  if(kurashiSameSchemaRow_(name,found[0].value,after,book))return;
  if(!kurashiSameSchemaRow_(name,found[0].value,before,book))
@@ -1432,16 +1553,14 @@ function kurashiMutateRecord_(user,action,payload,id){
   if(plan?.status==='completed')return kurashiPublic_(plan);
   if(!plan){
    const recordId=String(payload.record_id||'');
-   const matches=kurashiRows_('records',book).filter(x=>
-    String(x.value.record_id)===recordId);
+   const matches=kurashiFindWriteRows_(book,'records','record_id',[recordId]);
    if(matches.length!==1||String(matches[0].value.household_id)!==hid||
       matches[0].value.deleted_at)
      kurashiFail_('NOT_FOUND','更新対象の記録がありません');
    const original=kurashiPublic_(matches[0].value);
    if(!Number.isInteger(payload.version)||payload.version!==Number(original.version))
      kurashiFail_('VERSION_CONFLICT','レシートが他の端末で更新されています');
-   const oldRows=kurashiRows_('record_items',book).filter(x=>
-    String(x.value.record_id)===recordId&&!x.value.deleted_at);
+   const oldRows=kurashiFindWriteRows_(book,'record_items','record_id',[recordId]).filter(x=>!x.value.deleted_at);
    const now=new Date().toISOString(),next={...original,version:Number(original.version)+1,
     updated_at:now};
    let fresh=[],aliasUpdates=[];
@@ -1964,7 +2083,7 @@ function kurashiDecodeTargets_(value){
 }
 // Sparse IDs use exact column search; larger sets scan only the relevant
 // column once. Materialize just the matching physical rows in contiguous runs.
-function kurashiDeltaLookup_(book,table,column,keys,required=false){
+function kurashiDeltaLookup_(book,table,column,keys,required=false,withPosition=false){
  const wanted=new Set(keys);
  if(!wanted.size)return [];
  const schema=kurashiSchema_(),headers=schema[table],col=headers.indexOf(column)+1;
@@ -1982,11 +2101,12 @@ function kurashiDeltaLookup_(book,table,column,keys,required=false){
   const start=numbers[i];let end=i+1;
   while(end<numbers.length&&numbers[end]===numbers[end-1]+1)end++;
   const values=sheet.getRange(start,1,end-i,headers.length).getValues();
+  let physical=start;
   for(const v of values){
    const row=Object.fromEntries(headers.map((k,j)=>[k,kurashiCellValue_(table,k,v[j],book)]));
    const key=String(row[column]);
    if(!wanted.has(key)||required&&seen.has(key))kurashiSyncConflict_();
-   seen.add(key);rows.push(row);
+   seen.add(key);rows.push(withPosition?{row:physical,value:row}:row);physical++;
   }
   i=end;
  }
