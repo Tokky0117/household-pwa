@@ -46,6 +46,13 @@ function doPost(e) {
     const payload = input.payload === undefined ? {} : input.payload;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
       kurashiFail_('BAD_REQUEST','入力内容が不正です');
+    // Cursor is an envelope field, never part of the immutable operation
+    // payload/hash. Validate it before dispatching any mutation.
+    const cursor=input.sync_cursor;
+    if(cursor!==undefined){
+      if(action==='bootstrap'||action.startsWith('sync.')||!kurashiValidDeltaCursor_(cursor))
+        kurashiFail_('BAD_REQUEST','同期の形式が不正です');
+    }
     if (action === 'bootstrap'){
       if(Object.keys(payload).some(k=>k!=='cleanup_unused_products')||
          ('cleanup_unused_products'in payload&&typeof payload.cleanup_unused_products!=='boolean'))
@@ -60,7 +67,18 @@ function doPost(e) {
       if(Object.keys(payload).length||input.operation_id)kurashiFail_('BAD_REQUEST','復旧要求が不正です');
       return kurashiReply_({ok:true,data:kurashiRecoverPrepared_(user)});
     }
-    return kurashiReply_({ok:true,data:kurashiDispatchOperation_(user,action,payload,input.operation_id)});
+    const result=kurashiDispatchOperation_(user,action,payload,input.operation_id);
+    if(cursor===undefined)return kurashiReply_({ok:true,data:result});
+    // The write is already committed. A second locked read includes all
+    // changes through its own head, even if another device wrote in between.
+    // Never report a definite operation rejection for a failed delta read.
+    let sync;
+    try{sync=kurashiDelta_(user,cursor)}
+    catch(_){sync={status:'retry_required'}}
+    let data={...result,sync};
+    if(kurashiUtf8Size_(JSON.stringify({ok:true,data}))>800000)
+      data={...result,sync:{status:'range_too_large'}};
+    return kurashiReply_({ok:true,data});
   } catch (err) {
     return kurashiReply_({ok:false,error:{
       code:err && err.kurashiCode || 'SERVER_ERROR',
@@ -1903,9 +1921,18 @@ function kurashiDeltaMaterialize_(book,hid,targets){
  // first removes the old children for these parents, then applies live rows.
  return {changes,deleted,replace_record_items:[...recordGroups]};
 }
+function kurashiValidDeltaCursor_(payload){
+ return !!payload&&typeof payload==='object'&&!Array.isArray(payload)&&
+   Object.keys(payload).sort().join(',')==='generation_id,sequence_no'&&
+   typeof payload.generation_id==='string'&&!!payload.generation_id&&
+   Number.isSafeInteger(payload.sequence_no)&&payload.sequence_no>=0;
+}
+function kurashiUtf8Size_(json){
+ let bytes=0;for(const c of json){const n=c.codePointAt(0);bytes+=n<128?1:n<2048?2:n<65536?3:4}
+ return bytes;
+}
 function kurashiDelta_(user,payload){
- if(Object.keys(payload).sort().join(',')!=='generation_id,sequence_no'||
-    typeof payload.generation_id!=='string'||!Number.isSafeInteger(payload.sequence_no)||payload.sequence_no<0)
+ if(!kurashiValidDeltaCursor_(payload))
   kurashiFail_('BAD_REQUEST','差分同期の形式が不正です');
  const hid=user.householdId,lock=LockService.getScriptLock();
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期が混み合っています');
@@ -1929,7 +1956,6 @@ function kurashiDelta_(user,payload){
   const data={status:'delta',...meta,from_sequence:from,...kurashiDeltaMaterialize_(book,hid,targets)};
   const json=JSON.stringify({ok:true,data});
   // Conservative UTF-8 bound; BMP Japanese and supplementary characters.
-  let bytes=0;for(const c of json){const n=c.codePointAt(0);bytes+=n<128?1:n<2048?2:n<65536?3:4}
-  return bytes>800000?{status:'range_too_large',...meta,from_sequence:from}:data;
+   return kurashiUtf8Size_(json)>800000?{status:'range_too_large',...meta,from_sequence:from}:data;
  }finally{kurashiReleaseLock_(lock)}
 }

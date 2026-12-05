@@ -601,7 +601,7 @@
   })().catch(e=>{error=e.message||'端末保存領域を開けません';notify();throw e});
   return bootPromise;
  }
- async function request(action,payload={},id=null){
+ async function request(action,payload={},id=null,cursor=null){
 
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),20000);
   try{
@@ -609,7 +609,7 @@
     method:'POST',mode:'cors',redirect:'follow',credentials:'omit',
     headers:{'Content-Type':'text/plain;charset=utf-8'},
     body:JSON.stringify({action,payload,client_schema_version:2,schema_version:2,
-      ...(id?{operation_id:id}:{})}),signal:abort.signal
+      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{})}),signal:abort.signal
    });
    if(!response.ok)throw Error('HTTP_'+response.status);
    const raw=await response.text();
@@ -631,8 +631,8 @@
  // If another device has left a prepared operation, ask the server to
  // complete that exact journal entry, then repeat the original request once.
  // Never discard a queued operation because the recovery endpoint failed.
- async function requestWithRecovery(action,payload={},id=null){
-  try{return await request(action,payload,id)}
+ async function requestWithRecovery(action,payload={},id=null,cursor=null){
+  try{return await request(action,payload,id,cursor)}
   catch(e){
    if(e.code!=='RECOVERY_REQUIRED')throw e;
    try{
@@ -643,22 +643,83 @@
     failure.code=cause.code==='RECOVERY_CONFLICT'?'RECOVERY_CONFLICT':'RECOVERY_REQUIRED';
     throw failure;
    }
-   return request(action,payload,id);
+   return request(action,payload,id,cursor);
   }
+ }
+ const deltaTables={household_items:'household_item_id',products:'product_id',retail_chains:'chain_id',
+  receipt_name_mappings:'receipt_name_id',records:'record_id',record_items:'record_item_id'};
+ function syncCursor(base){
+  return base&&typeof base.generation_id==='string'&&base.generation_id&&
+   Number.isSafeInteger(Number(base.sequence_no))&&Number(base.sequence_no)>=0?
+   {generation_id:base.generation_id,sequence_no:Number(base.sequence_no)}:null;
+ }
+ function sameCursor(a,b){
+  if(!a||!b)return a===b;
+  return a.generation_id===b.generation_id&&Number(a.sequence_no)===Number(b.sequence_no);
+ }
+ function applyDelta(base,delta){
+  const bad=()=>{throw Error('DELTA_RESPONSE_INVALID')};
+  const cursor=syncCursor(base);
+  if(!cursor||delta?.status!=='delta'||delta.household_id!==base.household_id||
+     delta.generation_id!==cursor.generation_id||delta.from_sequence!==cursor.sequence_no||
+     !Number.isSafeInteger(delta.sequence_no)||delta.sequence_no<cursor.sequence_no)bad();
+  const changes=delta.changes,deleted=delta.deleted,replace=delta.replace_record_items;
+  if(!changes||typeof changes!=='object'||Array.isArray(changes)||
+     !deleted||typeof deleted!=='object'||Array.isArray(deleted)||
+     !Array.isArray(replace)||replace.some(id=>typeof id!=='string'||!id)||
+     new Set(replace).size!==replace.length||
+     [...Object.keys(changes),...Object.keys(deleted)].some(t=>!Object.hasOwn(deltaTables,t)))bad();
+  const parents=new Set(replace),next={...base,sequence_no:delta.sequence_no};
+  for(const [table,key] of Object.entries(deltaTables)){
+   const incoming=changes[table]??[],removed=deleted[table]??[];
+   if(!Array.isArray(incoming)||!Array.isArray(removed)||
+      removed.some(id=>typeof id!=='string'||!id)||new Set(removed).size!==removed.length)bad();
+   if(!incoming.length&&!removed.length&&!(table==='record_items'&&parents.size))continue;
+   const gone=new Set(removed),map=new Map((base[table]||[]).filter(r=>
+     !gone.has(r[key])&&!(table==='record_items'&&parents.has(r.record_id))).map(r=>[r[key],r]));
+   const seen=new Set();
+   for(const row of incoming){
+    if(!row||typeof row[key]!=='string'||!row[key]||seen.has(row[key])||gone.has(row[key])||
+       !positiveVersion(row.version)||row.household_id!==undefined&&row.household_id!==base.household_id)bad();
+    const old=map.get(row[key]);if(old&&Number(row.version)<Number(old.version))bad();
+    seen.add(row[key]);map.set(row[key],{...row});
+   }
+   next[table]=[...map.values()];
+  }
+  if(delta.sequence_no===cursor.sequence_no&&(parents.size||Object.keys(changes).length||Object.keys(deleted).length))bad();
+  // validateSnapshot normalizes dates in place; use copied record rows so
+  // a rejected response cannot mutate the confirmed cache.
+  next.records=next.records.map(r=>({...r}));
+  return validateSnapshot(next,'server');
+ }
+ async function fullSnapshot(cleanup=false){
+  const raw=await requestWithRecovery('bootstrap',cleanup?{cleanup_unused_products:true}:{});
+  if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
+  return validateSnapshot(raw,'server');
+ }
+ async function currentSnapshot(base,bundled=null,cleanup=false){
+  const cursor=syncCursor(base);
+  if(!cursor)return fullSnapshot(cleanup);
+  let delta=bundled;
+  if(!delta||delta.status==='retry_required')delta=await requestWithRecovery('sync.delta',cursor);
+  if(delta?.status==='delta')return applyDelta(base,delta);
+  if(['reset_required','range_too_large','unsupported'].includes(delta?.status))
+   return fullSnapshot(false); // Staged large-volume fallback follows.
+  throw Error('DELTA_RESPONSE_INVALID');
+ }
+ function installConfirmed(ws,prior,next){
+  if(ws.base&&ws.base.household_id!==next.household_id)throw Error('HOUSEHOLD_CHANGED');
+  const now=syncCursor(ws.base),expected=syncCursor(prior),target=syncCursor(next);
+  if(now&&target&&now.generation_id===target.generation_id&&now.sequence_no>=target.sequence_no)return;
+  if(!sameCursor(now,expected))throw Error('QUEUE_CHANGED');
+  ws.base=next;
  }
  async function remoteBootstrap(allowCleanup=false){
   // Keep the read-only bootstrap available for recovery and deployment
   // verification. Idle UI synchronization uses the same round trip.
   const cleanup=allowCleanup&&await mayRequestCleanup();
-  const raw=await requestWithRecovery('bootstrap',cleanup?{cleanup_unused_products:true}:{});
-  if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
-  const data=validateSnapshot(raw,'server');
-  if(workspace.base&&workspace.base.household_id!==data.household_id)
-   throw Error('HOUSEHOLD_CHANGED');
-  await modify(ws=>{
-   if(ws.base&&ws.base.household_id!==data.household_id)throw Error('HOUSEHOLD_CHANGED');
-   return {...ws,base:data};
-  });
+  const prior=workspace.base,data=await currentSnapshot(prior,null,cleanup);
+  await modify(ws=>{installConfirmed(ws,prior,data);return ws});
   lastSync=Date.now();error='';retryMs=3000;notify();
   return data;
  }
@@ -1401,7 +1462,7 @@
    return ws;
   });
  }
- async function acknowledge(op,plan,result){
+ async function acknowledge(op,plan,result,prior=workspace.base){
   if(!result||result.status!=='completed'||result.action!==plan.action||
      !Number.isSafeInteger(Number(result.sequence_no)))
    throw Error('RESPONSE_INVALID');
@@ -1456,6 +1517,19 @@
       result.entity.product_id:result.entity.household_item_id)!=='string'){
    throw Error('RESPONSE_INVALID');
   }
+  let confirmed=null;
+  if(syncCursor(prior)){
+   try{
+    confirmed=await currentSnapshot(prior,result.sync);
+    if(confirmed.household_id!==prior.household_id||
+       confirmed.generation_id===prior.generation_id&&Number(confirmed.sequence_no)<Number(result.sequence_no))
+      throw Error('DELTA_RESPONSE_INVALID');
+   }catch(e){
+    // The operation has already committed. Treat any subsequent read failure
+    // as retryable; never let a sync error discard the durable operation.
+    throw Error('確定データの取得に失敗しました: '+(e.message||'同期エラー'));
+   }
+  }
   await modify(ws=>{
    const front=ws.queue[0];
    if(!front||front.id!==op.id||!planEquals(front.request,plan))
@@ -1473,6 +1547,9 @@
     throw Error('RESPONSE_INVALID');
    const productAction=plan.action.startsWith('product.');
    const ids=new Set(entities.map(e=>productAction?e.product_id:e.household_item_id));
+   if(confirmed)installConfirmed(ws,prior,confirmed);
+   else {
+   if(syncCursor(ws.base))throw Error('QUEUE_CHANGED');
    ws.base={...ws.base,
     ...(['alias.upsert','alias.link'].includes(plan.action)?{receipt_name_mappings:[
       ...(ws.base.receipt_name_mappings||[]).filter(a=>a.receipt_name_id!==result.entity.receipt_name_id),result.entity]}
@@ -1500,8 +1577,9 @@
       ...ws.base.products.filter(p=>!ids.has(p.product_id)),...entities.filter(p=>!p.deleted_at)]}
      :{household_items:[
       ...ws.base.household_items.filter(i=>!ids.has(i.household_item_id)),...entities]}),
-    sequence_no:Math.max(Number(ws.base.sequence_no),Number(result.sequence_no))};
+    sequence_no:Number(ws.base.sequence_no)};
    if(isV2(ws.base))for(const table of ['household_items','products','retail_chains'])ws.base[table]=ws.base[table].map(cleanV2Row);
+   }
    ws.queue.shift();
    if(op.kind==='record-create'||op.kind==='record-update'){
     if(op.kind==='record-create'){
@@ -1547,6 +1625,7 @@
    }
    ws.blocked=null;return ws;
   });
+  return !!confirmed;
  }
 
  // An old optimistic operation may refer to a product whose creation was
@@ -1728,6 +1807,7 @@
  function flush(){
   if(pendingDiscardReviewActive)return Promise.resolve(false);
   if(flushPromise)return flushPromise;
+  let reconciled=false;
   const task=(async()=>{
    await boot();
    // A save started during bootstrap must not send against a snapshot that
@@ -1753,8 +1833,10 @@
      await persistRequest(op,plan);
      // Pause even if the review began while the request was being serialized.
      if(pendingDiscardReviewActive)return;
-     const result=await requestWithRecovery(plan.action,plan.payload,plan.operationId);
-     await acknowledge(op,plan,result);
+     const prior=workspace.base;
+     reconciled=false;
+     const result=await requestWithRecovery(plan.action,plan.payload,plan.operationId,syncCursor(prior));
+     reconciled=await acknowledge(op,plan,result,prior);
      error='';failureCount=0;retryMs=3000;
     }catch(e){
      if(e.message==='QUEUE_CHANGED'){
@@ -1833,7 +1915,7 @@
   task.finally(()=>{
    if(flushPromise===task)flushPromise=null;
    notify();
-   if(!workspace.queue.length&&failureCount===0)void load();
+   if(!workspace.queue.length&&failureCount===0&&!reconciled)void load();
   }).catch(e=>{error=e.message||'同期に失敗しました';notify()});
   return task;
  }

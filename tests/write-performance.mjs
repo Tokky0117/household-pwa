@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const setup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
 const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
+const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 
 const schema=new Function(setup+';return KURASHI_NEW_SCHEMA')();
 const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','processed_at']);
@@ -39,7 +40,7 @@ function fixture(src,delta=false){
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return Array.from(t).map(c=>c.charCodeAt(0)&255)},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:['2026-12-04T00:00:00.000Z']))}}
  const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
- const call=(action,payload={},operation_id)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
+ const call=(action,payload={},operation_id,sync_cursor)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
  return {call,db,formats,props,init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
@@ -177,3 +178,38 @@ console.log('Managed sequence: five interruption phases and 100/1,000/10,000 his
  assert.equal(f.call('bootstrap').result.data.generation_id,g);
 }
 console.log('Delta: cursor, deduplication, receipt replacement and deletion passed');
+
+{
+ const f=fixture(api,true),g=f.init().generation_id;
+ const base=f.call('bootstrap').result.data,cursor={generation_id:g,sequence_no:0};
+ const other=f.call('item.create',{name:'別端末'},'other-device-create-0001').result;
+ assert.equal(other.ok,true);
+ const payload={household_item_id:'i',version:1,in_stock:true},id='bundled-stock-operation-01';
+ const result=f.call('item.update',payload,id,cursor).result;
+ assert.equal(result.ok,true);
+ assert.equal(result.data.sequence_no,2);
+ assert.equal(result.data.sync.from_sequence,0);
+ assert.equal(result.data.sync.sequence_no,2);
+ assert.equal(result.data.sync.changes.household_items.length,2);
+ const later=f.call('item.update',{...payload,version:2,in_stock:false},'other-device-stock-0001').result;
+ assert.equal(later.ok,true);
+ const replay=f.call('item.update',payload,id,cursor).result;
+ assert.equal(replay.ok,true);
+ assert.equal(replay.data.entity.in_stock,true);
+ assert.equal(replay.data.sync.sequence_no,3);
+ assert.equal(replay.data.sync.changes.household_items.find(i=>i.household_item_id==='i').in_stock,false);
+ assert.equal(f.db.change_log.length,4);
+ // Execute the actual pure client merge function (without browser I/O).
+ const deltaCode=client.slice(client.indexOf(' const deltaTables='),client.indexOf(' async function fullSnapshot('));
+ const snapshotCode=client.slice(client.indexOf(' function invalidSnapshot('),client.indexOf(' function upgradeV46Snapshot('));
+ const apply=new Function('const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;const isV2=b=>Number(b.schema_version)===2;const canonicalPurchaseDate=v=>v;'+snapshotCode+deltaCode+'return applyDelta;')();
+ const merged=apply(base,replay.data.sync);
+ assert.equal(merged.sequence_no,3);
+ assert.equal(merged.household_items.length,2);
+ assert.equal(merged.household_items.find(i=>i.household_item_id==='i').in_stock,false);
+ assert.equal(base.sequence_no,0);
+ const before=f.db.change_log.length;
+ assert.equal(f.call('item.update',{...payload,version:3},'invalid-cursor-operation-01',{generation_id:g,sequence_no:-1}).result.error.code,'BAD_REQUEST');
+ assert.equal(f.db.change_log.length,before);
+}
+console.log('Bundled save: concurrent updates, replay and client merge passed');
