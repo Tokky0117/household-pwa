@@ -407,7 +407,7 @@ assert.equal(ui.headerSyncState({loaded:true,error:'offline',needsAttention:fals
 assert.equal(ui.showSyncStatus(),false);
 storage.set('kurashi-show-sync-status-v1','true');
 assert.equal(ui.showSyncStatus(),true);
-storage.remove('kurashi-show-sync-status-v1');
+storage.delete('kurashi-show-sync-status-v1');
 assert.equal((ui.listView().match(/class="item swipe-item /g)||[]).length,15,'Flat list, 15 demo items');
 assert.deepEqual(Array.from(ui.listPriceText(ui.getItems().find(i=>i.id==='demo-1'))),['おいしい牛乳','298円','コノミヤ'],'List shows first product and cheapest chain in separate segments');
 assert.ok(!ui.listView().includes('（割引）'),'No normal/discount labels in list');

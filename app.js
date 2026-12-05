@@ -4106,7 +4106,8 @@ if(liveMode)window.KurashiLive.subscribe((state,data)=>{
   ...line,quantity:Number(line.quantity),line_total_tax_included:Number(line.line_total_tax_included)
  }));
  const historyChanged=refreshPriceHistoryCache(records,details);
- if(historyChanged)liveRecords={records,record_items:details};
+ // Keep all non-price fields current too (receipt names, suggestions, versions).
+ liveRecords={records,record_items:details};
  const priceChanged=historyChanged||livePriceDisplaySignature!==priceDisplaySignature;
  livePriceDisplaySignature=priceDisplaySignature;
  if(priceChanged)liveInventoryPriceDirty=true;

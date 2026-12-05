@@ -341,6 +341,32 @@ async function waitFor(test,description){
  throw Error('Timeout: '+description);
 }
 
+// A stock tap must be visible while a slow background bootstrap is still unresolved.
+{
+ const server=fixture(api);
+ const item=server.call('item.create',{name:'遅延検証'},'op-slow-read-stock-seed-12345678').data.entity;
+ let release=null,hold=false;
+ const phone=appSession(new IDBFactory(),async(url,options)=>{
+  const req=JSON.parse(options.body);
+  const response=server.call(req.action,req.payload,req.operation_id,req.id_token);
+  if(req.action==='bootstrap'&&hold)await new Promise(resolve=>{release=resolve;});
+  return {ok:true,text:async()=>JSON.stringify(response)};
+ });
+ try{
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'slow bootstrap fixture ready');
+  const button=phone.window.document.querySelector('[data-stock="'+item.household_item_id+'"]');
+  const before=button.getAttribute('aria-pressed');
+  hold=true;const pending=phone.window.KurashiLive.load();
+  await waitFor(()=>!!release,'background request is held');
+  button.click();
+  const start=Date.now();
+  await waitFor(()=>button.getAttribute('aria-pressed')!==before,'stock changes before network response');
+  assert.ok(Date.now()-start<1000,'local stock response within one second in simulated browser');
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  hold=false;release();await pending;
+  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'slow bootstrap stock flush');
+ }finally{hold=false;release?.();phone.window.close();}
+}
 // Read-only resume refresh and Safari AbortError must agree in header/settings.
 {
  let releaseRead=null,abortRead=false;
