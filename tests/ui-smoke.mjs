@@ -39,7 +39,7 @@ const ui=vm.runInNewContext(source+`
   detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
  setScanDraft(v){scanDraft=v},setScanAiChanges(v){scanAiChanges=v},setScanPhotos(v){scanPhotos=v},setScanState({busy=false,status='',error='',failed=false}){scanBusy=busy;scanStatus=status;scanError=error;scanReadFailed=failed},setScanProductRow(v){scanProductRow=v},setScanExistingQuery(v){scanExistingQuery=v},setOcrLearning(v){ocrLearning=v},getScanDraft(){return scanDraft},
  getCompare(){return [compareQuantity,compareUnit]},getSwipe(){return openSwipeId},
- getPeriod(){return period},getListHelpOpen(){return listHelpOpen},listHelpView,readListHelpOpen,catalogue:()=>catalogue})
+ getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,catalogue:()=>catalogue})
 `,ctx,{filename:'app.js'});
 
 function ruleBody(selector){
@@ -332,9 +332,10 @@ assert.equal(ui.settingsLastSyncText(0),'','No invented last-sync time');
 assert.equal(ui.settingsLastSyncText(NaN),'','Invalid timestamps are omitted');
 assert.match(ui.settingsLastSyncText(Date.UTC(2026,10,8,9,0)),/2026/,
  'Successful contact timestamp is formatted for users');
-assert.ok(source.includes("UI.textAction({label:'商品マスタを管理',action:'masterProducts'})")&&
- source.includes("UI.textAction({label:'読み取り名の紐付けを管理',action:'aliasManage'})"),
- 'Settings management actions retain existing event routes');
+assert.ok(source.includes("UI.textAction({label:'登録商品の管理',action:'masterProducts'})")&&
+ source.includes("UI.textAction({label:'店舗表示名の変更',action:'storeMasters'})")&&
+ !source.includes("UI.textAction({label:'読み取り名の紐付けを管理',action:'aliasManage'})"),
+ 'Settings retains product/store routes and hides alias management');
 assert.ok(css.includes('.settings-overview-section{')&&
  css.includes('.settings-data-row{')&&
  css.includes('.settings-link-row .ui-text-action{'),
@@ -388,17 +389,17 @@ for(const selector of ['.comparison-main .comparison-list','.comparison-main .co
  assert.equal(ruleBody(selector).length,1,'Canonical one-place CSS declaration: '+selector);
 }
 
-assert.equal(ui.getListHelpOpen(),true,'Guide is initially expanded on an unset device');
-let listWithHelp=ui.listView();
-assert.ok(listWithHelp.indexOf('class="list-help"')>listWithHelp.indexOf('id="item-results"'),'Usage guide follows inventory list');
-assert.ok(listWithHelp.includes('aria-expanded="true"')&&listWithHelp.includes('id="list-help-content"'),'Guide accessible expanded state');
-assert.ok(listWithHelp.includes('日用品名を押して価格情報を確認')&&listWithHelp.includes('左スワイプで編集・削除')&&listWithHelp.includes('長押しして上下に並び替え'),'Guide covers non-obvious actions');
-assert.ok(listWithHelp.includes('右上の＋で日用品を追加')&&!listWithHelp.includes('在庫なしをコピー'),'Guide explains the add action but not removed copying');
-assert.ok(css.includes('.list-help-toggle{')&&css.includes('min-height:44px'),'Accordion has shared accessible tap target');
-storage.set('household_pwa_list_help_open_v1','false');
-assert.equal(ui.readListHelpOpen(),false,'Collapsed state is restored from device storage');
-storage.set('household_pwa_list_help_open_v1','true');
-assert.equal(ui.readListHelpOpen(),true,'Expanded state is restored from device storage');
+assert.ok(!ui.listView().includes('class="list-help"'),'Usage guide removed');
+assert.ok(ui.listView().includes('data-act="scrollTop"'),'Common header title scroll action');
+assert.equal(ui.savedPricePeriod('demo-1'),'1y');
+ui.savePricePeriod('demo-1','3m');
+assert.equal(ui.savedPricePeriod('demo-1'),'3m');
+assert.equal(ui.savedPricePeriod('demo-2'),'1y');
+ui.savePricePeriod('demo-1','1y');
+assert.equal(ui.headerSyncState({loaded:true}).kind,'done');
+assert.equal(ui.headerSyncState({loaded:true,queued:1}).kind,'pending');
+assert.equal(ui.headerSyncState({loaded:true,cached:true}).kind,'pending');
+assert.equal(ui.headerSyncState({loaded:true,error:'offline'}).kind,'error');
 assert.equal((ui.listView().match(/class="item swipe-item /g)||[]).length,15,'Flat list, 15 demo items');
 assert.deepEqual(Array.from(ui.listPriceText(ui.getItems().find(i=>i.id==='demo-1'))),['おいしい牛乳','298円','コノミヤ'],'List shows first product and cheapest chain in separate segments');
 assert.ok(!ui.listView().includes('（割引）'),'No normal/discount labels in list');
@@ -1080,8 +1081,9 @@ assert.ok(ruleBody('.ui-floating-action').some(x=>x.includes('position:fixed')&&
  ruleBody('.ui-floating-action .ui-floating-action-button').some(x=>
  x.includes('min-height:48px')&&x.includes('var(--ui-action-font-size)')),
  'Common fixed capsule respects iPhone safe area and the 48px touch target');
-assert.ok(ruleBody('.scan-item-head>strong').some(x=>x.includes('font-size:16px')),
- 'receipt card heading uses 16px, above the shared 13px field labels');
+assert.ok(ruleBody('.scan-product-state').some(x=>x.includes('var(--ui-field-label-font-size)'))&&
+ ruleBody('.scan-line-number').some(x=>x.includes('font-size:12px')),
+ 'Product state and line number are compact supporting labels');
 assert.ok(ruleBody('.scan-review-item .scan-read-name').some(x=>x.includes('margin:4px 0 var(--ui-field-group-gap)')),
  'immutable OCR name retains its compact shared field rhythm');
 assert.ok(ruleBody('.scan-review-item .formfield').some(x=>x.includes('margin:0')),
@@ -1156,7 +1158,7 @@ assert.ok(!newProductHtml.includes('scan-product-group-results')&&
  'Receipt product registration defers item linking and uses the common form');
 // Keep the receipt amount label and quantity form unchanged.
 // The yen suffix is part of the label, not the number submitted to Sheets.
-assert.ok(listingHtml.includes('<label for="scan-amount-0">小計（円）</label>')&&
+assert.ok(listingHtml.includes('<label for="scan-amount-0">税込小計</label>')&&
  listingHtml.includes('id="scan-amount-0" name="amount-0" type="number"'),
  'receipt subtotal shows yen while retaining its numeric form value');
 assert.ok(!listingHtml.includes('type="text" value="268円"'),
@@ -2218,7 +2220,7 @@ const itemProduct={id:'inventory-details-product',name:'キャベツ',householdI
 ui.catalogue().products.push(itemProduct);
 assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['価格記録なし']);
 itemProduct.name='春キャベツ';
-assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['春キャベツ']);
+assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['春キャベツ','価格記録なし']);
 ui.catalogue().products.pop();
 
 assert.ok(ui.detailHomeView().includes('値札読取')&&ui.detailHomeView().includes('準備中'),'Price tag reader is explicitly disabled');
