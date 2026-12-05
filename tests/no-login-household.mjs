@@ -439,8 +439,9 @@ let a=appSession();
 await waitFor(()=>a.window.KurashiLive.state().loaded&&pill(a)==='あり','first Sheets bootstrap');
 assert.equal(a.window.document.querySelector('[data-act="copyList"]'),null,
  'the inventory header no longer exposes the removed copy action');
-assert.ok(!a.window.document.querySelector('.list-help')?.textContent.includes('左上のコピー'),
- 'inventory help no longer advertises the removed copy action');
+assert.equal(a.window.document.querySelector('.list-help'),null,'inventory help is removed');
+assert.ok(a.window.document.querySelector('.head-scroll-top'),'shared header has scroll-to-top action');
+assert.ok(a.window.document.querySelector('.header-sync'),'header has sync state');
 // Each offline tap saves to IndexedDB and flips the same DOM button immediately.
 online=false;
 const sameStockButton=a.window.document.querySelector('[data-stock="'+id+'"]');
@@ -558,8 +559,8 @@ assert.ok(c.window.document.body.textContent.includes('試作 v'+appVersion),
  'Settings shows the current app version without hard-coding an old release');
 const liveSettings=c.window.document.querySelector('.settings-overview');
 assert.ok(liveSettings,'Live settings uses the new section-based overview');
-assert.equal(liveSettings.querySelectorAll('.settings-overview-section').length,4,
- 'Sync, product master, store master, and OCR alias management are distinct settings sections');
+assert.equal(liveSettings.querySelectorAll('.settings-overview-section').length,3,
+ 'Sync, registered products, and store display names remain in settings');
 assert.ok(liveSettings.querySelector('[data-act="storeMasters"]'));
 assert.equal(liveSettings.querySelectorAll('.panel').length,0,
  'Settings content is not wrapped in decorative cards');
@@ -573,9 +574,8 @@ assert.ok(!liveSettings.querySelector('.tag'),
  'Old connected-state badge no longer contradicts current errors or cache');
 assert.ok(!liveSettings.textContent.includes('Googleログイン一時停止中'),
  'The live settings screen still communicates temporary authentication mode');
-assert.ok(liveSettings.querySelector('[data-act="masterProducts"]')&&
- liveSettings.querySelector('[data-act="aliasManage"]'),
- 'Both pre-existing management routes remain reachable');
+assert.ok(liveSettings.querySelector('[data-act="masterProducts"]'));
+assert.equal(liveSettings.querySelector('[data-act="aliasManage"]'),null,'Alias management is no longer exposed in settings');
 assert.ok(liveSettings.querySelector('.settings-version-row'),
  'Version is moved to the bottom of the overview');
 
@@ -2438,7 +2438,7 @@ assert.equal(matchedReview.querySelector('[name="chain"]').value,standaloneChain
 assert.equal(matchedReview.querySelector('[name="product-0"]'),null,
  'automatic matching is deferred until after saving');
 const totalText=matchedReview.querySelector('#scan-sum-text').textContent;
-assert.match(totalText,/合計金額：/);
+assert.match(totalText,/税込合計：/);
 matchedReview.dispatchEvent(new readAgain.window.Event('submit',{
  bubbles:true,cancelable:true
 }));
@@ -2778,7 +2778,11 @@ assert.ok(alternateMaster,'at least two registered products for linking test');
 const originalLinkedId=chosenAlias.auto_match_product_id;
 const historicalLineIds=JSON.stringify(aliasSnapshot.record_items.map(line=>[line.record_item_id,line.linked_product_id,line.receipt_name_id]));
 aliasUI.window.document.querySelector('[data-tab="settings"]').click();
-aliasUI.window.document.querySelector('[data-act="aliasManage"]').click();
+// Retain regression coverage of the internal legacy alias route, no longer exposed in settings.
+const legacyAliasAction=aliasUI.window.document.createElement('button');
+legacyAliasAction.dataset.act='aliasManage';
+aliasUI.window.document.getElementById('app').appendChild(legacyAliasAction);
+legacyAliasAction.click();
 const aliasList=aliasUI.window.document.querySelector('#alias-results');
 const aliasSearch=aliasUI.window.document.querySelector('#alias-query');
 const aliasClear=aliasUI.window.document.querySelector('[data-search-clear="alias-query"]');

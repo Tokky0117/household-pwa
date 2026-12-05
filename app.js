@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.53';
+const APP_VERSION='0.99.54';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -116,10 +116,13 @@ function savePreviewRecord(input){
  previewRecords.records.push(header);previewRecords.record_items.push(detail);
  localStorage.setItem(previewRecordsKey,JSON.stringify(previewRecords));return true;
 }
-const recordJoin=(records,detail)=>detail.flatMap(line=>{
- const record=records.find(r=>r.record_id===line.record_id);
- return record?[{...line,record}]:[];
-});
+const recordJoin=(records,detail)=>{
+ const byId=new Map(records.map(record=>[record.record_id,record]));
+ return detail.flatMap(line=>{
+  const record=byId.get(line.record_id);
+  return record?[{...line,record}]:[];
+ });
+};
 const periodStart=(periodValue,today=new Date())=>{
  const monthOffset=periodValue==='3m'?3:periodValue==='3y'?36:12;
  const first=new Date(today.getFullYear(),today.getMonth()-monthOffset,1);
@@ -140,8 +143,41 @@ function priceCandidates(records,details,periodValue,today=new Date()){
  );
 }
 const daysFromDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+// Local display preference; never a shared household write.
+const validPricePeriod=value=>['3m','1y','3y'].includes(value)?value:'1y';
+const pricePeriodKey=itemId=>'kurashi-price-period:'+String(window.KurashiLive?.state().householdId||'preview')+':'+itemId;
+function savedPricePeriod(itemId){try{return validPricePeriod(localStorage.getItem(pricePeriodKey(itemId)));}catch{return '1y';}}
+function savePricePeriod(itemId,value){if(!itemId)return;try{localStorage.setItem(pricePeriodKey(itemId),validPricePeriod(value));}catch{}}
+let priceHistorySignature=null;
+const pricePeriodCache=new Map();
+function refreshPriceHistoryCache(records,details){
+ const signature=JSON.stringify([
+  records.map(r=>[r.record_id,r.record_type,r.chain_id,r.record_date,!!r.deleted_at]),
+  details.map(r=>[r.record_item_id,r.record_id,r.linked_product_id,r.quantity,r.line_total_tax_included,!!r.deleted_at])
+ ]);
+ if(signature!==priceHistorySignature){priceHistorySignature=signature;pricePeriodCache.clear();}
+}
 function chainMinima(productId,periodValue,records=allPreviewRecords(),details=allPreviewItems(),today=new Date()){
- const candidates=priceCandidates(records,details,periodValue,today).filter(r=>r.linked_product_id===productId);
+ const shared=liveMode&&records===liveRecords.records&&details===liveRecords.record_items;
+ const key=periodValue+':'+daysFromDate(today);
+ if(shared){
+  let cache=pricePeriodCache.get(key);
+  if(!cache){
+   if(pricePeriodCache.size>=6)pricePeriodCache.clear();
+   cache=new Map();
+   const grouped=new Map();
+   for(const row of priceCandidates(records,details,periodValue,today)){
+    if(!grouped.has(row.linked_product_id))grouped.set(row.linked_product_id,[]);
+    grouped.get(row.linked_product_id).push(row);
+   }
+   for(const [id,rows] of grouped)cache.set(id,chainMinimaFromRows(rows));
+   pricePeriodCache.set(key,cache);
+  }
+  return cache.get(productId)||[];
+ }
+ return chainMinimaFromRows(priceCandidates(records,details,periodValue,today).filter(r=>r.linked_product_id===productId));
+}
+function chainMinimaFromRows(candidates){
  const winners=new Map();
  for(const r of candidates){
   const prev=winners.get(r.record.chain_id);
@@ -162,13 +198,13 @@ const rawReceiptName=line=>catalogue.receiptNameMappings?.find(a=>a.receiptNameI
 const aliasNameFor=line=>line?.non_ocr_name||rawReceiptName(line);
 // Canonical store names are user-editable; receipt aliases are separate evidence.
 function storeDisplayName(name){return String(name||'').trim();}
-const chainLabel=id=>storeDisplayName(catalogue.chains.find(c=>c.id===id)?.name)||'チェーン未設定';
+const chainLabel=id=>storeDisplayName(catalogue.chains.find(c=>c.id===id)?.name)||'店舗未設定';
 const listPriceText=item=>{
  const first=registeredProducts(item.id)[0];
  if(!first)return ['商品未登録'];
  const name=norm(first.name)===norm(itemLabel(item))?'':first.name;
- const best=chainMinima(first.id,'1y')[0];
- const parts=[name,best?yen(best.price):'',best?chainLabel(best.chainId):''].filter(Boolean);
+ const best=chainMinima(first.id,savedPricePeriod(item.id))[0];
+ const parts=[name,best?yen(best.price):'価格記録なし',best?chainLabel(best.chainId):''].filter(Boolean);
  return parts.length?parts:['価格記録なし'];
 };
 function listPriceHtml(item){
@@ -940,6 +976,13 @@ function resolveManualProduct(item,name){
  return exact.length===1?{id:exact[0].id}:exact.length>1?{ambiguous:true}:{name:String(name||'').trim()};
 }
 function manualProductRows(name){return norm(name)?candidateRows(name,'manualChooseProduct'):'';}
+function scanProductState(item,review){
+ const product=catalogue.products.find(p=>p.id===scanResolvedProductId(item));
+ if(product)return {kind:'matched',label:item.manuallyLinked||scanDraft.source==='edit'?'登録商品':'自動照合済み',icon:'link',name:scanSelectedProductLabel(item)};
+ const candidate=item.productSuggestion?.existingName||item.productSuggestion?.newName||review.proposedName;
+ return candidate?{kind:'candidate',label:'商品名候補あり',icon:'search',name:candidate}:
+  {kind:'unknown',label:'商品未特定',icon:'help',name:''};
+}
 function scanFormView(){
  if(!scanDraft)return '';
  const direct=manualProductEntry();
@@ -962,9 +1005,13 @@ function scanFormView(){
    value:scanDraft.date,required:true,hint:true,fieldClass:'scan-date-field'})}
   </section>
   ${UI.sectionHeading({title:direct?'明細':isShelf?'価格情報':'購入明細',subtitle:remainingCount+'件'+(unmatchedCount?'・未照合'+unmatchedCount+'件':'')})}
-  ${scanDraft.items.map((item,i)=>`<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
+  ${scanDraft.items.map((item,i)=>{
+   const state=scanProductState(item,reviewModel.items[i]);
+   const summary=!direct&&!isShelf&&item.inputOrigin!=='manual';
+   const status=summary?'<span class="scan-product-state is-'+state.kind+'">'+miniIcon(state.icon)+'<span>'+esc(state.label)+'</span></span>':'';
+   return `<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
     <div class="scan-item-content">
-    <div class="scan-item-head"><strong>明細 ${i+1}</strong><div class="scan-item-tools">
+    <div class="scan-item-head"><div class="scan-card-heading">${status}<span class="scan-line-number">明細 ${i+1}</span></div><div class="scan-item-tools">
      ${item.pendingDeletion?
       UI.button({label:'戻す',variant:'tertiary',action:'scanRestoreItem',icon:'undo',
        className:'scan-item-tool scan-item-restore',data:{'data-scan-row':i}}):
@@ -973,7 +1020,8 @@ function scanFormView(){
     </div></div>
     ${direct?UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'商品名',value:manualProductInputValue(item),required:true,maxlength:120,placeholder:'商品名を入力',hint:true,fieldClass:'manual-product-name'})+'<div class="registration-candidates manual-product-candidates" id="manual-product-results-'+i+'" data-manual-product-row="'+i+'">'+(!scanResolvedProductId(item)?manualProductRows(item.name):'')+'</div>':''}
     ${!direct&&isUnconfirmedBarcodeLine(item)?'<p class="scan-name-warning">商品コードだけの明細を確認</p>':''}
-    ${!direct&&scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?`<div class="scan-matched-product scan-match-summary" aria-label="登録商品と一致"><span aria-hidden="true">✓</span><span>${esc(scanSelectedProductLabel(item))}</span></div>`:''}
+    ${!direct&&state.kind==='matched'?`<div class="scan-matched-product scan-match-summary" aria-label="登録商品と一致">${esc(state.name)}</div>`:''}
+    ${!direct&&state.kind==='candidate'?UI.formField({id:'scan-proposed-'+i,control:'static',label:'商品名候補',value:state.name,fieldClass:'scan-proposed-name'+(scanAiFieldChanged(i+1,'商品名候補')?' scan-ai-updated':'')}):''}
     ${direct||item.inputOrigin==='manual'?'':item.inputOrigin==='photo'||item.ocrRawName===undefined?
      UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'読み取り名',
       value:item.name,maxlength:120,required:true,hint:true,
@@ -981,14 +1029,6 @@ function scanFormView(){
      UI.formField({id:'scan-ocr-name-'+i,control:'static',label:'読み取り名',
        value:reviewModel.items[i].originalOcrName||'読み取り不可',valueVariant:'supporting',
        valueClass:'scan-ocr-name',extra:'data-ocr-row="'+i+'"',fieldClass:'scan-read-name'})}
-    ${direct||scanResolvedProductId(item)&&catalogue.products.some(p=>p.id===scanResolvedProductId(item))?'':
-       (item.productSuggestion?.existingName||item.productSuggestion?.newName||
-        reviewModel.items[i].proposedName)?
-       UI.formField({id:'scan-proposed-'+i,control:'static',label:'商品名候補',
-        value:item.productSuggestion?.existingName||item.productSuggestion?.newName||
-         reviewModel.items[i].proposedName,
-        fieldClass:'scan-proposed-name'+(scanAiFieldChanged(i+1,'商品名候補')?' scan-ai-updated':'')}):''}
-    ${!direct&&!scanResolvedProductId(item)&&packageCandidateText(item.productSuggestion?.newName||item.productSuggestion?.existingName||item.nameCandidate||item.inferredName||item.name,item.productSuggestion)?UI.formField({id:'scan-package-candidate-'+i,control:'static',label:'内容量候補',value:packageCandidateText(item.productSuggestion?.newName||item.productSuggestion?.existingName||item.nameCandidate||item.inferredName||item.name,item.productSuggestion)}):''}
     ${!direct&&(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))?'<p class="scan-name-warning">読み取り名を確認</p>':''}
     ${isShelf?UI.formField({id:'scan-product-'+i,name:'product-'+i,label:'登録商品',
       control:'picker',pickerLayout:'inline',value:scanResolvedProductId(item),
@@ -1000,7 +1040,7 @@ function scanFormView(){
      ${isShelf?'':UI.formField({id:'scan-qty-'+i,name:'qty-'+i,label:'数量',type:'number',
        value:item.quantity,required:true,extra:'min="1" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'数量')?'scan-ai-updated':''})}
-     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:direct?'税込金額（円）':isShelf?'販売価格（税込・円）':'小計（円）',
+     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:isShelf?'販売価格（税込・円）':'税込小計',
        type:'number',value:item.amount,required:true,
        placeholder:'金額を入力',extra:'min="0" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'金額')?'scan-ai-updated':''})}
@@ -1010,11 +1050,11 @@ function scanFormView(){
       placeholder:'例：みかん',value:item.name,maxlength:120,
       hint:true,fieldClass:'scan-manual-name'}):''}
     </div>
-    </div>`).join('')}
+    </div>`;}).join('')}
   <div class="scan-add-action">${UI.button({label:'明細を追加',variant:'tertiary',action:'scanAddItem',icon:'plus'})}</div>
   ${UI.sectionHeading({title:isShelf?'価格の確認':'合計の確認'})}
   <div class="panel scan-review-total">
-   <p id="scan-sum-text" class="scan-total-figure" aria-live="polite">${isShelf?'販売価格合計':'合計金額'}：—</p>
+   <p id="scan-sum-text" class="scan-total-figure" aria-live="polite">${isShelf?'販売価格合計':'税込合計'}：—</p>
    ${isShelf?'':'<p id="scan-count-text" class="scan-total-count">購入点数：—</p>'}
    ${scanDraft.taxBasis==='unknown'&&scanDraft.source==='ocr'?'<p class="scan-state-note scan-state-warning">税率を確認</p>':''}
    ${scanDraft.taxBasis==='excluded'&&scanDraft.taxAllocationStatus!=='allocated'?'<p class="scan-state-note scan-state-warning">税込金額を確認</p>':''}
@@ -1265,6 +1305,7 @@ async function runReceiptScan(){
  }
 }
 
+let previousTab='items', recordListScrollPosition=0, detailAllScrollPosition=0, scrollEpoch=0;
 let previousPage='list', previousSelected=null, listScrollPosition=0, compareQuantity=null,compareUnit='',shopExpanded=false,editReturnPage='list',openSwipeId=null;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm=s=>String(s).normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
@@ -1272,7 +1313,7 @@ const id=()=>crypto.randomUUID?.()||`id-${Date.now()}-${Math.random()}`;
 function persist(){if(!liveMode)localStorage.setItem(key,JSON.stringify(items))}function visible(){return items.filter(i=>!i.hidden)}function current(){return items.find(i=>i.id===selected)}
 const icons={items:'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 11h16M10 5v16"/>',receipt:'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',budget:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 10h18M16 15h3"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'};
 const chevron=(direction='right')=>`<svg class="ui-chevron ${direction}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
-const miniIcon=k=>{const paths={camera:'<path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>',tag:'<path d="M3 11V4h7l11 11-7 7z"/><circle cx="7.5" cy="7.5" r="1"/>',receiptText:'<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',search:'<circle cx="10.8" cy="10.8" r="7"/><path d="m16 16 5 5"/>',plus:'<path d="M12 5v14M5 12h14"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',pencil:'<path d="M12 20h9"/><path d="m16 4 4 4-12 12H4v-4L16 4Z"/>',unlink:'<path d="M10 13a5 5 0 0 1-1.6-3.5M14 11a5 5 0 0 1 1.6 3.5"/><path d="m8.3 9.7-2.1 2.1a4 4 0 0 0 5.7 5.7l1.3-1.3M15.7 14.3l2.1-2.1a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M3 3l18 18"/>',trash:'<path d="M4 7h16M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/>',undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2"/>',sparkles:'<path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1"/>',star:'<path d="m12 2 3.1 6.4 7 .9-5.1 5 .9 7-5.9-3.2-5.9 3.2.9-7-5.1-5 7-.9z"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',ruler:'<path d="M3 16 16 3l5 5L8 21zM13 6l3 3M10 9l3 3M7 12l3 3"/>',close:'<path d="M5 5l14 14M19 5 5 19"/>'};return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[k]||''}</svg>`};
+const miniIcon=k=>{const paths={link:'<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>',help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01"/>',check:'<path d="m5 12 4 4L19 6"/>',refresh:'<path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5M4 16a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>',camera:'<path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>',tag:'<path d="M3 11V4h7l11 11-7 7z"/><circle cx="7.5" cy="7.5" r="1"/>',receiptText:'<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',search:'<circle cx="10.8" cy="10.8" r="7"/><path d="m16 16 5 5"/>',plus:'<path d="M12 5v14M5 12h14"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',pencil:'<path d="M12 20h9"/><path d="m16 4 4 4-12 12H4v-4L16 4Z"/>',unlink:'<path d="M10 13a5 5 0 0 1-1.6-3.5M14 11a5 5 0 0 1 1.6 3.5"/><path d="m8.3 9.7-2.1 2.1a4 4 0 0 0 5.7 5.7l1.3-1.3M15.7 14.3l2.1-2.1a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M3 3l18 18"/>',trash:'<path d="M4 7h16M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/>',undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2"/>',sparkles:'<path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1"/>',star:'<path d="m12 2 3.1 6.4 7 .9-5.1 5 .9 7-5.9-3.2-5.9 3.2.9-7-5.1-5 7-.9z"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',ruler:'<path d="M3 16 16 3l5 5L8 21zM13 6l3 3M10 9l3 3M7 12l3 3"/>',close:'<path d="M5 5l14 14M19 5 5 19"/>'};return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[k]||''}</svg>`};
 // One menu DOM for actions and choices, with optional icons and selection.
 function commonMenu(items,{label='',compact=false,hidden=false}={}){
  return `<div class="ui-menu ${compact?'ui-menu-compact':''}" role="group" aria-label="${esc(label)}" ${hidden?'hidden':''}>${items.map(item=>{
@@ -1332,7 +1373,7 @@ const UI={
   formFeedback({id}){return `<p class="ui-form-feedback" id="${esc(id)}" role="alert" hidden></p>`;},
   recordRow({id,title,subtitle,amount=null,draft=false}){return `<button type="button" class="panel ui-record-row" data-act="${draft?'resumeScanDraft':'recordDetail'}" ${draft?'':`data-record-id="${esc(id)}"`}>
    <span class="ui-record-row-copy"><strong>${esc(title)}</strong><span>${esc(subtitle)}</span>${amount===null?'':`<strong class="ui-record-amount">${yen(amount)}</strong>`}</span>
-   ${chevron('right')}</button>`;},
+   </button>`;},
   stock(item){return `<button class="stock ${item.inStock?'':'off'}" data-stock="${esc(item.id)}" aria-label="${esc(itemLabel(item))}の在庫を切り替える" aria-pressed="${item.inStock}"><span class="stock-pill" aria-hidden="true">${item.inStock?'あり':'なし'}</span></button>`},
   wheel({id,name=null,value,options,label='',variant='unit'}){
     const index=Math.max(0,options.findIndex(o=>String(o.value)===String(value)));
@@ -1470,7 +1511,7 @@ function setWheelIndex(wheel,index,{manual=false}={}){
    details.dataset.packageMode='manual';
   }
   if(hidden&&index!==previous)hidden.dispatchEvent(new Event('change',{bubbles:true}));
-  if(wheel.dataset.wheel==='price-period'&&period!==value){period=value;updateComparisonPrices();}
+  if(wheel.dataset.wheel==='price-period'&&period!==value){period=value;savePricePeriod(selected,value);updateComparisonPrices();}
   if(wheel.dataset.wheel==='compare-unit'&&compareUnit!==value){compareUnit=value;updateComparisonPrices();}
  }
  return true;
@@ -1607,7 +1648,22 @@ function productPackageValues(data){
  return {quantity,unit};
 }
 const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
-function head(title,sub='',back=false,right='',left=''){return `<header class="top"><div class="headrow"><div class="head-left">${back?`${UI.iconButton({label:'戻る',action:'back',iconHtml:chevron('left')})}`:left}</div><div class="head-title">${sub?`<p class="eyebrow">${esc(sub)}</p>`:''}<h1>${esc(title)}</h1></div><div class="head-right">${right}</div></div></header>`}
+function headerSyncState(s){
+ if(s?.error||s?.blocked)return {kind:'error',label:'同期状態を確認',icon:'alert'};
+ if(!s?.loaded||s.cached||s.busy||s.syncing||s.queued)return {kind:'pending',label:'同期中・同期待ち',icon:'refresh'};
+ return {kind:'done',label:'同期済み',icon:'check'};
+}
+function headerSyncMarkup(s){
+ const x=headerSyncState(s);
+ return '<span class="header-sync is-'+x.kind+'" role="img" aria-label="'+x.label+'" title="'+x.label+'">'+miniIcon(x.icon)+'</span>';
+}
+function updateHeaderSync(s){
+ document.querySelectorAll('.header-sync').forEach(el=>{
+  const x=headerSyncState(s);
+  if(el.getAttribute('aria-label')!==x.label)el.outerHTML=headerSyncMarkup(s);
+ });
+}
+function head(title,sub='',back=false,right='',left=''){return `<header class="top"><div class="headrow"><div class="head-left">${back?`${UI.iconButton({label:'戻る',action:'back',iconHtml:chevron('left')})}`:left}</div><div class="head-title">${sub?`<p class="eyebrow">${esc(sub)}</p>`:''}<div class="head-title-line"><h1><button type="button" class="head-scroll-top" data-act="scrollTop" aria-label="${esc(title)}：最上部へ移動">${esc(title)}</button></h1>${liveMode?headerSyncMarkup(window.KurashiLive.state()):''}</div></div><div class="head-right">${right}</div></div></header>`}
 function nav(){return `<nav class="bottom" aria-label="メインメニュー"><div class="tabs">${[['items','日用品'],['receipt','明細'],['settings','設定']].map(([k,v])=>`<button class="tab ${tab===k?'active':''}" data-tab="${k}" ${tab===k?'aria-current="page"':''}>${svg(k)}<span>${v}</span></button>`).join('')}</div></nav>`}
 function itemLabel(i){return i?.name||'';}
 function itemCardHtml(i){
@@ -1716,32 +1772,12 @@ function listResults(){
  const all=visible().filter(matches).sort((a,b)=>a.order-b.order||String(a.id).localeCompare(String(b.id)));
  return all.length?`<section class="household-list">${all.map(itemCardHtml).join('')}</section>`:'<div class="empty">一致する日用品はありません</div>';
 }
-const helpOpenKey='household_pwa_list_help_open_v1';
-function readListHelpOpen(){
- try{return localStorage.getItem(helpOpenKey)!=='false'}catch{return true}
-}
-let listHelpOpen=readListHelpOpen();
-function listHelpView(){
- const helpLines=[
-  '「あり／なし」を押して在庫を切り替え',
-  '日用品名を押して価格情報を確認',
-  '左スワイプで編集・削除',
-  '長押しして上下に並び替え',
-  '右上の＋で日用品を追加'
- ];
- return `<section class="list-help" aria-label="日用品リストの使い方">
- <button type="button" class="list-help-toggle" data-act="toggleListHelp" aria-controls="list-help-content" aria-expanded="${listHelpOpen}">
- <span>使い方</span>${chevron(listHelpOpen?'up':'down')}</button>
- <div id="list-help-content" class="list-help-content" ${listHelpOpen?'':'hidden'}>
- ${helpLines.map(line=>`<p>${esc(line)}</p>`).join('')}</div>
- </section>`;
-}
 function listView(){
  const s=liveMode?window.KurashiLive.state():null;
  const notice=s?(
-   s.error?'Google Sheets: '+s.error:
+   s.error?'同期できません。設定をご確認ください。':
    s.queued?'未反映の操作 '+s.queued+'件（自動で保存します）':
-   s.cached?'前回取得した内容を表示中。Google Sheetsと再接続しています。':
+   s.cached?'前回取得した内容を表示中。同期を再試行しています。':
    s.busy&&!s.loaded?'家庭の日用品を読み込み中…':''):'';
  const add=UI.iconButton({label:'日用品を追加',action:'add',iconHtml:miniIcon('plus'),title:'日用品を追加'});
  const isEmpty=!visible().length&&(!liveMode||s?.loaded);
@@ -1755,8 +1791,7 @@ function listView(){
   ${UI.searchField({id:'search',label:'日用品を検索',placeholder:'日用品・商品名を検索',value:query,extra:'autocomplete="off"'})}
   <div class="filterrow"><label class="switchlabel"><input type="checkbox" id="onlyOut" ${onlyOut?'checked':''}>在庫なしのみ表示</label></div>
   <div id="item-results">${listResults()}</div>`}
- ${liveMode?'<p id="list-sync-status" class="hint" role="status" '+(notice?'':'hidden')+'>'+esc(notice)+'</p>':''}
- ${isEmpty?'':listHelpView()}</main>${nav()}`;
+ ${liveMode?'<p id="list-sync-status" class="hint" role="status" '+(notice?'':'hidden')+'>'+esc(notice)+'</p>':''}</main>${nav()}`;
 }
 
 const STANDARD_BASES=[['g',100,'100g'],['mL',100,'100mL'],['個',1,'1個'],['枚',1,'1枚'],['本',1,'1本']];
@@ -1827,14 +1862,14 @@ function priceCompareView(){
   const priceRows=chains.map(r=>{
    const display=comparisonPriceDisplay(p,r);
    return `<div class="chain-price-row"><span class="chain-name">${esc(chainLabel(r.chainId))}</span>${display}<time class="chain-price-date" datetime="${esc(r.date)}">${esc(r.date.slice(2).replace(/-/g,'/'))}</time></div>`;
-  }).join('')||'<div class="chain-price-empty">—</div>';
+  }).join('')||'<div class="chain-price-empty">価格記録なし</div>';
   return `<article class="comparison-product product-sort-row" data-product-id="${esc(p.id)}"><div class="comparison-product-header swipe-item ${openSwipeId===p.id?'swipe-open':''}" data-product-id="${esc(p.id)}">
 <div class="swipe-actions">
 <button type="button" class="swipe-edit" data-pedit="${esc(p.id)}" tabindex="${openSwipeId===p.id?0:-1}" aria-label="${esc(p.name||'商品')}を編集">${miniIcon('pencil')}<span>編集</span></button>
 <button type="button" class="swipe-unlink" data-premove="${esc(p.id)}" tabindex="${openSwipeId===p.id?0:-1}" aria-label="${esc(p.name||'商品')}の登録解除">${miniIcon('unlink')}<span>解除</span></button>
 </div><div class="swipe-front comparison-product-front"><div class="comparison-product-title"><div class="comparison-name"><strong>${esc(p.name||'商品名未設定')}</strong>${sub}</div></div><span class="swipe-peek" aria-hidden="true"></span></div></div><div class="chain-price-list">${priceRows}</div></article>`;
  }).join('');
- const registrationNote='<p class="comparison-registration-note">普段の買い物で購入する商品を登録しましょう。</p>';
+ const registrationNote=products.length?'':'<p class="comparison-registration-note">普段の買い物で購入する商品を登録しましょう。</p>';
  const emptyProducts=products.length===0?'<p class="comparison-empty-note">登録すると、価格比較や在庫管理に活用できます。</p>':'';
  const registerAction=UI.button({label:'商品を登録',variant:'tertiary',action:'productPick',icon:'plus',className:'manage-add product-register-action'});
  const unitControls=`<section class="shop-compare-dock ${shopExpanded?'expanded':''}" aria-label="店頭商品との内容量比較">
@@ -2190,7 +2225,7 @@ function chooseAliasProduct(productId){
 }
 
 function masterProductsView(){
- return head('商品マスタ','',true)+
+ return head('登録商品の管理','',true)+
   '<main class="manage-main">'+
   UI.searchField({id:'master-product-query',label:'商品名・日用品名で検索',placeholder:'商品を検索',value:masterQuery,extra:'autocomplete="off"'})+
   '<div id="master-product-results" class="catalogue-rows">'+masterProductRows()+'</div></main>';
@@ -2295,17 +2330,11 @@ function settingsView(){
     ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'tertiary',action:'retryLive'})+'</div>':''}
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
    </section>
-   <section class="settings-overview-section" aria-label="商品マスタ">
-    ${UI.sectionHeading({title:'商品マスタ'})}
-    <div class="settings-link-row">${UI.textAction({label:'商品マスタを管理',action:'masterProducts'})}</div>
+   <section class="settings-overview-section" aria-label="登録商品の管理">
+    <div class="settings-link-row">${UI.textAction({label:'登録商品の管理',action:'masterProducts'})}</div>
    </section>
-   <section class="settings-overview-section" aria-label="店舗マスタ">
-    ${UI.sectionHeading({title:'店舗マスタ'})}
-    <div class="settings-link-row">${UI.textAction({label:'店舗マスタを管理',action:'storeMasters'})}</div>
-   </section>
-   <section class="settings-overview-section" aria-label="読み取り名の管理">
-    ${UI.sectionHeading({title:'読み取り名の管理'})}
-    <div class="settings-link-row">${UI.textAction({label:'読み取り名の紐付けを管理',action:'aliasManage'})}</div>
+   <section class="settings-overview-section" aria-label="店舗表示名の変更">
+    <div class="settings-link-row">${UI.textAction({label:'店舗表示名の変更',action:'storeMasters'})}</div>
    </section>
    <div class="settings-version-row"><span>アプリバージョン</span><span>試作 v${esc(APP_VERSION)}</span></div>
   </main>${nav()}`;
@@ -2333,7 +2362,7 @@ function storeMasterRows(){
   UI.catalogueRow({title:c.name,action:'storeMasterEdit',data:{'data-chain-id':c.id},className:'panel'})).join('')||'<p class="hint">該当する店舗はありません。</p>';
 }
 function storeMastersView(){
- return head('店舗マスタ','',true)+'<main class="manage-main">'+UI.searchField({id:'store-master-query',label:'店舗名を検索',placeholder:'店舗名を検索',value:storeMasterQuery})+'<div id="store-master-results" class="catalogue-rows">'+storeMasterRows()+'</div></main>';
+ return head('店舗表示名の変更','',true)+'<main class="manage-main">'+UI.searchField({id:'store-master-query',label:'店舗名を検索',placeholder:'店舗名を検索',value:storeMasterQuery})+'<div id="store-master-results" class="catalogue-rows">'+storeMasterRows()+'</div></main>';
 }
 function storeMasterEditorView(){
  const c=catalogue.chains.find(x=>x.id===storeMasterId);
@@ -2504,14 +2533,20 @@ function render(){
  if(openSwipeId)setOpenSwipe(openSwipeId);
  restorePickerOverlays();
  syncSheetScrollLock();syncEditorViewport();
- if(scrollReset&&!productModal&&!wasProductModal&&!(page==='recordScan'&&scanReturnScrollY!==null))window.scrollTo(0,page==='list'&&previousPage==='compare'?listScrollPosition:0);
+ if((scrollReset||tab!==previousTab)&&!productModal&&!wasProductModal&&!(page==='recordScan'&&scanReturnScrollY!==null)){
+  const position=page==='list'&&tab==='items'&&previousPage==='compare'?listScrollPosition:
+   page==='list'&&tab==='receipt'&&['recordDetail','detailAll'].includes(previousPage)?recordListScrollPosition:
+   page==='detailAll'&&previousPage==='recordDetail'?detailAllScrollPosition:0;
+  const epoch=++scrollEpoch,targetPage=page,targetTab=tab,targetItem=selected;
+  window.scrollTo(0,position);
+  window.requestAnimationFrame?.(()=>{
+   if(epoch!==scrollEpoch||page!==targetPage||tab!==targetTab||selected!==targetItem||app.querySelector('.sheet-back'))return;
+   window.scrollTo(0,position);
+  });
+ }
  // On iOS the search keyboard can still be dismissing after the first paint.
  // Recheck the viewport on the next frame; do not change the original v46 UI.
- if(!productModal&&!wasProductModal&&(enteringCompare||enteringProductCreate||enteringScanProduct)&&window.requestAnimationFrame){
-  const targetPage=page,targetItem=selected;
-  window.requestAnimationFrame(()=>{if(page===targetPage&&selected===targetItem)window.scrollTo(0,0)});
- }
- previousPage=page;previousSelected=selected;
+ previousPage=page;previousSelected=selected;previousTab=tab;
  if(page==='recordScan'){
   refreshScanTotalUI();
   if((wasModal||wasProductModal)&&scanReturnScrollY!==null){
@@ -3375,7 +3410,7 @@ if(el.dataset.uiChoice!==undefined){
 
 function handleListClick(el){
 if(el.dataset.listEdit){duplicateItemId=null;selected=el.dataset.listEdit;editReturnPage='list';openSwipeId=null;page='edit';render();return}if(el.dataset.listHide){selected=el.dataset.listHide;setOpenSwipe(null);dialog={title:'日用品を削除',message:'日用品リストから削除します。',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',critical:true}]};render();return}
-if(el.dataset.tab){tab=el.dataset.tab;page='list';openSwipeId=null;menu=false;render();return}if(el.dataset.stock){const i=items.find(x=>x.id===el.dataset.stock);if(!i)return;
+if(el.dataset.tab){document.activeElement?.blur?.();tab=el.dataset.tab;page='list';openSwipeId=null;menu=false;render();return}if(el.dataset.stock){const i=items.find(x=>x.id===el.dataset.stock);if(!i)return;
  if(liveMode){
    window.KurashiLive.toggleStock(i.id).catch(err=>{
     const cause=err.message==='RECOVERY_REQUIRED'
@@ -3383,7 +3418,7 @@ if(el.dataset.tab){tab=el.dataset.tab;page='list';openSwipeId=null;menu=false;re
       : err.message||'在庫を保存できませんでした';
     inlineActionNotice(document.querySelector('[data-stock="'+i.id+'"]')||el,cause);
    });return}
-  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;selected=el.dataset.open;page='compare';period='1y';priceScope='product';initializeCompare();menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
+  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;document.activeElement?.blur?.();selected=el.dataset.open;page='compare';period=savedPricePeriod(selected);priceScope='product';initializeCompare();menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
 if(el.dataset.premove){openSwipeId=null;
  const p=catalogue.products.find(x=>x.id===el.dataset.premove);
  if(p&&p.householdItemId===selected){dialog={title:'商品の登録解除',message:`「${productTitle(p)}」の登録を解除します。過去の最安値集計対象からも外れます。`,buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmProductUnlink',label:'解除する',critical:true}],pending:{productId:p.id}};renderDialogOnly()}return;
@@ -3650,17 +3685,7 @@ if(action==='blockedReceiptDiscard'&&liveMode){
 }
 
 function handleNavigationClick(action,el){
-if(action==='toggleListHelp'){
- listHelpOpen=!listHelpOpen;
- try{localStorage.setItem(helpOpenKey,String(listHelpOpen))}catch{}
- const control=document.querySelector('.list-help-toggle');
- const content=document.getElementById('list-help-content');
- if(control)control.setAttribute('aria-expanded',String(listHelpOpen));
- if(content)content.hidden=!listHelpOpen;
- const arrow=control?.querySelector('.ui-chevron');
- if(arrow)arrow.outerHTML=chevron(listHelpOpen?'up':'down');
- return;
-}
+if(action==='scrollTop'){if(!dialog&&!app.querySelector('.sheet-back')){scrollEpoch++;window.scrollTo(0,0);}return;}
 if(action==='restoreItem'||action==='showExistingItem'){
  const item=items.find(i=>i.id===duplicateItemId);
  const form=document.getElementById('itemForm');
@@ -3766,7 +3791,7 @@ if(action==='chatGptImport'){
 }
 
 function handleRecordClick(action,el){
-if(action==='detailAll'){page='detailAll';tab='receipt';render();return;}
+if(action==='detailAll'){recordListScrollPosition=window.scrollY;page='detailAll';tab='receipt';render();return;}
 if(action==='resumeScanDraft'){
  scanDraftWrites.catch(()=>{}).then(()=>Promise.all([window.KurashiLive.loadReceiptDraft(),window.KurashiLive.loadReceiptScanPhotos()])).then(([draft,photos])=>{
   if(!draft&&!photos.length)return;
@@ -3800,7 +3825,9 @@ if(action==='recordProductOpen'){
 if(action==='recordProductChoose'){linkSavedRecordProduct(el.dataset.productId);return;}
 if(action==='recordProductUnlink'){linkSavedRecordProduct(null);return;}
 if(action==='recordDetail'){
- recordDetailOrigin=page==='detailAll'?'detailAll':'list';recordDetailId=el.dataset.recordId;
+ recordDetailOrigin=page==='detailAll'?'detailAll':'list';
+ if(page==='detailAll')detailAllScrollPosition=window.scrollY;else recordListScrollPosition=window.scrollY;
+ recordDetailId=el.dataset.recordId;
  page='recordDetail';render();return;
 }
 if(action==='recordEdit'){
@@ -3997,6 +4024,7 @@ if(liveMode)window.KurashiLive.setCleanupGuard?.(()=>
  !scanDraft&&!scanBusy&&!recordStartPending&&!syncRenderBlocked());
 if(liveMode)window.KurashiLive.subscribe((state,data)=>{
  if(!window.document)return;
+ updateHeaderSync(state);
  const nextItems=data?window.KurashiLive.itemsOf(data):null;
  if(!nextItems){if(syncRenderBlocked()){syncRenderDeferred=true;return;}if(tab==='settings'||page==='list'&&!items.length)render();return}
  scanMatchCache=null;
@@ -4009,6 +4037,7 @@ if(liveMode)window.KurashiLive.subscribe((state,data)=>{
  liveRecords={records:data.records||[],record_items:(data.record_items||[]).map(line=>({
   ...line,quantity:Number(line.quantity),line_total_tax_included:Number(line.line_total_tax_included)
  }))};
+ refreshPriceHistoryCache(liveRecords.records,liveRecords.record_items);
  if(syncRenderBlocked()){syncRenderDeferred=true;return;}
  syncRenderDeferred=false;
  // Preserve existing DOM buttons during writes. Recreating the entire DOM while
@@ -4030,9 +4059,9 @@ if(liveMode)window.KurashiLive.subscribe((state,data)=>{
   const syncLabel=document.getElementById('list-sync-status');
   if(syncLabel){
    const note=
-    state.error?'Google Sheets: '+state.error:
+    state.error?'同期できません。設定をご確認ください。':
     state.queued?'未反映の操作 '+state.queued+'件（自動で保存します）':
-    state.cached?'前回取得した内容を表示中。Google Sheetsと再接続しています。':'';
+    state.cached?'前回取得した内容を表示中。同期を再試行しています。':'';
    syncLabel.textContent=note;syncLabel.hidden=!note;
   }
   if(patched===buttons.length)return;
@@ -4061,7 +4090,7 @@ app.addEventListener('touchend',e=>{
  if(!p.eligible||t.clientY-p.y<85||page!=='list')return;
  const state=window.KurashiLive.state();
  if(state.queued){
-  say('端末に保存した操作をGoogle Sheetsへ同期中です');
+  say('端末に保存した操作を同期中です');
   void window.KurashiLive.retry();
   return;
  }
@@ -4385,7 +4414,7 @@ function refreshScanTotalUI(){
   }
  });
  const sum=document.getElementById('scan-sum-text'),count=document.getElementById('scan-count-text');
- if(sum)sum.textContent=(scanDraft.recordType==='price_tag'?'販売価格合計':'合計金額')+'：'+(result.amountSum===null?'—':yen(result.amountSum));
+ if(sum)sum.textContent=(scanDraft.recordType==='price_tag'?'販売価格合計':'税込合計')+'：'+(result.amountSum===null?'—':yen(result.amountSum));
  if(count)count.textContent=(scanDraft.recordType==='price_tag'?'販売個数':'購入点数')+'：'+(result.quantitySum===null?'—':result.quantitySum+'点');
  const totalWarning=document.getElementById('scan-total-warning');
  const countWarning=document.getElementById('scan-count-warning');
