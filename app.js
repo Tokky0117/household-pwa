@@ -453,7 +453,7 @@ function recordProductChoices(){
   const pool=[...new Map([...receiptProductCandidates(initial,record?.chain_id),...receiptProductCandidates(raw,record?.chain_id)].map(p=>[p.id,p])).values()];
   if(pool.length)return candidateRows(recordProductQuery,'recordProductChoose',{pool});
  }
- return candidateRows(recordProductQuery,'recordProductChoose',{all:true,maxScore:SEARCH_LIMITS.recordProduct});
+ return candidateRows(recordProductQuery,'recordProductChoose',{all:true,minRate:SEARCH_LIMITS.recordProduct});
 }
 function recordProductView(){
  const line=recordProductLine();if(!line)return '';
@@ -587,7 +587,7 @@ function scanProductView(){
  ].join('');
  return productFullEditor({title:'新しい商品を登録',subtitle:item.inputOrigin==='photo'?item.name:item.ocrRawName||item.name||'読み取り不可',formId:'scanProductForm',fields:fields+scanModalPhotoLinks(),submitLabel:'商品を登録'});
 }
-function scanExistingProductResults(){return candidateRows(scanExistingQuery,'scanChooseExisting',{all:true,choice:true,maxScore:SEARCH_LIMITS.priceTagProduct});}
+function scanExistingProductResults(){return candidateRows(scanExistingQuery,'scanChooseExisting',{all:true,choice:true,minRate:SEARCH_LIMITS.priceTagProduct});}
 function scanExistingProductView(){
  const item=scanDraft?.items[scanProductRow];
  if(!item)return head('商品を設定','',true);
@@ -1748,68 +1748,108 @@ function promptStockForSavedLine(line,groupId){
 }
 // Manual search only: smaller scores are stronger. Exact automatic matching
 // and exact duplicate prevention remain independent.
+// One continuous similarity metric. Exact auto-linking remains independent.
+const SEARCH_THRESHOLD=.85;
 const SEARCH_LIMITS=Object.freeze({
- householdList:5,householdPicker:5,householdProduct:5,recordProduct:5,
- priceTagProduct:5,masterRegistration:5,masterProduct:5,storeMaster:4,
- storePicker:4,aliasManage:5,aliasProduct:5
+ householdList:SEARCH_THRESHOLD,householdPicker:SEARCH_THRESHOLD,householdProduct:SEARCH_THRESHOLD,recordProduct:SEARCH_THRESHOLD,
+ priceTagProduct:SEARCH_THRESHOLD,masterRegistration:SEARCH_THRESHOLD,masterProduct:SEARCH_THRESHOLD,storeMaster:SEARCH_THRESHOLD,
+ storePicker:SEARCH_THRESHOLD,aliasManage:SEARCH_THRESHOLD,aliasProduct:SEARCH_THRESHOLD
 });
-function searchPackageParts(value){
-  const s=norm(value).replace(/(?<=[\p{Script=Katakana}\p{Script=Hiragana}])[-‐–—−](?=[\p{Script=Katakana}\p{Script=Hiragana}])/gu,'ー');
-  const m=s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)\s*[x×*]\s*(\d+)\s*(?:缶|袋|箱|本|個|パック|セット|包|ケース|ボトル)?(?:入り?)?$/iu);
-  const one=!m&&s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)$/iu);
-  const match=m||one;
-  const base=match?s.slice(0,match.index):s;
-  const folded=scanOcrCandidateKey(base.replace(/(?<=[a-z])0(?=[a-z])/gi,'o'));
-  const unit=match?.[2]?.toLowerCase();
-  return {base:folded,capacity:match?[Number(match[1].replace(',','.')),unit,m?Number(m[3]):1].join('|'):'',explicit:!!match};
+const searchCostCache=new Map();
+function searchCharacterCost(a,b){
+ if(a===b)return 0;
+ const key=a+'\0'+b;
+ if(searchCostCache.has(key))return searchCostCache.get(key);
+ const voice=c=>c.normalize('NFD').replace(/[\u3099\u309a]/g,'').normalize('NFC');
+ const av=voice(a),bv=voice(b),shape=c=>scanLookalikeKana[c]||c;
+ const cost=(av===bv||(scanSmallKana[av]||av)===(scanSmallKana[bv]||bv)) ? .2 :
+  (shape(av)===shape(bv)||a==='0'&&b==='o'||a==='o'&&b==='0') ? .3 : 1;
+ if(searchCostCache.size>=4096)searchCostCache.clear();
+ searchCostCache.set(key,cost);return cost;
 }
-function nameSearchRank(raw,queryValue){
- const q=norm(queryValue),name=norm(raw);
- if(!q||!name)return Infinity;
- if(name===q)return 0;
- if(name.includes(q))return 1;
- const key=scanVariantKey(name),needle=scanVariantKey(q);
- if(!key||!needle)return Infinity;
- if(key===needle||key.includes(needle))return 2;
- const sameDigits=scanNumericTokens(key)===scanNumericTokens(needle);
- // Compare explicit package expressions before punctuation removal. This
- // is manual candidate ranking only; exact alias matching is unchanged.
- const left=searchPackageParts(name),right=searchPackageParts(q);
- const dictionary=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
- if(dictionary&&/[\p{Script=Han}]/u.test(name+q)){
-  const reads=v=>dictionary.variants(v).map(scanVariantKey).filter(Boolean);
-  for(const a of reads(name))for(const b of reads(q))
-   if((a!==key||b!==needle)&&(a===b||b.length>=2&&a.includes(b))&&
-      (!scanNumericTokens(needle)||sameDigits))return 3;
- }
- if(left.base.length>=3&&right.base.length>=3&&left.base===right.base&&(left.explicit||right.explicit)&&
-    (!left.capacity||!right.capacity||left.capacity===right.capacity))return 4;
- if(key.length>=3&&needle.includes(key))return 4;
- // Number-stripped prefix matching is a partial match, not fuzzy OCR.
- const stem=key.replace(/\d+$/u,''),queryStem=needle.replace(/\d+$/u,'');
- if(stem.length>=3&&queryStem.length>=3&&stem!==queryStem&&
-    (queryStem.startsWith(stem)||stem.startsWith(queryStem)))return 4;
- const stripCapacity=v=>v.replace(/\d+(?:[.,]\d+)?(?:ml|kg|mg|g|l|個|本|枚|袋|箱|錠|包)$/u,'');
- const base=stripCapacity(key),queryBase=stripCapacity(needle);
- if(base.length>=3&&queryBase.length>=3&&(base!==key||queryBase!==needle)&&
-    (base===key||queryBase===needle)&&
-    (base.includes(queryBase)||queryBase.includes(base)))return 4;
- if(!left.explicit&&!right.explicit&&left.base.length>=4&&left.base===right.base)return 5;
- if(sameDigits){
-  const k=scanVoicingKey(name),n=scanVoicingKey(q);
-  const visual=scanOcrCandidateKey(name),visualNeedle=scanOcrCandidateKey(q);
-  // Preserve the old exact folded-key match even for short names, and its
-  // one additional character difference after OCR-shape folding (>=7).
-  if(n&&k===n||visualNeedle&&visual===visualNeedle)return 5;
-  if(needle.length>=3&&(n&&k.includes(n)||visualNeedle&&visual.includes(visualNeedle)))return 5;
-  if(needle.length>=4&&scanNearVariant(key,needle))return 5;
-  if(visualNeedle.length>=7&&scanNearVariant(visual,visualNeedle))return 5;
- }
- return Infinity;
+function literalSearchGraph(value){
+ const chars=[...value],edges=chars.map((c,i)=>[[i+1,c]]);edges.push([]);
+ return {edges,end:chars.length};
 }
-function searchName(name,q,maxScore=5){return !norm(q)||nameSearchRank(name??'',q)<=maxScore;}
-function householdMatches(item,q,productHits=null,maxScore=SEARCH_LIMITS.householdList){
- return searchName(itemLabel(item),q,maxScore)||(productHits||new Set(registrationCandidates(q,Infinity,maxScore).map(p=>p.householdItemId))).has(item.id);
+function searchGraphs(a,b){
+ const dict=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
+ return [a,b].map(v=>dict?.graph&&/\p{Script=Han}/u.test(v)?dict.graph(v):literalSearchGraph(v));
+}
+// Fractional optimization over reading paths, with the denominator belonging
+// to either side. A topological edit-distance DP avoids Cartesian expansion.
+function graphSearchRate(a,b,initial=0){
+ let best=1-initial;
+ const w=b.edges.length,count=a.edges.length*w;
+ for(const side of [0,1]){
+  let ratio=best;
+  for(let round=0;round<12;round++){
+   const costs=new Float64Array(count);costs.fill(Infinity);costs[0]=0;
+   const lengths=new Uint32Array(count);
+   const put=(at,c,n)=>{
+    if(c<costs[at]-1e-9||Math.abs(c-costs[at])<1e-9&&n>lengths[at]){
+     costs[at]=c;lengths[at]=n;
+    }
+   };
+   for(let i=0;i<a.edges.length;i++)for(let j=0;j<b.edges.length;j++){
+    const at=i*w+j,c=costs[at],n=lengths[at];if(!Number.isFinite(c))continue;
+    for(const [x,ac] of a.edges[i]){
+     put(x*w+j,c+1-(side===0?ratio:0),n+(side===0?1:0));
+     for(const [y,bc] of b.edges[j])put(x*w+y,c+searchCharacterCost(ac,bc)-ratio,n+1);
+    }
+    for(const [y] of b.edges[j])put(i*w+y,c+1-(side===1?ratio:0),n+(side===1?1:0));
+   }
+   const at=a.end*w+b.end,n=lengths[at],distance=costs[at]+ratio*n;
+   const next=Math.max(0,distance/(n+3));
+   if(next>=ratio-1e-9)break;
+   best=Math.min(best,next);ratio=next;
+   if(best<=1e-9)return 1;
+  }
+ }
+ return Math.max(0,Math.min(1,1-best));
+}
+function graphContains(target,query,partial=true){
+ const w=query.edges.length,hit=new Uint8Array(target.edges.length*w);
+ for(let i=0;i<(partial?target.edges.length:1);i++)hit[i*w]=1;
+ for(let i=0;i<target.edges.length;i++)for(let j=0;j<w;j++){
+  if(!hit[i*w+j])continue;
+  if(j===query.end&&(partial||i===target.end))return true;
+  for(const [x,a] of target.edges[i])for(const [y,b] of query.edges[j])
+   if(a===b)hit[x*w+y]=1;
+ }
+ return false;
+}
+function searchSimilarity(a,b){
+ const x=[...scanVariantKey(a)],y=[...scanVariantKey(b)];
+ if(!x.length||!y.length)return 0;
+ if(x.join('')===y.join(''))return 1;
+ if(Math.min(x.length,y.length)<2)return 0;
+ let prev=Array.from({length:y.length+1},(_,i)=>i);
+ for(let i=1;i<=x.length;i++){
+  const row=[i];for(let j=1;j<=y.length;j++)row[j]=Math.min(prev[j]+1,row[j-1]+1,prev[j-1]+searchCharacterCost(x[i-1],y[j-1]));
+  prev=row;
+ }
+ return Math.max(0,1-prev[y.length]/(Math.max(x.length,y.length)+3));
+}
+function nameSearchMatch(name,query,{partial=false}={}){
+ const a=scanVariantKey(name),b=scanVariantKey(query);
+ if(!a||!b)return {rate:0,partial:false};
+ let rate=searchSimilarity(a,b),contains=partial&&a.includes(b);
+ if(rate===1)return {rate,partial:contains};
+ if(/[\p{Script=Han}]/u.test(a+b)){
+  const [x,y]=searchGraphs(a,b);
+  if(Math.min([...a].length,[...b].length)>=2)rate=graphSearchRate(x,y,rate);
+  else if(graphContains(x,y,false))rate=1;
+  if(partial&&!contains)contains=graphContains(x,y);
+ }
+ return {rate,partial:contains};
+}
+function searchName(name,q,minRate=SEARCH_THRESHOLD){
+ if(!norm(q))return true;
+ const match=nameSearchMatch(name??'',q,{partial:true});
+ return match.rate+1e-9>=minRate||match.partial;
+}
+function householdMatches(item,q,productHits=null,minRate=SEARCH_LIMITS.householdList){
+ return searchName(itemLabel(item),q,minRate)||(productHits||new Set(registrationCandidates(q,Infinity,minRate).map(p=>p.householdItemId))).has(item.id);
 }
 function listResults(){
  const q=norm(query),productHits=new Set(q?registrationCandidates(q,Infinity,SEARCH_LIMITS.householdList).map(p=>p.householdItemId):[]);
@@ -1947,49 +1987,20 @@ function productsView(){
 }
 
 
-// Compare Unicode characters, not UTF-16 units. This is a secondary
-// ranking criterion only; exact linking continues to use scanMatchProduct.
-function searchSimilarity(a,b){
- const x=[...scanVariantKey(a)],y=[...scanVariantKey(b)];
- if(!x.length||!y.length)return 0;
- let prev=Array.from({length:y.length+1},(_,i)=>i);
- for(let i=1;i<=x.length;i++){
-  const row=[i];for(let j=1;j<=y.length;j++)row[j]=Math.min(prev[j]+1,row[j-1]+1,prev[j-1]+Number(x[i-1]!==y[j-1]));
-  prev=row;
- }
- return 1-prev[y.length]/Math.max(x.length,y.length);
-}
-function candidateCapacity(raw,p){
- const q=window.KurashiProductPackage?.infer(raw);
- const known=p.packageQuantity&&p.packageUnit?{quantity:p.packageQuantity,unit:p.packageUnit}:window.KurashiProductPackage?.infer(p.name);
- if(q&&known&&q.quantity&&known.quantity)
-  return window.KurashiProductPackage.equivalent(q,known)?1:-1;
- const a=searchPackageParts(raw),b=searchPackageParts(p.name);
- return a.explicit&&b.explicit?(a.capacity===b.capacity?1:-1):0;
-}
-function rankedProductCandidates(raw,{maxScore=5,automatic=false,chainId=''}={}){
+// Shared ranking; never use approximate readings to automatically link.
+function rankedProductCandidates(raw,{minRate=SEARCH_THRESHOLD,automatic=false,partial=!automatic,chainId=''}={}){
  const q=norm(raw),key=scanVariantKey(q);
- if(!q||automatic&&(key.length<3||!/[\p{Letter}]/u.test(key)||/^\d+(?:ml|kg|mg|g|l|個|本|枚|袋|箱|錠|包)$/u.test(key)))return [];
- const evidence=scanNameEvidence(),ranks=new Map(),scores=new Map();
+ if(!q||!key||automatic&&(!/[\p{Letter}]/u.test(key)||/^\d+(?:ml|kg|mg|g|l|個|本|枚|袋|箱|錠|包)$/u.test(key)))return [];
+ const evidence=scanNameEvidence(),matches=new Map(),scores=new Map();
  const products=new Map(catalogue.products.map(p=>[p.id,p]));
- const compare=(a,b)=>a.rank-b.rank||b.capacity-a.capacity||b.similarity-a.similarity||b.local-a.local;
+ const compare=(a,b)=>b.rate-a.rate||b.local-a.local;
  const put=(id,name,local=false)=>{
-  const product=products.get(id);if(!product)return;
+  if(!products.has(id))return;
   const normalized=norm(name);if(!normalized)return;
-  if(automatic){
-   const nk=scanVariantKey(normalized);
-   if(nk.length<3||!/[\p{Letter}]/u.test(nk))return;
-   const qn=scanNumericTokens(key),nn=scanNumericTokens(nk);
-   if(qn&&nn&&qn!==nn)return;
-  }
-  if(!ranks.has(normalized)){
-   const rank=nameSearchRank(normalized,q);
-   ranks.set(normalized,{rank,similarity:rank<=maxScore?searchSimilarity(normalized,q):0});
-  }
-  const rank=ranks.get(normalized);if(rank.rank>maxScore)return;
-  const capacity=candidateCapacity(q,product);
-  if(automatic&&capacity<0)return; // Dictionary readings may have zero literal character overlap.
-  const next={...rank,capacity,local:Number(local)};
+  if(!matches.has(normalized))matches.set(normalized,nameSearchMatch(normalized,q,{partial}));
+  const result=matches.get(normalized);
+  if(result.rate+1e-9<minRate&&!result.partial)return;
+  const next={rate:result.rate,local:Number(local)};
   if(!scores.has(id)||compare(next,scores.get(id))<0)scores.set(id,next);
  };
  for(const [name,entries] of evidence.exact)for(const e of entries)put(e.productId,name,!!chainId&&e.chainId===chainId);
@@ -1998,8 +2009,8 @@ function rankedProductCandidates(raw,{maxScore=5,automatic=false,chainId=''}={})
  }
  return catalogue.products.filter(p=>scores.has(p.id)).sort((a,b)=>compare(scores.get(a.id),scores.get(b.id))||a.name.localeCompare(b.name,'ja')||String(a.id).localeCompare(String(b.id)));
 }
-function registrationCandidates(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct){
- return rankedProductCandidates(raw,{maxScore}).slice(0,limit);
+function registrationCandidates(raw,limit=Infinity,minRate=SEARCH_LIMITS.householdProduct,{partial=true}={}){
+ return rankedProductCandidates(raw,{minRate,partial}).slice(0,limit);
 }
 let receiptCandidateCache=null;
 function receiptProductCandidates(raw,chainId=''){
@@ -2008,7 +2019,7 @@ function receiptProductCandidates(raw,chainId=''){
  const key=JSON.stringify([chainId,norm(raw)]),queries=receiptCandidateCache.queries;
  if(!queries.has(key)){
   if(queries.size>=256)queries.clear();
-  queries.set(key,rankedProductCandidates(raw,{automatic:true,chainId,maxScore:5}));
+  queries.set(key,rankedProductCandidates(raw,{automatic:true,chainId,minRate:SEARCH_THRESHOLD,partial:false}));
  }
  return queries.get(key);
 }
@@ -2030,8 +2041,8 @@ function productRegistrationFields({name='',nameId,quantityId,unitId,product=nul
  return registrationNameField({id:nameId,label:'商品名',value:name})+
  candidates+productPackageFields({name,quantityId,unitId,quantity:product?.packageQuantity??null,unit:product?.packageUnit||null,editing:!!product,suggestion});
 }
-function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=SEARCH_LIMITS.masterRegistration,pool:provided=null}={}){
- const pool=provided|| (norm(raw)?registrationCandidates(raw,Infinity,maxScore):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[]);
+function candidateRows(raw,action,{all=false,exclude=null,choice=false,minRate=SEARCH_LIMITS.masterRegistration,pool:provided=null}={}){
+ const pool=provided|| (norm(raw)?registrationCandidates(raw,Infinity,minRate):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[]);
  const rows=pool.filter(p=>p.id!==exclude).map(p=>UI.choiceRow({title:productTitle(p),subtitle:productHouseholdStatus(p),action,productId:p.id,className:choice?'scan-existing-option':''})).join('');
  return rows?'<h3 class="registration-candidate-heading">登録済みの商品候補</h3>'+rows:'';
 }
@@ -2881,10 +2892,12 @@ function revealItem(item){
 // directions because either name may be the shorter one.
 function similarHouseholdNames(rows,name,excludeId=null){
  return rows.filter(i=>!i.hidden&&i.id!==excludeId)
-  .map(i=>({name:itemLabel(i),rank:Math.min(nameSearchRank(itemLabel(i),name),nameSearchRank(name,itemLabel(i)))}))
-  .filter(x=>x.rank>0&&x.rank<=3)
-  .sort((a,b)=>a.rank-b.rank||a.name.localeCompare(b.name,'ja'))
-  .map(x=>x.name);
+  .map(i=>{
+   const label=itemLabel(i),a=nameSearchMatch(label,name,{partial:true}),b=nameSearchMatch(name,label,{partial:true});
+   return {name:label,rate:Math.max(a.rate,b.rate),partial:Math.min([...scanVariantKey(label)].length,[...scanVariantKey(name)].length)>=2&&(a.partial||b.partial)};
+  })
+  .filter(x=>norm(x.name)!==norm(name)&&(x.rate+1e-9>=SEARCH_THRESHOLD||x.partial))
+  .sort((a,b)=>b.rate-a.rate||a.name.localeCompare(b.name,'ja')).map(x=>x.name);
 }
 function createHouseholdFromPicker(el,confirmed=false){
  if(!el||el.disabled||!masterGroupPickerOpen||!householdPickerContext)return;
@@ -3225,7 +3238,7 @@ function refreshReceiptProductSubmit(form){
 }
 function confirmSimilarProduct(form,name,capacity,confirmed){
  if(confirmed)return false;
- const matches=registrationCandidates(name,Infinity,SEARCH_LIMITS.recordProduct).filter(p=>{
+ const matches=registrationCandidates(name,Infinity,SEARCH_LIMITS.recordProduct,{partial:false}).filter(p=>{
   // Different known pack sizes are legitimate products.
   const old={quantity:p.packageQuantity??null,unit:p.packageUnit??null};
   return !(old.quantity!==null&&capacity.quantity!==null&&!window.KurashiProductPackage?.equivalent(old,capacity));

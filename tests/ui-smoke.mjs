@@ -1450,7 +1450,7 @@ ui.setScanExistingQuery(doubleOcrError);
 assert.equal(ui.receiptProductCandidates(doubleOcrError,'c-a')[0]?.id,'ocr-candidate-real');
 assert.ok(ui.receiptScanView().includes('商品候補')&&ui.receiptScanView().includes('金ちゃん鍋焼肉うどん'));
 assert.equal(ui.receiptProductCandidates('10袋','c-a').length,0);
-assert.equal(ui.receiptProductCandidates('記号テスト11袋','c-a').some(p=>p.id==='ocr-candidate-num10'),false);
+assert.equal(ui.receiptProductCandidates('記号テスト11袋','c-a').some(p=>p.id==='ocr-candidate-num10'),true,'Numerals do not independently veto a name candidate');
 const ocrCandidatePicker=ui.scanExistingProductView();
 assert.ok(ocrCandidatePicker.includes('登録済みの商品候補'),
  'OCR typo candidates are offered in the existing product picker');
