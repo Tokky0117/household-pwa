@@ -3002,3 +3002,12 @@ html,body,.shell{overflow-anchor:none}
 .scan-review-item .scan-raw-secondary{margin:0 0 8px}
 .scan-candidate-mark{display:inline-flex;vertical-align:middle;color:var(--muted)}
 .scan-candidate-mark svg{width:13px;height:13px}
+
+/* v0.99.59: price pages have no bottom tab bar; reserve only the actual dock. */
+.shell.is-compare{padding-bottom:0;}
+.scan-file-input{position:fixed;top:0;left:0;margin:0;padding:0;border:0;}
+.saved-receipt-card.scan-review-item{padding:12px;}
+.saved-receipt-card .scan-item-head{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+.saved-receipt-card .scan-item-tools{flex:none;}
+.saved-receipt-card .scan-item-tools .record-product-setting-button{margin:0;min-height:44px;}
+.saved-receipt-card .detail-record-product-row{margin-top:4px;align-items:center;justify-content:space-between;}

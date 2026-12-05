@@ -26,6 +26,7 @@ const doc={
 const ctx={document:doc,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
  navigator:{},window:{addEventListener(){},scrollTo(){},scrollY:0,KurashiReceiptValidation:validator,KurashiReceiptReview:review},crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,clearTimeout(){} };
 vm.runInNewContext(packageScript,ctx);
+vm.runInNewContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
 const ui=vm.runInNewContext(source+`
 ({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
@@ -104,9 +105,9 @@ const deleteToolStyles=ruleBody('.scan-item-tool');
 assert.ok(deleteToolStyles.some(body=>body.includes('font-size:var(--ui-action-font-size)')),
  'receipt card edit actions inherit shared tertiary typography');
 
-assert.ok(source.includes('class="detail-candidate-origin" role="img" aria-label="生成AIによる候補"')&&
- source.includes("<span>商品名候補：${esc(line.product_name_candidate)}")&&
- !source.includes('<span>生成AIの商品名候補：'),'Saved receipt AI attribution uses an icon, not a text label');
+assert.ok(source.includes('class="scan-candidate-mark" role="img" aria-label="生成AIによる候補"')&&
+ source.includes('receiptStatePrimary(state)')&&source.includes('receiptStatePrimary(state,changed)'),
+ 'Saved and draft receipt AI attribution share a single name renderer');
 assert.ok(source.includes("label:'候補をまとめて登録（'")&&source.includes("icon:'sparkles'"),
  'Bulk product candidate registration uses the shared sparkle icon');
 assert.ok(!css.includes('grid-template-areas:"name value" "name date"'),'Obsolete two-row price CSS removed');
@@ -626,9 +627,9 @@ ui.setRecordDetailId(ui.demoRecords.find(r=>r.record_type==='receipt').record_id
 const savedReceiptDetail=ui.recordDetailView();
 assert.ok(savedReceiptDetail.includes('class="detail-record-info"')&&
  !savedReceiptDetail.includes('class="panel detail-record-info"')&&
- savedReceiptDetail.includes('class="panel detail-record-line"')&&
+ savedReceiptDetail.includes('class="panel detail-record-line scan-review-item saved-receipt-card"')&&
  savedReceiptDetail.includes('class="detail-record-total"')&&
- savedReceiptDetail.indexOf('class="detail-record-info"')<savedReceiptDetail.indexOf('class="panel detail-record-line"')&&
+ savedReceiptDetail.indexOf('class="detail-record-info"')<savedReceiptDetail.indexOf('class="panel detail-record-line scan-review-item saved-receipt-card"')&&
  savedReceiptDetail.indexOf('class="detail-record-line"')<savedReceiptDetail.indexOf('class="detail-record-total"'),
  'Purchase metadata has no card, each detail keeps a card, total stays outside');
 assert.ok(savedReceiptDetail.includes('>購入日</span>')&&savedReceiptDetail.includes('>税込合計</strong>'),
@@ -649,7 +650,7 @@ assert.ok(savedShelfDetail.includes('>値札確認日</span>')&&
 ui.setRecordDetailId(ui.allPreviewRecords().at(-1).record_id);
 const unnamedReceiptDetail=ui.recordDetailView();
 assert.ok(unnamedReceiptDetail.includes('明細名なし')&&
- unnamedReceiptDetail.includes('商品未設定')&&
+ unnamedReceiptDetail.includes('商品未特定')&&
  unnamedReceiptDetail.includes('数量 2'),
  'Unnamed and unmatched saved receipt line remains accessible');
 
@@ -1439,9 +1440,9 @@ assert.ok(ui.registrationCandidates('チャルメラ バリカ夕豚骨')
  'visually confused kanji 夕 is normalized only for candidate lookup');
 assert.equal(ui.scanMatchProduct('チャルメラ バリカ夕豚骨','c-a'),'',
  'lookalike kana/kanji never become exact auto-link evidence');
-assert.ok(!ui.registrationCandidates('記号テスト11袋')
+assert.ok(ui.registrationCandidates('記号テスト11袋')
  .some(p=>p.id==='ocr-candidate-num10'),
- 'a different number of units or package size is not a fuzzy-match suggestion');
+ 'Name similarity treats digits like other characters; no package-size veto');
 ui.setScanDraft({source:'ocr',chainId:'c-a',total:116,
  items:[{name:doubleOcrError,ocrRawName:doubleOcrError,
   quantity:1,amount:116,productId:'',issues:[]}]});

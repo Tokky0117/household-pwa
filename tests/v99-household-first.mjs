@@ -265,8 +265,8 @@ for(const name of ["recordProductMode","changeRecordProductMode","recordProductS
 }
 assert.doesNotMatch(editorCss,/\.placeholder\b/);
 {
- const context=vm.createContext({recordProductItemId:null,page:'recordDetail',liveMode:true,recordProductQuery:'',recordProductSaving:false,
-  catalogue:{products:[{id:'saved',name:'設定済み商品'}]},allPreviewItems:()=>[{record_item_id:'line',record_id:'receipt',product_name_candidate:'候補'},{record_item_id:'linked',record_id:'receipt',linked_product_id:'saved',product_name_candidate:'候補'}],
+ const context=vm.createContext({recordProductItemId:null,page:'recordDetail',liveMode:true,recordProductQuery:'',recordProductInitialQuery:'',recordProductSelectedId:null,recordProductSaving:false,
+  savedReceiptProductState:line=>({name:line.product_name_candidate,productId:line.linked_product_id}),catalogue:{products:[{id:'saved',name:'設定済み商品'}]},allPreviewItems:()=>[{record_item_id:'line',record_id:'receipt',product_name_candidate:'候補'},{record_item_id:'linked',record_id:'receipt',linked_product_id:'saved',product_name_candidate:'候補'}],
   allPreviewRecords:()=>[{record_id:'receipt'}],aliasNameFor:()=>'',render(){},flushDeferredRender(){}});
  const start=app.indexOf('function openRecordProductPicker('),end=app.indexOf('function learnSavedReceiptAlias(',start);
  assert.ok(start>=0&&end>start);
@@ -274,7 +274,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  context.openRecordProductPicker('missing');assert.equal(context.recordProductItemId,null);
  context.openRecordProductPicker('line');assert.equal(context.recordProductItemId,'line');assert.equal(context.page,'recordProduct');assert.equal(context.recordProductQuery,'候補');
  context.closeRecordProductPicker();assert.equal(context.recordProductItemId,null);assert.equal(context.page,'recordDetail');assert.equal(context.recordProductQuery,'');assert.equal(context.recordProductSaving,false);
- context.openRecordProductPicker('linked');assert.equal(context.recordProductQuery,'設定済み商品');
+ context.openRecordProductPicker('linked');assert.equal(context.recordProductQuery,'設定済み商品');assert.equal(context.recordProductSelectedId,'saved');
  context.closeRecordProductPicker();
  console.log('Unified saved-line picker lifecycle: OK');
 }

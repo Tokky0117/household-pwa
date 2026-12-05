@@ -2048,7 +2048,7 @@ const bulkReview=bulkUI.window.document.getElementById('scanConfirmForm');
 bulkReview.dispatchEvent(new bulkUI.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!bulkUI.window.document.querySelector('[data-act="recordProductOpen"]'),
  'saved receipt opens its detail where individual product operations live');
-assert.match(bulkUI.window.document.body.textContent,/商品未設定/);
+assert.match(bulkUI.window.document.body.textContent,/商品候補|商品未特定/);
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const individualForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.ok(individualForm,'product editor uses one shared half sheet');
@@ -2096,6 +2096,11 @@ await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>aliasText(temp,x)==='レシート個別登録テスト固有'&&!x.linked_product_id),
  'unlink affects only the saved receipt item');
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const initialCandidateForm=bulkUI.window.document.getElementById('recordProductCreateForm');
+assert.equal(initialCandidateForm.querySelector('[name="name"]').value,individualProduct.name,'The best existing candidate is preselected after unlink');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').textContent,'設定する');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').disabled,false,'Initial selection requires an explicit submit');
+assert.ok(!temp.call('bootstrap').data.record_items.find(x=>aliasText(temp,x)==='レシート個別登録テスト固有')?.linked_product_id,'Opening the editor never writes the link');
 {const x=bulkUI.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));}
 const productChoice=bulkUI.window.document.querySelector('[data-act="recordProductChoose"]');
 assert.ok(productChoice,'registered products are available through the common picker');
@@ -2672,7 +2677,7 @@ historySession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new historySession.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!historySession.window.document.querySelector('[data-act="recordProductOpen"]'),
  'similar but unconfirmed spelling can be linked after receipt save');
-assert.match(historySession.window.document.body.textContent,/商品未設定/,
+assert.match(historySession.window.document.body.textContent,/商品候補|商品未特定/,
  'near-name candidates are not automatically confirmed');
 historySession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=historySession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new historySession.window.Event('input',{bubbles:true}));}
@@ -2750,7 +2755,7 @@ conflictSession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new conflictSession.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!conflictSession.window.document.querySelector('[data-act="recordProductOpen"]'),
  'unknown retailer receipt can be saved without assigning an ambiguous product');
-assert.match(conflictSession.window.document.body.textContent,/商品未設定/);
+assert.match(conflictSession.window.document.body.textContent,/商品候補|商品未特定/);
 conflictSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=conflictSession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new conflictSession.window.Event('input',{bubbles:true}));}
 assert.ok(conflictSession.window.document.querySelectorAll(
