@@ -39,7 +39,7 @@ const ui=vm.runInNewContext(source+`
   detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
  setScanDraft(v){scanDraft=v},setScanAiChanges(v){scanAiChanges=v},setScanPhotos(v){scanPhotos=v},setScanState({busy=false,status='',error='',failed=false}){scanBusy=busy;scanStatus=status;scanError=error;scanReadFailed=failed},setScanProductRow(v){scanProductRow=v},setScanExistingQuery(v){scanExistingQuery=v},setOcrLearning(v){ocrLearning=v},getScanDraft(){return scanDraft},
  getCompare(){return [compareQuantity,compareUnit]},getSwipe(){return openSwipeId},
- getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,showSyncStatus,needsSyncAttention,catalogue:()=>catalogue})
+ getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,showSyncStatus,needsSyncAttention,receiptProductCandidates,searchSimilarity,catalogue:()=>catalogue})
 `,ctx,{filename:'app.js'});
 
 function ruleBody(selector){
@@ -404,9 +404,9 @@ assert.equal(ui.headerSyncState({loaded:true,queued:1}).kind,'pending');
 assert.equal(ui.headerSyncState({loaded:true,cached:true}).kind,'pending');
 assert.equal(ui.headerSyncState({loaded:true,error:'offline'}).kind,'error');
 assert.equal(ui.headerSyncState({loaded:true,error:'offline',needsAttention:false}).kind,'pending');
-assert.equal(ui.showSyncStatus(),false);
-storage.set('kurashi-show-sync-status-v1','true');
 assert.equal(ui.showSyncStatus(),true);
+storage.set('kurashi-show-sync-status-v1','false');
+assert.equal(ui.showSyncStatus(),false);
 storage.delete('kurashi-show-sync-status-v1');
 assert.equal((ui.listView().match(/class="item swipe-item /g)||[]).length,15,'Flat list, 15 demo items');
 assert.deepEqual(Array.from(ui.listPriceText(ui.getItems().find(i=>i.id==='demo-1'))),['おいしい牛乳','298円','コノミヤ'],'List shows first product and cheapest chain in separate segments');
@@ -935,7 +935,10 @@ assert.throws(()=>imports.parseChatGptOcrAssistJson(JSON.stringify({
  version:'kurashi-receipt-assist-1',items:[
  {rowId:'row-1',ocrName:'2000211787545',nameCandidate:'会員番号を商品名として保存'}
  ]})),/NAME_OR_STORE_UNSAFE/,'sensitive personal patterns remain prohibited in candidate names');
-const newPrompt=imports.makeChatGptOcrAssistPrompt(ocrRef);
+const newPrompt=imports.makeChatGptOcrAssistPrompt(ocrRef,['外部に渡さない商品名']);
+assert.ok(!newPrompt.includes('外部に渡さない商品名')&&!newPrompt.includes('登録商品名一覧'));
+const neutral=imports.parseChatGptOcrAssistJson('解析形式：読み取り結果の修正\n明細1\n行ID：row-1\n読み取り名：TORRIDEN SERUM\n数量：1\n税込金額：2638\n商品名候補：トリデン セラム\n内容量：不明\n取込終了');
+assert.equal(neutral.items[0].productSuggestion.newName,'トリデン セラム');
 assert.doesNotMatch(newPrompt,/OCR/,'generated user-facing prompt does not use OCR terminology');
 assert.match(newPrompt,/以下をコピーしてアプリに貼り付けてください。/);
 assert.match(newPrompt,/独立した検算/);
@@ -962,7 +965,7 @@ const manualAdd=ui.receiptScanView();
 assert.ok(manualAdd.includes('name="name-1"'),'manual line stays editable');
 assert.ok(!manualAdd.includes('name="name-0"'),'saved OCR name stays plain text');
 // The two name origins share headings and spacing without turning the OCR text into an input.
-assert.ok((manualAdd.match(/class="scan-read-name scan-review-primary"/g)||[]).length===1&&
+assert.ok((manualAdd.match(/class="scan-read-name scan-raw-secondary"/g)||[]).length===1&&
  manualAdd.includes('class="formfield scan-manual-name"'),
  'immutable read name and optional manually entered name share common form controls with distinct placement');
 assert.ok(manualAdd.includes('<label for="scan-name-1">明細名（任意）</label>')&&
@@ -1090,8 +1093,8 @@ assert.ok(ruleBody('.ui-floating-action').some(x=>x.includes('position:fixed')&&
  x.includes('min-height:48px')&&x.includes('var(--ui-action-font-size)')),
  'Common fixed capsule respects iPhone safe area and the 48px touch target');
 assert.ok(ruleBody('.scan-product-state').some(x=>x.includes('var(--ui-field-label-font-size)'))&&
- ruleBody('.scan-line-number').some(x=>x.includes('font-size:12px')),
- 'Product state and line number are compact supporting labels');
+ !source.includes('<span class="scan-line-number">'),
+ 'Product state is compact; visual row number removed');
 assert.ok(ruleBody('.scan-review-item .scan-read-name').some(x=>x.includes('margin:4px 0 var(--ui-field-group-gap)')),
  'immutable OCR name retains its compact shared field rhythm');
 assert.ok(ruleBody('.scan-review-item .formfield').some(x=>x.includes('margin:0')),
@@ -1444,6 +1447,10 @@ ui.setScanDraft({source:'ocr',chainId:'c-a',total:116,
   quantity:1,amount:116,productId:'',issues:[]}]});
 ui.setScanProductRow(0);
 ui.setScanExistingQuery(doubleOcrError);
+assert.equal(ui.receiptProductCandidates(doubleOcrError,'c-a')[0]?.id,'ocr-candidate-real');
+assert.ok(ui.receiptScanView().includes('商品候補')&&ui.receiptScanView().includes('金ちゃん鍋焼肉うどん'));
+assert.equal(ui.receiptProductCandidates('10袋','c-a').length,0);
+assert.equal(ui.receiptProductCandidates('記号テスト11袋','c-a').some(p=>p.id==='ocr-candidate-num10'),false);
 const ocrCandidatePicker=ui.scanExistingProductView();
 assert.ok(ocrCandidatePicker.includes('登録済みの商品候補'),
  'OCR typo candidates are offered in the existing product picker');
@@ -1769,13 +1776,13 @@ const photoDraft={source:'ocr',date:'2026-10-12',chainId:'c-a',total:11550,items
 ui.setScanDraft(photoDraft);
 assert.ok(!ui.receiptScanView().includes('scanDetachOcr'));
 assert.ok(!ui.receiptScanView().includes('scanUsePhotoCandidate'));
-assert.ok(ui.receiptScanView().includes('商品名候補あり')&&
+assert.ok(ui.receiptScanView().includes('商品候補')&&
  !ui.receiptScanView().includes('ui-static-field-label">商品名候補</span>')&&
  !ui.receiptScanView().includes('ui-static-field-label">推定商品名</span>'),
  'One product name proposal is shown without duplicate inference labels');
 assert.ok(source.includes('product_name_candidate:suggestedName')&&!source.includes('inferred_name:inferredName'));
 assert.ok(source.includes('item.nameCandidate||item.inferredName||item.savedUnknownSuggestion')&&
- source.includes("const suggestionKind=candidate?.newName?'new':candidate?.existingName?'existing':''"),
+ source.includes("const suggestionKind=candidate?.newName||candidate?.existingName?"),
  'legacy OCR corrections are unified as undecided names and never bulk registered');
 assert.ok(source.includes("savedUnknownSuggestion:!x.candidate_match_type?x.product_name_candidate||'':''"),
  'previously saved undecided product suggestions survive an edit');

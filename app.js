@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.56';
+const APP_VERSION='0.99.57';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -447,6 +447,12 @@ function recordProductLine(){
 }
 function recordProductChoices(){
  const line=recordProductLine();if(!line)return '';
+ const raw=aliasNameFor(line),initial=line.product_name_candidate||raw;
+ if(!line.linked_product_id&&recordProductQuery===initial){
+  const record=allPreviewRecords().find(r=>r.record_id===line.record_id);
+  const pool=[...new Map([...receiptProductCandidates(initial,record?.chain_id),...receiptProductCandidates(raw,record?.chain_id)].map(p=>[p.id,p])).values()];
+  if(pool.length)return candidateRows(recordProductQuery,'recordProductChoose',{pool});
+ }
  return candidateRows(recordProductQuery,'recordProductChoose',{all:true,maxScore:SEARCH_LIMITS.recordProduct});
 }
 function recordProductView(){
@@ -524,7 +530,9 @@ function recordDetailView(){
   <section class="detail-record-lines" aria-label="${isShelf?'価格情報':'購入明細'}">
    ${UI.sectionHeading({title:isShelf?'価格情報':'購入明細',subtitle:detail.length+'件'})}
    ${!isShelf&&detail.some(line=>!line.linked_product_id)?'<p class="record-detail-benefit">商品を紐付けると、購入履歴を価格比較に活用できます。</p>':''}
-   ${detail.map(line=>`<div class="panel detail-record-line">
+   ${detail.map(line=>{
+    const localCandidate=!isShelf&&!line.linked_product_id&&!line.product_name_candidate?receiptProductCandidates(aliasNameFor(line),record.chain_id)[0]:null;
+    return `<div class="panel detail-record-line">
     <div class="detail-record-line-main">
      <strong class="detail-record-line-name">${esc(detailLineName(line))}</strong>
      <strong class="detail-record-line-amount">${yen(Number(line.line_total_tax_included||0))}</strong>
@@ -539,8 +547,9 @@ function recordDetailView(){
        className:'record-product-setting-button'}):''}
     </div>
     ${!isShelf&&!line.linked_product_id&&line.product_name_candidate?`<div class="detail-record-line-meta detail-product-proposal"><span class="detail-candidate-origin" role="img" aria-label="生成AIによる候補">${miniIcon('sparkles')}</span><span>商品名候補：${esc(line.product_name_candidate)}${line.candidate_match_type==='new'?'（新規）':line.candidate_match_type==='existing'?'（既存）':'（未判定）'}</span></div>`:''}
+    ${localCandidate?'<div class="detail-record-line-meta detail-product-proposal"><span>商品候補：'+esc(productTitle(localCandidate))+'</span></div>':''}
     ${!line.linked_product_id&&packageCandidateText(line.product_name_candidate,{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate})?'<div class="detail-record-line-meta"><span>内容量候補：'+esc(packageCandidateText(line.product_name_candidate,{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate}))+'</span></div>':''}
-   </div>`).join('')}
+   </div>`}).join('')}
   </section>
   <section class="detail-record-total" aria-label="${isShelf?'価格合計':'合計'}">
    <strong class="detail-record-total-label">${isShelf?'販売価格合計':'税込合計'}</strong>
@@ -660,7 +669,7 @@ function chooseStoreFromPicker(chainId,chainName=''){
 function receiptAiPrompt(){
  const parser=window.KurashiReceiptImport;
  if(!scanDraft||scanDraft.source!=='ocr'||!parser)throw Error('読み取り結果を確認してください');
- return parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft),catalogue.products.map(p=>String(p.name||'').trim()).filter(Boolean));
+ return parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft));
 }
 async function receiptPhotoPng(file){
  if(file.type==='image/png')return file;
@@ -980,22 +989,27 @@ function resolveManualProduct(item,name){
 function manualProductRows(name){return norm(name)?candidateRows(name,'manualChooseProduct'):'';}
 function scanProductState(item,review){
  const product=catalogue.products.find(p=>p.id===scanResolvedProductId(item));
- if(product)return {kind:'matched',label:item.manuallyLinked||scanDraft.source==='edit'?'登録商品':'自動照合済み',icon:'link',name:scanSelectedProductLabel(item)};
- const candidate=item.productSuggestion?.existingName||item.productSuggestion?.newName||review.proposedName;
- return candidate?{kind:'candidate',label:'商品名候補あり',icon:'search',name:candidate}:
-  {kind:'unknown',label:'商品未特定',icon:'help',name:''};
+ if(product)return {kind:'matched',label:'商品照合',icon:'packageCheck',name:scanSelectedProductLabel(item)};
+ const ai=item.productSuggestion?.existingName||item.productSuggestion?.newName||review.proposedName||item.savedUnknownSuggestion;
+ if(ai)return {kind:'candidate',label:'商品候補',icon:'packages',name:ai,origin:'ai'};
+ const raw=review.originalOcrName||review.photoName||item.name;
+ const candidate=receiptProductCandidates(raw,scanDraft?.chainId)[0];
+ return candidate?{kind:'candidate',label:'商品候補',icon:'packages',name:productTitle(candidate),origin:'local',productId:candidate.id}:
+  {kind:'unknown',label:'商品未特定',icon:'package',name:''};
 }
 function compactReviewNames(item,state,review,i){
  const raw=review.originalOcrName||'読み取り不可';
  const hasRaw=item.inputOrigin!=='photo'&&item.ocrRawName!==undefined;
- const changed=scanAiFieldChanged(i+1,'商品名候補');
+ const warning=(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))||isUnconfirmedBarcodeLine(item);
+ const changed=state.origin==='ai'&&scanAiFieldChanged(i+1,'商品名候補');
  const showPrimary=state.kind!=='unknown';
- const duplicate=showPrimary&&raw===state.name&&!(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)));
- const primary=showPrimary?'<div class="scan-review-primary '+(state.kind==='matched'?'scan-matched-product scan-match-summary':'scan-proposed-name'+(changed?' scan-ai-updated':''))+'"'+(state.kind==='matched'?' aria-label="登録商品と一致"':'')+'>'+esc(state.name)+(changed?' <span class="scan-candidate-mark" aria-label="生成AIによる変更">✦</span>':'')+'</div>':'';
- if(!hasRaw)return primary+UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'読み取り名',
+ const primary=showPrimary?'<div class="scan-review-primary '+(state.kind==='matched'?'scan-matched-product scan-match-summary':'scan-proposed-name'+(changed?' scan-ai-updated':''))+'"'+(state.kind==='matched'?' aria-label="登録商品と一致"':'')+'>'+esc(state.name)+(state.origin==='ai'?' <span class="scan-candidate-mark" role="img" aria-label="生成AIによる候補">'+miniIcon('sparkles')+'</span>':'')+'</div>':'';
+ // Photo-confirmed names are still editable; never suppress their input.
+ if(!hasRaw)return primary+UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'読み取り結果',
   value:item.name,maxlength:120,required:true,hint:true,fieldClass:'scan-read-name'+(scanAiFieldChanged(i+1,'読み取り名')?' scan-ai-updated':'')});
- return primary+'<div class="scan-read-name '+(showPrimary?'scan-raw-secondary':'scan-review-primary')+'"'+(duplicate?' hidden':'')+'>'+
-  (showPrimary?'<span class="scan-raw-prefix">読み取り名：</span>':'')+
+ const hide=!warning&&(state.kind==='matched'||state.kind==='candidate'&&raw===state.name);
+ return primary+'<div class="scan-read-name scan-raw-secondary"'+(hide?' hidden':'')+'>'+
+  '<span class="scan-raw-prefix">読み取り結果：</span>'+
   '<span class="scan-ocr-name" data-ocr-row="'+i+'">'+esc(raw)+'</span></div>';
 }
 function scanFormView(){
@@ -1021,12 +1035,12 @@ function scanFormView(){
   </section>
   ${UI.sectionHeading({title:direct?'明細':isShelf?'価格情報':'購入明細',subtitle:remainingCount+'件'+(unmatchedCount?'・未照合'+unmatchedCount+'件':'')})}
   ${scanDraft.items.map((item,i)=>{
-   const state=scanProductState(item,reviewModel.items[i]);
+   const state=direct||item.inputOrigin==='manual'?{kind:'unknown',name:''}:scanProductState(item,reviewModel.items[i]);
    const summary=!direct&&!isShelf&&item.inputOrigin!=='manual';
    const status=summary?'<span class="scan-product-state is-'+state.kind+'">'+miniIcon(state.icon)+'<span>'+esc(state.label)+'</span></span>':'';
    return `<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
     <div class="scan-item-content">
-    <div class="scan-item-head"><div class="scan-card-heading">${status}<span class="scan-line-number">明細 ${i+1}</span></div><div class="scan-item-tools">
+    <div class="scan-item-head"><div class="scan-card-heading">${status}</div><div class="scan-item-tools">
      ${item.pendingDeletion?
       UI.button({label:'戻す',variant:'tertiary',action:'scanRestoreItem',icon:'undo',
        className:'scan-item-tool scan-item-restore',data:{'data-scan-row':i}}):
@@ -1320,7 +1334,7 @@ const id=()=>crypto.randomUUID?.()||`id-${Date.now()}-${Math.random()}`;
 function persist(){if(!liveMode)localStorage.setItem(key,JSON.stringify(items))}function visible(){return items.filter(i=>!i.hidden)}function current(){return items.find(i=>i.id===selected)}
 const icons={items:'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 11h16M10 5v16"/>',receipt:'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',budget:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 10h18M16 15h3"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'};
 const chevron=(direction='right')=>`<svg class="ui-chevron ${direction}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
-const miniIcon=k=>{const paths={link:'<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>',help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01"/>',check:'<path d="m5 12 4 4L19 6"/>',refresh:'<path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5M4 16a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>',camera:'<path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>',tag:'<path d="M3 11V4h7l11 11-7 7z"/><circle cx="7.5" cy="7.5" r="1"/>',receiptText:'<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',search:'<circle cx="10.8" cy="10.8" r="7"/><path d="m16 16 5 5"/>',plus:'<path d="M12 5v14M5 12h14"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',pencil:'<path d="M12 20h9"/><path d="m16 4 4 4-12 12H4v-4L16 4Z"/>',unlink:'<path d="M10 13a5 5 0 0 1-1.6-3.5M14 11a5 5 0 0 1 1.6 3.5"/><path d="m8.3 9.7-2.1 2.1a4 4 0 0 0 5.7 5.7l1.3-1.3M15.7 14.3l2.1-2.1a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M3 3l18 18"/>',trash:'<path d="M4 7h16M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/>',undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2"/>',sparkles:'<path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1"/>',star:'<path d="m12 2 3.1 6.4 7 .9-5.1 5 .9 7-5.9-3.2-5.9 3.2.9-7-5.1-5 7-.9z"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',ruler:'<path d="M3 16 16 3l5 5L8 21zM13 6l3 3M10 9l3 3M7 12l3 3"/>',close:'<path d="M5 5l14 14M19 5 5 19"/>'};return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[k]||''}</svg>`};
+const miniIcon=k=>{const paths={packageCheck:'<path d="m3 7 9-4 9 4v5M3 7v10l9 4v-10M3 7l9 4 9-4M15 17l3 3 4-5"/>',packages:'<path d="m3 5 5-2 5 2v6l-5 2-5-2zM3 5l5 2 5-2M8 7v6M11 15l5-2 5 2v5l-5 2-5-2zM11 15l5 2 5-2M16 17v5"/>',link:'<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>',help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01"/>',check:'<path d="m5 12 4 4L19 6"/>',refresh:'<path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5M4 16a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/>',camera:'<path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="4"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>',tag:'<path d="M3 11V4h7l11 11-7 7z"/><circle cx="7.5" cy="7.5" r="1"/>',receiptText:'<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',search:'<circle cx="10.8" cy="10.8" r="7"/><path d="m16 16 5 5"/>',plus:'<path d="M12 5v14M5 12h14"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',pencil:'<path d="M12 20h9"/><path d="m16 4 4 4-12 12H4v-4L16 4Z"/>',unlink:'<path d="M10 13a5 5 0 0 1-1.6-3.5M14 11a5 5 0 0 1 1.6 3.5"/><path d="m8.3 9.7-2.1 2.1a4 4 0 0 0 5.7 5.7l1.3-1.3M15.7 14.3l2.1-2.1a4 4 0 0 0-5.7-5.7l-1.3 1.3"/><path d="M3 3l18 18"/>',trash:'<path d="M4 7h16M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/>',undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2"/>',sparkles:'<path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16l1 2 2 1-2 1-1 2-1-2-2-1 2-1"/>',star:'<path d="m12 2 3.1 6.4 7 .9-5.1 5 .9 7-5.9-3.2-5.9 3.2.9-7-5.1-5 7-.9z"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',ruler:'<path d="M3 16 16 3l5 5L8 21zM13 6l3 3M10 9l3 3M7 12l3 3"/>',close:'<path d="M5 5l14 14M19 5 5 19"/>'};return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[k]||''}</svg>`};
 // One menu DOM for actions and choices, with optional icons and selection.
 function commonMenu(items,{label='',compact=false,hidden=false}={}){
  return `<div class="ui-menu ${compact?'ui-menu-compact':''}" role="group" aria-label="${esc(label)}" ${hidden?'hidden':''}>${items.map(item=>{
@@ -1656,7 +1670,7 @@ function productPackageValues(data){
 }
 const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
 const syncDisplayKey='kurashi-show-sync-status-v1';
-function showSyncStatus(){try{return localStorage.getItem(syncDisplayKey)==='true';}catch{return false;}}
+function showSyncStatus(){try{return localStorage.getItem(syncDisplayKey)!=='false';}catch{return true;}}
 function needsSyncAttention(s){return !!(s?.blocked||(s?.needsAttention??s?.error));}
 function syncStateKind(s){
  if(needsSyncAttention(s))return 'error';
@@ -1739,6 +1753,16 @@ const SEARCH_LIMITS=Object.freeze({
  priceTagProduct:5,masterRegistration:5,masterProduct:5,storeMaster:4,
  storePicker:4,aliasManage:5,aliasProduct:5
 });
+function searchPackageParts(value){
+  const s=norm(value).replace(/(?<=[\p{Script=Katakana}\p{Script=Hiragana}])[-‐–—−](?=[\p{Script=Katakana}\p{Script=Hiragana}])/gu,'ー');
+  const m=s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)\s*[x×*]\s*(\d+)\s*(?:缶|袋|箱|本|個|パック|セット|包|ケース|ボトル)?(?:入り?)?$/iu);
+  const one=!m&&s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)$/iu);
+  const match=m||one;
+  const base=match?s.slice(0,match.index):s;
+  const folded=scanOcrCandidateKey(base.replace(/(?<=[a-z])0(?=[a-z])/gi,'o'));
+  const unit=match?.[2]?.toLowerCase();
+  return {base:folded,capacity:match?[Number(match[1].replace(',','.')),unit,m?Number(m[3]):1].join('|'):'',explicit:!!match};
+}
 function nameSearchRank(raw,queryValue){
  const q=norm(queryValue),name=norm(raw);
  if(!q||!name)return Infinity;
@@ -1750,20 +1774,7 @@ function nameSearchRank(raw,queryValue){
  const sameDigits=scanNumericTokens(key)===scanNumericTokens(needle);
  // Compare explicit package expressions before punctuation removal. This
  // is manual candidate ranking only; exact alias matching is unchanged.
- const packageParts=value=>{
-  const s=norm(value).replace(/(?<=[\p{Script=Katakana}\p{Script=Hiragana}])[-‐–—−](?=[\p{Script=Katakana}\p{Script=Hiragana}])/gu,'ー');
-  const m=s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)\s*[x×*]\s*(\d+)\s*(?:缶|袋|箱|本|個|パック|セット|包|ケース|ボトル)?(?:入り?)?$/iu);
-  const one=!m&&s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)$/iu);
-  const match=m||one;
-  const base=match?s.slice(0,match.index):s;
-  const folded=scanOcrCandidateKey(base.replace(/(?<=[a-z])0(?=[a-z])/gi,'o'));
-  const unit=match?.[2]?.toLowerCase();
-  return {base:folded,capacity:match?[Number(match[1].replace(',','.')),unit,m?Number(m[3]):1].join('|'):'',explicit:!!match};
- };
- const left=packageParts(name),right=packageParts(q);
- if(left.base.length>=3&&right.base.length>=3&&left.base===right.base&&(left.explicit||right.explicit)&&
-    (!left.capacity||!right.capacity||left.capacity===right.capacity))return 4;
- if(!left.explicit&&!right.explicit&&left.base.length>=4&&left.base===right.base)return 5;
+ const left=searchPackageParts(name),right=searchPackageParts(q);
  const dictionary=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
  if(dictionary&&/[\p{Script=Han}]/u.test(name+q)){
   const reads=v=>dictionary.variants(v).map(scanVariantKey).filter(Boolean);
@@ -1771,6 +1782,8 @@ function nameSearchRank(raw,queryValue){
    if((a!==key||b!==needle)&&(a===b||b.length>=2&&a.includes(b))&&
       (!scanNumericTokens(needle)||sameDigits))return 3;
  }
+ if(left.base.length>=3&&right.base.length>=3&&left.base===right.base&&(left.explicit||right.explicit)&&
+    (!left.capacity||!right.capacity||left.capacity===right.capacity))return 4;
  if(key.length>=3&&needle.includes(key))return 4;
  // Number-stripped prefix matching is a partial match, not fuzzy OCR.
  const stem=key.replace(/\d+$/u,''),queryStem=needle.replace(/\d+$/u,'');
@@ -1781,6 +1794,7 @@ function nameSearchRank(raw,queryValue){
  if(base.length>=3&&queryBase.length>=3&&(base!==key||queryBase!==needle)&&
     (base===key||queryBase===needle)&&
     (base.includes(queryBase)||queryBase.includes(base)))return 4;
+ if(!left.explicit&&!right.explicit&&left.base.length>=4&&left.base===right.base)return 5;
  if(sameDigits){
   const k=scanVoicingKey(name),n=scanVoicingKey(q);
   const visual=scanOcrCandidateKey(name),visualNeedle=scanOcrCandidateKey(q);
@@ -1933,28 +1947,70 @@ function productsView(){
 }
 
 
-function registrationCandidates(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct){
- const q=norm(raw);
- if(!q)return [];
- const scores=new Map(),put=(id,rank)=>{if(!scores.has(id)||rank<scores.get(id))scores.set(id,rank);};
- const evidence=scanNameEvidence(),nameRanks=new Map();
- // Product names occur in both the exact evidence and the product catalogue.
- // Compute each normalized name's score once per query.
- const rankOf=rawName=>{
-  const name=norm(rawName);
-  if(!nameRanks.has(name))nameRanks.set(name,nameSearchRank(name,q));
-  return nameRanks.get(name);
+// Compare Unicode characters, not UTF-16 units. This is a secondary
+// ranking criterion only; exact linking continues to use scanMatchProduct.
+function searchSimilarity(a,b){
+ const x=[...scanVariantKey(a)],y=[...scanVariantKey(b)];
+ if(!x.length||!y.length)return 0;
+ let prev=Array.from({length:y.length+1},(_,i)=>i);
+ for(let i=1;i<=x.length;i++){
+  const row=[i];for(let j=1;j<=y.length;j++)row[j]=Math.min(prev[j]+1,row[j-1]+1,prev[j-1]+Number(x[i-1]!==y[j-1]));
+  prev=row;
+ }
+ return 1-prev[y.length]/Math.max(x.length,y.length);
+}
+function candidateCapacity(raw,p){
+ const q=window.KurashiProductPackage?.infer(raw);
+ const known=p.packageQuantity&&p.packageUnit?{quantity:p.packageQuantity,unit:p.packageUnit}:window.KurashiProductPackage?.infer(p.name);
+ if(q&&known&&q.quantity&&known.quantity)
+  return window.KurashiProductPackage.equivalent(q,known)?1:-1;
+ const a=searchPackageParts(raw),b=searchPackageParts(p.name);
+ return a.explicit&&b.explicit?(a.capacity===b.capacity?1:-1):0;
+}
+function rankedProductCandidates(raw,{maxScore=5,automatic=false,chainId=''}={}){
+ const q=norm(raw),key=scanVariantKey(q);
+ if(!q||automatic&&(key.length<3||!/[\p{Letter}]/u.test(key)||/^\d+(?:ml|kg|mg|g|l|個|本|枚|袋|箱|錠|包)$/u.test(key)))return [];
+ const evidence=scanNameEvidence(),ranks=new Map(),scores=new Map();
+ const products=new Map(catalogue.products.map(p=>[p.id,p]));
+ const compare=(a,b)=>a.rank-b.rank||b.capacity-a.capacity||b.similarity-a.similarity||b.local-a.local;
+ const put=(id,name,local=false)=>{
+  const product=products.get(id);if(!product)return;
+  const normalized=norm(name);if(!normalized)return;
+  if(automatic){
+   const nk=scanVariantKey(normalized);
+   if(nk.length<3||!/[\p{Letter}]/u.test(nk))return;
+   const qn=scanNumericTokens(key),nn=scanNumericTokens(nk);
+   if(qn&&nn&&qn!==nn)return;
+  }
+  if(!ranks.has(normalized)){
+   const rank=nameSearchRank(normalized,q);
+   ranks.set(normalized,{rank,similarity:rank<=maxScore?searchSimilarity(normalized,q):0});
+  }
+  const rank=ranks.get(normalized);if(rank.rank>maxScore)return;
+  const capacity=candidateCapacity(q,product);
+  if(automatic&&(capacity<0||rank.similarity<0.35))return;
+  const next={...rank,capacity,local:Number(local)};
+  if(!scores.has(id)||compare(next,scores.get(id))<0)scores.set(id,next);
  };
- for(const [name,entries] of evidence.exact){
-  const rank=rankOf(name);
-  if(rank<=maxScore)for(const e of entries)put(e.productId,rank);
- }
+ for(const [name,entries] of evidence.exact)for(const e of entries)put(e.productId,name,!!chainId&&e.chainId===chainId);
  for(const p of catalogue.products){
-  const rank=Math.min(...[p.name,p.packageQuantity?p.packageQuantity+p.packageUnit:'',...(p.aliases||[])].map(rankOf));
-  if(rank<=maxScore)put(p.id,rank);
+  for(const name of [p.name,...(p.aliases||[]),...(!automatic&&p.packageQuantity?[p.packageQuantity+p.packageUnit]:[])])put(p.id,name);
  }
- return catalogue.products.filter(p=>scores.has(p.id)).sort((a,b)=>scores.get(a.id)-scores.get(b.id)||
-  Number(!!a.householdItemId)-Number(!!b.householdItemId)||a.name.localeCompare(b.name,'ja')).slice(0,limit);
+ return catalogue.products.filter(p=>scores.has(p.id)).sort((a,b)=>compare(scores.get(a.id),scores.get(b.id))||a.name.localeCompare(b.name,'ja')||String(a.id).localeCompare(String(b.id)));
+}
+function registrationCandidates(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct){
+ return rankedProductCandidates(raw,{maxScore}).slice(0,limit);
+}
+let receiptCandidateCache=null;
+function receiptProductCandidates(raw,chainId=''){
+ const evidence=scanNameEvidence();
+ if(!receiptCandidateCache||receiptCandidateCache.evidence!==evidence)receiptCandidateCache={evidence,queries:new Map()};
+ const key=JSON.stringify([chainId,norm(raw)]),queries=receiptCandidateCache.queries;
+ if(!queries.has(key)){
+  if(queries.size>=256)queries.clear();
+  queries.set(key,rankedProductCandidates(raw,{automatic:true,chainId,maxScore:5}));
+ }
+ return queries.get(key);
 }
 function pickerResults(){
  const pool=registrationCandidates(pickQuery,Infinity,SEARCH_LIMITS.householdProduct);
@@ -1974,8 +2030,8 @@ function productRegistrationFields({name='',nameId,quantityId,unitId,product=nul
  return registrationNameField({id:nameId,label:'商品名',value:name})+
  candidates+productPackageFields({name,quantityId,unitId,quantity:product?.packageQuantity??null,unit:product?.packageUnit||null,editing:!!product,suggestion});
 }
-function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=SEARCH_LIMITS.masterRegistration}={}){
- const pool=norm(raw)?registrationCandidates(raw,Infinity,maxScore):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[];
+function candidateRows(raw,action,{all=false,exclude=null,choice=false,maxScore=SEARCH_LIMITS.masterRegistration,pool:provided=null}={}){
+ const pool=provided|| (norm(raw)?registrationCandidates(raw,Infinity,maxScore):all?catalogue.products.slice().sort((a,b)=>a.name.localeCompare(b.name,'ja')):[]);
  const rows=pool.filter(p=>p.id!==exclude).map(p=>UI.choiceRow({title:productTitle(p),subtitle:productHouseholdStatus(p),action,productId:p.id,className:choice?'scan-existing-option':''})).join('');
  return rows?'<h3 class="registration-candidate-heading">登録済みの商品候補</h3>'+rows:'';
 }
@@ -3267,7 +3323,9 @@ function submitReceiptConfirmation(form,d){
    // candidate_match_type='' and cannot be bulk-registered automatically.
    const suggestedName=String(candidate?.newName||candidate?.existingName||
     item.nameCandidate||item.inferredName||item.savedUnknownSuggestion||'').trim();
-   const suggestionKind=candidate?.newName?'new':candidate?.existingName?'existing':'';
+   const suggestionKind=candidate?.newName||candidate?.existingName?
+    (scanMatchProduct(suggestedName,String(d.get('chain')||''))?'existing':
+     receiptProductCandidates(suggestedName,String(d.get('chain')||'')).length?'':'new'):'';
    const hasCapacity=!!suggestedName&&window.KurashiProductPackage?.valid(candidate?.packageQuantity,candidate?.packageUnit);
    // Exact product matches used to trigger one record.item.link request per
    // row AFTER record.create. Commit the same match in record.create instead.
@@ -3792,8 +3850,7 @@ if(action==='chatGptCopyPrompt'){
  const parser=window.KurashiReceiptImport;
  try{
   if(!scanDraft||scanDraft.source!=='ocr'||!parser)throw Error('読み取り結果を確認してください');
-  const registeredNames=catalogue.products.map(p=>String(p.name||'').trim()).filter(Boolean);
-  const prompt=parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft),registeredNames);
+  const prompt=receiptAiPrompt();
   navigator.clipboard.writeText(prompt)
    .then(()=>say('コピーしました'))
    .catch(()=>say('コピーできませんでした'));
