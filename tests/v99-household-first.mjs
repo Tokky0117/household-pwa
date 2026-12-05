@@ -19,7 +19,7 @@ assert.match(app,/householdFirstPreview\?\[\]:makeSeed\(\)/);
 assert.match(app,/window\.location\?\.pathname\?\.includes\('\/previews\/preview-v99-household-first\/'\)/);
 assert.match(html,/<script[^>]+src="live-client\.js/);
 assert.doesNotMatch(html,/accounts\.google\.com\/gsi\/client/);
-assert.match(app,/selected=entity\.household_item_id/);
+assert.match(app,/selected=window\.KurashiLive\.resolveHouseholdItemId\(entity\.household_item_id\)/);
 assert.match(app,/selected=newId/);
 assert.match(app,/page=editing\?editReturnPage:'compare'/);
 assert.match(app,/const registerAction=UI.button/);
