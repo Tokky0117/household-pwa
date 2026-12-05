@@ -567,8 +567,8 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
  const calls=[],listeners={},hint={textContent:'固定説明'},details={dataset:{},querySelector:()=>hint};
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
-  app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
-  updateComparisonPrices:()=>calls.push('prices')});
+  app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',selected:'item-a',
+  savePricePeriod:(id,value)=>calls.push('period:'+id+':'+value),updateComparisonPrices:()=>calls.push('prices')});
  vm.runInContext(app.slice(app.indexOf('function wheelLabelWidth('),app.indexOf('function refreshAutoPackage(')),ctx);
  function fixture(id,values,index,packageForm=false){
   const hidden={value:values[index],dispatchEvent:e=>calls.push(e.type)},attrs={},styles={};
@@ -608,7 +608,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  listeners.wheel({target:w.options[5],deltaX:-29,deltaY:0,deltaMode:0,timeStamp:1,cancelable:true,preventDefault(){}});
  assert.equal(w.hidden.value,'kg');
  const p=fixture('price-period',['3m','1y','3y'],1);
- ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-1),'prices');
+ ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-2),'period:item-a:3y');assert.equal(calls.at(-1),'prices');
  const c=fixture('compare-unit',['g','kg'],0);
  ctx.setWheelIndex(c.wheel,1,{manual:true});assert.equal(ctx.compareUnit,'kg');assert.equal(calls.at(-1),'prices');
  console.log('Shared wheel selection, drag, tap, boundaries and price callbacks: OK');
