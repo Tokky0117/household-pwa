@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.51';
+const APP_VERSION='0.99.52';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -415,17 +415,17 @@ function recordProductView(){
  const line=recordProductLine();if(!line)return '';
  const product=catalogue.products.find(p=>p.id===line.linked_product_id);
  const proposed=recordProductQuery;
- const current=product?'<section class="current-product-setting"><p>設定中の商品：'+esc(productTitle(product))+'</p>'+UI.textAction({label:'商品設定を解除',action:'recordProductUnlink',arrow:false})+'</section>':'';
- const fields=productRegistrationFields({name:proposed,nameId:'record-product-name',quantityId:'record-product-quantity',unitId:'record-product-unit',
-  candidates:candidateSection('record-product-results',recordProductChoices()),suggestion:{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate}});
- return productFullEditor({title:'商品を設定',subtitle:aliasNameFor(line)||'明細名なし',formId:'recordProductCreateForm',fields,submitLabel:'新規登録する',extra:current,disabled:recordProductSaving});
+ const current=product?'<section class="current-product-setting">'+UI.textAction({label:'商品設定を解除',action:'recordProductUnlink',arrow:false})+'</section>':'';
+ const fields=productRegistrationFields({name:proposed,nameId:'record-product-name',quantityId:'record-product-quantity',unitId:'record-product-unit',product,
+  candidates:candidateSection('record-product-results',recordProductChoices()),suggestion:product?null:{packageQuantity:line.package_quantity_candidate,packageUnit:line.package_unit_candidate}});
+ return productFullEditor({title:product?'商品を変更':'商品を設定',subtitle:aliasNameFor(line)||'明細名なし',formId:'recordProductCreateForm',fields,submitLabel:'新規登録する',extra:current,disabled:recordProductSaving||!!product});
 }
 function openRecordProductPicker(id){
  if(recordProductItemId||page!=='recordDetail'||!liveMode)return;
  const found=allPreviewItems().find(x=>x.record_item_id===id&&!x.deleted_at);
  if(!found||!allPreviewRecords().some(r=>r.record_id===found.record_id&&!r.deleted_at))return;
  recordProductItemId=id;
- recordProductQuery=found.product_name_candidate||aliasNameFor(found)||'';
+ recordProductQuery=catalogue.products.find(p=>p.id===found.linked_product_id)?.name||found.product_name_candidate||aliasNameFor(found)||'';
  page='recordProduct';render();
 }
 function closeRecordProductPicker(){
@@ -544,11 +544,12 @@ function scanExistingProductResults(){return candidateRows(scanExistingQuery,'sc
 function scanExistingProductView(){
  const item=scanDraft?.items[scanProductRow];
  if(!item)return head('商品を設定','',true);
- const fields=productRegistrationFields({name:scanExistingQuery,nameId:'scan-product-name',quantityId:'scan-product-quantity',unitId:'scan-product-unit',
+ const product=catalogue.products.find(p=>p.id===scanResolvedProductId(item));
+ const fields=productRegistrationFields({name:scanExistingQuery,nameId:'scan-product-name',quantityId:'scan-product-quantity',unitId:'scan-product-unit',product,
   candidates:candidateSection('scan-existing-results',scanExistingProductResults()),
-  suggestion:item.productSuggestion});
- return productFullEditor({title:'商品を設定',subtitle:item.name,formId:'scanProductForm',fields,
-  submitLabel:'新規登録する',extra:scanResolvedProductId(item)?UI.textAction({label:'商品設定を解除',action:'scanUnlinkProduct',arrow:false}):''});
+  suggestion:product?null:item.productSuggestion});
+ return productFullEditor({title:product?'商品を変更':'商品を設定',subtitle:item.ocrRawName||item.name,formId:'scanProductForm',fields,
+  submitLabel:'新規登録する',disabled:!!product,extra:product?UI.textAction({label:'商品設定を解除',action:'scanUnlinkProduct',arrow:false}):''});
 }
 // Only the explicitly chosen store is committed; the actual server create
 // continues to occur during receipt save, using the existing saveRecord API.
@@ -642,7 +643,7 @@ function transferReceiptPhotos(){
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('この端末では写真のコピーを利用できません');
   // Invoke write during the tap; PNG conversion can complete asynchronously.
   const payload=[new ClipboardItem({'text/plain':new Blob([text],{type:'text/plain'})}),...files.map(file=>new ClipboardItem({'image/png':receiptPhotoPng(file)}))];
-  navigator.clipboard.write(payload).then(()=>say('コピーしました。貼り付け先で文章と写真を確認してください。')).catch(()=>say('一括コピーできませんでした。もう一度お試しください。'));
+  navigator.clipboard.write(payload).then(()=>say('コピーしました')).catch(()=>say('一括コピーできませんでした。もう一度お試しください。'));
  }catch(err){say(err.message||'写真を受け渡せませんでした');}
 }
 let aiImportBusy=false;
@@ -1395,7 +1396,7 @@ function guessedPackage(name,suggestion=null){
 }
 function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
    suggestion=null,editing=false}){
- const suggested=editing&&quantity!=null?null:guessedPackage(name,suggestion);
+ const suggested=editing?null:guessedPackage(name,suggestion);
  const value=quantity??suggested?.quantity??'';
  const unitValue=unit||suggested?.unit||'g';
  const origin=suggested?'auto':editing||quantity!==null?'manual':'empty';
@@ -1404,7 +1405,6 @@ function productPackageFields({name,quantityId,unitId,quantity=null,unit=null,
   ${UI.quantityUnitFields({quantityId,unitId,quantity:value,unit:unitValue,quantityLabel:'内容量（任意）',
     placeholder:'例：100',extra:'inputmode="decimal"'})}
   <p class="ui-field-hint package-conflict" role="status" ${conflict?'':'hidden'}>${esc(conflict)}</p>
-  <p class="hint product-package-hint">内容量を登録すると容量あたりの価格を比較できます。</p>
  </div>`;
 }
 // Update a shared dropdown's presentation only. Callers own hidden values,
@@ -1661,6 +1661,21 @@ function nameSearchRank(raw,queryValue){
  if(!key||!needle)return Infinity;
  if(key===needle||key.includes(needle))return 2;
  const sameDigits=scanNumericTokens(key)===scanNumericTokens(needle);
+ // Compare explicit package expressions before punctuation removal. This
+ // is manual candidate ranking only; exact alias matching is unchanged.
+ const packageParts=value=>{
+  const s=norm(value).replace(/(?<=[\p{Script=Katakana}\p{Script=Hiragana}])[-‐–—−](?=[\p{Script=Katakana}\p{Script=Hiragana}])/gu,'ー');
+  const m=s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)\s*[x×*]\s*(\d+)\s*(?:缶|袋|箱|本|個|パック|セット|包|ケース|ボトル)?(?:入り?)?$/iu);
+  const one=!m&&s.match(/(\d+(?:[.,]\d+)?)\s*(kg|mg|ml|g|l|個|枚|本)$/iu);
+  const match=m||one;
+  const base=match?s.slice(0,match.index):s;
+  const folded=scanOcrCandidateKey(base.replace(/(?<=[a-z])0(?=[a-z])/gi,'o'));
+  const unit=match?.[2]?.toLowerCase();
+  return {base:folded,capacity:match?[Number(match[1].replace(',','.')),unit,m?Number(m[3]):1].join('|'):'',explicit:!!match};
+ };
+ const left=packageParts(name),right=packageParts(q);
+ if(left.base.length>=3&&right.base.length>=3&&left.base===right.base&&(left.explicit||right.explicit)&&
+    (!left.capacity||!right.capacity||left.capacity===right.capacity))return 4;
  const dictionary=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
  if(dictionary&&/[\p{Script=Han}]/u.test(name+q)){
   const reads=v=>dictionary.variants(v).map(scanVariantKey).filter(Boolean);
@@ -2177,7 +2192,6 @@ function masterProductsView(){
  return head('商品マスタ','',true)+
   '<main class="manage-main">'+
   UI.searchField({id:'master-product-query',label:'商品名・日用品名で検索',placeholder:'商品を検索',value:masterQuery,extra:'autocomplete="off"'})+
-  UI.button({label:'商品マスタを追加',icon:'plus',variant:'tertiary',action:'masterProductNew',className:'master-product-add-action'})+
   '<div id="master-product-results" class="catalogue-rows">'+masterProductRows()+'</div></main>';
 }
 function masterProductEditorView(){
@@ -2814,7 +2828,9 @@ app.addEventListener('input',e=>{
   const details=e.target.closest('.product-package-details');
   details.dataset.packageMode='manual';
  }
+ if(!e.isComposing&&!composing)refreshReceiptProductSubmit(e.target.closest?.('form'));
 });
+app.addEventListener('change',e=>refreshReceiptProductSubmit(e.target.closest?.('form')));
 // Refresh only the result region, leaving the input and its focus intact.
 // Do not call the renderer or post-render hook if the region is absent.
 function updateResultRegion(id,renderRows,afterRender){
@@ -3037,7 +3053,38 @@ function productSavePayload(name,packageValue,product=null,householdItemId=null)
  return product?{product_id:product.id,version:product.version,...fields}:
   {household_item_id:householdItemId,...fields};
 }
-function submitScanProduct(form,d){
+function selectedReceiptProduct(form){
+ if(form?.id==='recordProductCreateForm')return catalogue.products.find(p=>p.id===recordProductLine()?.linked_product_id);
+ if(form?.id==='scanProductForm')return catalogue.products.find(p=>p.id===scanResolvedProductId(scanDraft?.items[scanProductRow]));
+ return null;
+}
+function sameProductFields(product,name,capacity){
+ if(!product||!capacity||norm(product.name)!==norm(name))return false;
+ const old={quantity:product.packageQuantity??null,unit:product.packageUnit??null};
+ return old.quantity===null&&capacity.quantity===null||old.quantity!==null&&capacity.quantity!==null&&
+  window.KurashiProductPackage?.equivalent(old,capacity);
+}
+function refreshReceiptProductSubmit(form){
+ if(!form||!['recordProductCreateForm','scanProductForm'].includes(form.id))return;
+ const button=form.querySelector('[type="submit"]');
+ if(!button)return;
+ const data=new FormData(form);
+ button.disabled=recordProductSaving||sameProductFields(selectedReceiptProduct(form),data.get('name'),productPackageValues(data))||!String(data.get('name')||'').trim();
+}
+function confirmSimilarProduct(form,name,capacity,confirmed){
+ if(confirmed)return false;
+ const matches=registrationCandidates(name,Infinity,SEARCH_LIMITS.recordProduct).filter(p=>{
+  // Different known pack sizes are legitimate products.
+  const old={quantity:p.packageQuantity??null,unit:p.packageUnit??null};
+  return !(old.quantity!==null&&capacity.quantity!==null&&!window.KurashiProductPackage?.equivalent(old,capacity));
+ });
+ if(!matches.length)return false;
+ dialog={title:'似た商品が登録されています',message:matches.slice(0,3).map(productTitle).join('、')+'\n別の商品として登録しますか？',
+  buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmSimilarProduct',label:'新規登録する'}],
+  pending:{similarProductForm:form.id,similarProductName:name,similarProductCapacity:capacity}};
+ renderDialogOnly();return true;
+}
+function submitScanProduct(form,d,confirmed=false){
   const name=String(d.get('name')||'').trim();
   if(unresolvedPackageConflict(form,name)){fieldNotice(form,'内容量候補を確認して入力してください','scan-product-quantity');return;}
   const packageValue=productPackageValues(d);
@@ -3048,6 +3095,7 @@ function submitScanProduct(form,d){
   if(hasDuplicateProduct(catalogue.products,name,packageValue)){
    fieldNotice(form,'同じ商品名・内容量の商品が登録済みです','scan-product-name');return;
   }
+  if(sameProductFields(selectedReceiptProduct(form),name,packageValue)||confirmSimilarProduct(form,name,packageValue,confirmed))return;
   const btn=form.querySelector('[type="submit"]');if(!beginSaveButton(btn))return;
   window.KurashiLive.save('product.create',productSavePayload(name,packageValue)).then(product=>{
    if(!product)throw Error('商品を登録できませんでした');
@@ -3068,7 +3116,7 @@ function submitScanProduct(form,d){
  
 }
 
-function submitRecordProduct(form,d){
+function submitRecordProduct(form,d,confirmed=false){
   const line=recordProductLine(),name=String(d.get('name')||'').trim();
   if(!line||!recordProductItemId||recordProductSaving)return;
   if(!validProductName(name,{strict:true})){
@@ -3081,6 +3129,7 @@ function submitRecordProduct(form,d){
   if(hasDuplicateProduct(catalogue.products,name,packageValue)){
    fieldNotice(form,'同じ商品名があります。登録済みの商品から選択してください','record-product-name');return;
   }
+  if(sameProductFields(selectedReceiptProduct(form),name,packageValue)||confirmSimilarProduct(form,name,packageValue,confirmed))return;
   recordProductSaving=true;
   const button=form.querySelector('[type="submit"]');
   if(button)button.disabled=true;
@@ -3229,18 +3278,17 @@ function submitMasterProduct(form,d){
  const name=String(d.get('name')||'').trim();
  const parsed=productPackageValues(d);
  const p=masterProductId?catalogue.products.find(x=>x.id===masterProductId):null;
- if(masterProductId&&!p){fieldNotice(form,'商品が見つかりません','master-product-name');return}
+ if(!p){fieldNotice(form,'商品が見つかりません','master-product-name');return}
  if(!validProductName(name)||!parsed){
   fieldNotice(form,'商品名・内容量・単位を確認してください','master-product-name');return;
  }
  if(hasDuplicateProduct(catalogue.products,name,parsed,{exclude:true,excludeId:p?.id})){
   fieldNotice(form,'同じ商品名・内容量の商品が登録済みです','master-product-name');return;
  }
- const action=p?'product.update':'product.create';
  const payload=productSavePayload(name,parsed,p);
  const submit=form.querySelector('[type="submit"]');if(!beginSaveButton(submit))return;
- window.KurashiLive.save(action,payload).then(entity=>{
-  masterProductId=null;page='masterProducts';render();if(!p&&entity?.product_id)offerHouseholdSetup(entity.product_id);
+ window.KurashiLive.save('product.update',payload).then(()=>{
+  masterProductId=null;page='masterProducts';render();
  }).catch(err=>{restoreSaveButton(submit);
   fieldNotice(form,err.message||'商品マスタを保存できませんでした','master-product-name')});
  return;
@@ -3370,6 +3418,19 @@ function confirmSimilarHousehold(p){
  }
 }
 function handleDialogClick(el){
+ if(dialog?.pending?.similarProductForm&&['cancel','confirmSimilarProduct'].includes(el.dataset.dialog)){
+  const pending=dialog.pending,confirmed=el.dataset.dialog==='confirmSimilarProduct';
+  dialog=null;renderDialogOnly();
+  const form=document.getElementById(pending.similarProductForm);
+  if(confirmed&&form){
+   const data=new FormData(form);
+   if(String(data.get('name')||'').trim()!==pending.similarProductName||
+      JSON.stringify(productPackageValues(data))!==JSON.stringify(pending.similarProductCapacity))return;
+   if(form.id==='recordProductCreateForm')submitRecordProduct(form,data,true);
+   else if(form.id==='scanProductForm')submitScanProduct(form,data,true);
+  }
+  return;
+ }
  if(dialog?.pending?.similarHousehold&&['cancel','confirmSimilarHousehold'].includes(el.dataset.dialog)){
   const pending=dialog.pending.similarHousehold,confirmed=el.dataset.dialog==='confirmSimilarHousehold';
   dialog=null;renderDialogOnly();
@@ -3648,7 +3709,7 @@ if(action==='chatGptCopyPrompt'){
   const registeredNames=catalogue.products.map(p=>String(p.name||'').trim()).filter(Boolean);
   const prompt=parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft),registeredNames);
   navigator.clipboard.writeText(prompt)
-   .then(()=>say('読み取り結果と指示文をコピーしました'))
+   .then(()=>say('コピーしました'))
    .catch(()=>say('コピーできませんでした'));
  }catch(e){say(e.message||'指示文を作成できませんでした');}
  return;
@@ -3757,7 +3818,9 @@ if(action==='recordDelete'){
 if(action==='scanPickExisting'){
  if(!liveMode||!scanDraft)return;
  syncScanReview();saveScanDraft();
- scanProductRow=Number(el.dataset.scanRow);scanExistingQuery=scanDraft.items[scanProductRow]?.name||'';
+ scanProductRow=Number(el.dataset.scanRow);
+ const item=scanDraft.items[scanProductRow];
+ scanExistingQuery=catalogue.products.find(p=>p.id===scanResolvedProductId(item))?.name||item?.productSuggestion?.newName||item?.productSuggestion?.existingName||item?.nameCandidate||item?.name||'';
  scanReturnScrollY=window.scrollY;
  page='scanExistingProduct';render();return;
 }
@@ -3782,7 +3845,6 @@ if(action==='storeMasterDelete'){const c=catalogue.chains.find(x=>x.id===storeMa
 if(action==='storeMasters'){storeMasterQuery='';storeMasterId=null;tab='settings';page='storeMasters';render();return;}
 if(action==='storeMasterEdit'){storeMasterId=el.dataset.chainId;storeMasterOriginalName=catalogue.chains.find(c=>c.id===storeMasterId)?.name||'';page='storeMasterEdit';render();return;}
 if(action==='masterProducts'){masterQuery='';masterProductId=null;tab='settings';page='masterProducts';render();return;}
-if(action==='masterProductNew'){masterProductId=null;page='masterProductNew';render();return;}
 if(action==='masterProductEdit'){
  const p=catalogue.products.find(x=>x.id===el.dataset.productId);
  if(!p)return;masterProductId=p.id;page='masterProductEdit';render();return;

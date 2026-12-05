@@ -512,6 +512,9 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const rank=ctx.nameSearchRank;
  for(const [name,q,expected] of [["牛乳","牛乳",0],["おいしい牛乳","牛乳",1],["ティッシュ","てぃっしゅ",2],["牛乳","ぎゅうにゅう",3],["洗濯洗剤","せんたく",3],["トイレ2","トイレクイックル20",4],["トイレ","トイレクイックル",4],["ティッシュ","ティッシユ",5],["テスト印字名119","テスト印字名120",Infinity],["牛乳119","ぎゅうにゅう120",Infinity],["無関係","ティッシュ",Infinity]])
   assert.equal(rank(name,q),expected,name+' / '+q);
+ assert.equal(rank('UMIOSツナフレーク80g×18缶','UMIOSツナフレーク80GX18'),4);
+ assert.equal(rank('UMI0Sッナフレ-ク80GX18','UMIOSツナフレーク80GX18'),4);
+ assert.equal(rank('UMIOSツナフレーク80g×12缶','UMIOSツナフレーク80GX18'),Infinity);
  assert.equal(ctx.searchName('ティッシュ','ティッシユ',4),false);
  assert.equal(ctx.searchName('ティッシュ','ティッシユ',5),true);
  assert.equal(ctx.searchName('牛乳','',4),true);

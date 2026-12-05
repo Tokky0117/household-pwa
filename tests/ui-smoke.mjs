@@ -221,30 +221,13 @@ assert.ok(masterListing.includes('class="ui-search"')&&
  masterListing.includes('data-search-clear="master-product-query"')&&
  masterListing.includes('aria-label="商品名・日用品名で検索"'),
  'Master search reuses the shared searchable input with accessible label and clear');
-assert.ok(masterListing.includes('class="tertiary master-product-add-action"')&&
- masterListing.includes('data-act="masterProductNew"'),
- 'Master add action uses common tertiary button and retains its event');
-assert.ok(masterListing.indexOf('id="master-product-query"')<
- masterListing.indexOf('data-act="masterProductNew"')&&
- masterListing.indexOf('data-act="masterProductNew"')<
- masterListing.indexOf('id="master-product-results"'),
- 'Master creation is above product cards, reachable without long scrolling');
+assert.ok(!masterListing.includes('data-act="masterProductNew"'),'Standalone master creation is removed');
 assert.ok(masterListing.includes('data-act="masterProductEdit"')&&
  masterListing.includes('class="catalogue-candidate panel"'),
  'Existing editable master product cards remain intact');
 assert.ok(source.includes("'master-product-query':{set:v=>{masterQuery=v}")&&
  !source.includes("if(e.target.id==='master-product-query')"),
  'Master search updates through shared IME-aware handler rather than duplicate path');
-assert.ok(css.includes('.master-product-add-action{')&&
- css.includes('.master-product-add-action svg{'),
- 'Master add button has layout-only CSS and uses shared button colors');
-
-ui.setMasterProductId(null);ui.setPage('masterProductNew');
-const masterNewEditor=ui.masterProductEditorView();
-assert.ok(masterNewEditor.includes('product-registration-sheet')&&!masterNewEditor.includes('name="group"'),'Optional household setup is separate');
-assert.ok(!masterNewEditor.includes('class="ui-select"')&&
- !masterNewEditor.includes('data-act="masterProductUnlink"'),
- 'Master editor never creates a separate unlink button or long dropdown');
 ui.setMasterProductId('p-milk-1');ui.setPage('masterProductEdit');
 const masterEditPage=ui.masterProductEditorView();
 assert.ok(masterEditPage.includes('おいしい牛乳')&&!masterEditPage.includes('name="group"')&&ui.masterProductRows().includes('data-act="receiptHouseholdLink"'),'Household setup is accessible from master list');

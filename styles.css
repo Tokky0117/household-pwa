@@ -2965,3 +2965,7 @@ html,body{touch-action:pan-x pan-y}
 
 .startup-fallback{padding:24px;max-width:420px;margin:48px auto;color:#333;line-height:1.6;}
 .startup-fallback button{min-height:44px;padding:8px 16px;}
+
+/* Shared notification surface; duration and actionable layout remain independent. */
+.toast,.action-snackbar{bottom:calc(72px + env(safe-area-inset-bottom));background:#30343b;color:#fff;border-radius:12px;font-size:14px;box-shadow:0 4px 18px #0003;}
+.toast{padding:10px 15px;max-width:min(calc(100% - 24px),420px);box-sizing:border-box;}

@@ -2664,14 +2664,7 @@ const masterAdd=masterUI.window.document.querySelector('[data-act="masterProduct
 const masterResults=masterUI.window.document.querySelector('#master-product-results');
 assert.ok(masterSearch?.closest('.ui-search')&&masterClear,
  'Master search is the common searchable field with clear control');
-assert.ok(masterAdd?.classList.contains('tertiary'),
- 'Master add action uses the shared tertiary button');
-assert.ok(masterSearch.compareDocumentPosition(masterAdd)&
- masterUI.window.Node.DOCUMENT_POSITION_FOLLOWING,
- 'Master add action remains above the scrollable product list');
-assert.ok(masterAdd.compareDocumentPosition(masterResults)&
- masterUI.window.Node.DOCUMENT_POSITION_FOLLOWING,
- 'Master add action appears before product cards');
+assert.equal(masterAdd,null,'Standalone master creation is removed');
 const masterOriginalCount=masterResults.querySelectorAll('[data-act="masterProductEdit"]').length;
 assert.ok(masterOriginalCount>0,'Master catalogue starts with existing rows');
 masterSearch.dispatchEvent(new masterUI.window.Event('compositionstart',{bubbles:true}));
@@ -2689,17 +2682,11 @@ masterClear.click();
 assert.equal(masterSearch.value,'','Common clear resets the native search field');
 assert.equal(masterResults.querySelectorAll('[data-act="masterProductEdit"]').length,
  masterOriginalCount,'Common clear reretail_chains all master product rows');
-masterUI.window.document.querySelector('[data-act="masterProductNew"]').click();
-const masterForm=masterUI.window.document.querySelector('#masterProductForm');
-assert.ok(masterForm,'independent new product form');
-assert.equal(masterForm.querySelector('[name="group"]'),null,'New product form does not contain household candidates');
-masterForm.querySelector('[name="name"]').value='マスタ単独登録テストC';
-masterForm.dispatchEvent(new masterUI.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>temp.call('bootstrap').data.products.some(p=>
- p.name==='マスタ単独登録テストC'&&!p.household_item_id),
- 'standalone product was created through IndexedDB queue and Sheets');
-const createdMaster=temp.call('bootstrap').data.products.find(p=>
- p.name==='マスタ単独登録テストC');
+// Seed a legacy unlinked master to exercise management without offering standalone creation.
+const seededMaster=temp.call('product.create',{household_item_id:null,name:'マスタ単独登録テストC',package_quantity:null,package_unit:null},'op-master-legacy-fixture-abcdefghijklmn');
+assert.equal(seededMaster.ok,true);
+const createdMaster=seededMaster.data.entity;
+await masterUI.window.KurashiLive.load();
 await waitFor(()=>!!masterUI.window.document.querySelector(
  '[data-act="masterProductEdit"][data-product-id="'+createdMaster.product_id+'"]'),
  'newly created product appears in searchable master list');
@@ -2758,17 +2745,7 @@ masterUI.window.document.querySelector('.master-group-picker-overlay [data-ui-ch
 masterUI.window.document.querySelector('[data-dialog="confirmMasterGroupChange"]').click();
 await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.product_id===createdMaster.product_id&&!p.household_item_id),'Unlink preserves master ID');
 assert.equal(temp.call('bootstrap').data.record_items.map(x=>x.linked_product_id).join('|'),historyBeforeMasterLink,'Relinking does not rewrite history');
-masterUI.window.document.querySelector('[data-act="masterProductNew"]').click();
-const linkedNewForm=masterUI.window.document.getElementById('masterProductForm');
-linkedNewForm.querySelector('[name="name"]').value='紐付け新規作成テストC';
-linkedNewForm.dispatchEvent(new masterUI.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.name==='紐付け新規作成テストC'&&!p.household_item_id),'New master saves before optional setup');
-await waitFor(()=>!!masterUI.window.document.querySelector('.household-setup-offer [data-act="receiptHouseholdLink"]'),'New master offer visible');
-masterUI.window.document.querySelector('.household-setup-offer [data-act="receiptHouseholdLink"]').click();
-masterUI.window.document.querySelector('.master-group-picker-overlay [data-ui-choice="'+chocId+'"]').click();
-masterUI.window.document.querySelector('[data-dialog="confirmMasterGroupChange"]').click();
-await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.name==='紐付け新規作成テストC'&&p.household_item_id===chocId),'New master optional setup succeeds separately');
-assert.ok(!app.includes('product.delete'),'No product-delete action is introduced');
+assert.equal(masterUI.window.document.querySelector('[data-act="masterProductNew"]'),null);
 masterUI.window.close();
 console.log('v86: master create/edit, searchable item links, confirmations, unlink and history preservation OK');
 
