@@ -352,6 +352,11 @@ async function waitFor(test,description){
  });
  await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'resume regression ready');
  phone.window.document.querySelector('[data-tab="settings"]').click();
+ assert.equal(phone.window.document.querySelector('.header-sync'),null,'header hidden by default');
+ const toggle=phone.window.document.querySelector('#show-sync-status');
+ assert.ok(toggle&&!toggle.checked);
+ toggle.click();
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期済み');
  let release;
  releaseRead={promise:new Promise(resolve=>{release=resolve;})};
  const loading=phone.window.KurashiLive.load();
@@ -363,9 +368,13 @@ async function waitFor(test,description){
  abortRead=true;assert.equal(await phone.window.KurashiLive.load(),false);
  assert.match(phone.window.KurashiLive.state().error,/通信が中断/);
  assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'同期できません');
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期中・同期待ち');
  assert.match(phone.window.document.querySelector('.settings-sync-note')?.textContent,/再試行/);
  abortRead=false;assert.equal(await phone.window.KurashiLive.retry(),true);
  assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期済み');
+ phone.window.document.querySelector('#show-sync-status').click();
+ assert.equal(phone.window.document.querySelector('.header-sync'),null);
+ assert.equal(phone.window.document.querySelector('.tab-sync-warning').hidden,true);
  phone.window.close();
 }
 
@@ -392,6 +401,7 @@ async function waitFor(test,description){
   const first=requests.find(x=>x.action==='item.update');
   assert.ok(first);
   assert.equal(phone.window.KurashiLive.state().queued,1);
+  assert.equal(phone.window.document.querySelector('.tab-sync-warning')?.hidden,false,'blocked operations show a settings badge');
   refuse=false;
   await phone.window.KurashiLive.retry();
   await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'retry test queue drained');
@@ -469,13 +479,15 @@ assert.equal(a.window.document.querySelector('[data-act="copyList"]'),null,
  'the inventory header no longer exposes the removed copy action');
 assert.equal(a.window.document.querySelector('.list-help'),null,'inventory help is removed');
 assert.ok(a.window.document.querySelector('.head-scroll-top'),'shared header has scroll-to-top action');
-assert.ok(a.window.document.querySelector('.header-sync'),'header has sync state');
+assert.equal(a.window.document.querySelector('.header-sync'),null,'header sync is opt-in');
 // Each offline tap saves to IndexedDB and flips the same DOM button immediately.
 online=false;
 const sameStockButton=a.window.document.querySelector('[data-stock="'+id+'"]');
+const originalPriceNode=a.window.document.querySelector('[data-item-id="'+id+'"] .list-prices')?.firstElementChild;
 clickStock(a);
 await waitFor(()=>pill(a)==='なし'&&a.window.KurashiLive.state().queued===1,
  'first tap persists, updates visible stock');
+assert.equal(a.window.document.querySelector('[data-item-id="'+id+'"] .list-prices')?.firstElementChild,originalPriceNode,'stock-only notifications preserve price DOM');
 clickStock(a);
 await waitFor(()=>pill(a)==='あり'&&a.window.KurashiLive.state().queued===0,
  'second tap cancels the unsent stock change');

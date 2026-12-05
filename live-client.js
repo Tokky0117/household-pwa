@@ -64,7 +64,10 @@
   syncing:!!flushPromise,queued:workspace.queue.length,
   blocked:!!workspace.blocked,canRetry:retryableBlock(workspace.blocked),
   pending:workspace.queue.length?{count:workspace.queue.length}:null,
-  error:error||workspace.blocked?.message||'',lastSync
+  error:error||workspace.blocked?.message||'',
+  needsAttention:!!workspace.blocked||!!error&&(!workspace.base||
+   !/^(送信を再試行します:|通信が(?:中断|タイムアウト)|HTTP_(?:429|5\d\d)|SIMULATED_OFFLINE|Load failed|Failed to fetch|NetworkError|Network request failed)/i.test(error))&&
+   navigator.onLine!==false,lastSync
  });
  // Identify the affected section without exposing household values in error text.
  function invalidSnapshot(section,source='local'){

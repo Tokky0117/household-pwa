@@ -39,7 +39,7 @@ const ui=vm.runInNewContext(source+`
   detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
  setScanDraft(v){scanDraft=v},setScanAiChanges(v){scanAiChanges=v},setScanPhotos(v){scanPhotos=v},setScanState({busy=false,status='',error='',failed=false}){scanBusy=busy;scanStatus=status;scanError=error;scanReadFailed=failed},setScanProductRow(v){scanProductRow=v},setScanExistingQuery(v){scanExistingQuery=v},setOcrLearning(v){ocrLearning=v},getScanDraft(){return scanDraft},
  getCompare(){return [compareQuantity,compareUnit]},getSwipe(){return openSwipeId},
- getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,catalogue:()=>catalogue})
+ getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,showSyncStatus,needsSyncAttention,catalogue:()=>catalogue})
 `,ctx,{filename:'app.js'});
 
 function ruleBody(selector){
@@ -403,6 +403,11 @@ assert.equal(ui.headerSyncState({loaded:true}).kind,'done');
 assert.equal(ui.headerSyncState({loaded:true,queued:1}).kind,'pending');
 assert.equal(ui.headerSyncState({loaded:true,cached:true}).kind,'pending');
 assert.equal(ui.headerSyncState({loaded:true,error:'offline'}).kind,'error');
+assert.equal(ui.headerSyncState({loaded:true,error:'offline',needsAttention:false}).kind,'pending');
+assert.equal(ui.showSyncStatus(),false);
+storage.set('kurashi-show-sync-status-v1','true');
+assert.equal(ui.showSyncStatus(),true);
+storage.remove('kurashi-show-sync-status-v1');
 assert.equal((ui.listView().match(/class="item swipe-item /g)||[]).length,15,'Flat list, 15 demo items');
 assert.deepEqual(Array.from(ui.listPriceText(ui.getItems().find(i=>i.id==='demo-1'))),['おいしい牛乳','298円','コノミヤ'],'List shows first product and cheapest chain in separate segments');
 assert.ok(!ui.listView().includes('（割引）'),'No normal/discount labels in list');
@@ -957,11 +962,11 @@ const manualAdd=ui.receiptScanView();
 assert.ok(manualAdd.includes('name="name-1"'),'manual line stays editable');
 assert.ok(!manualAdd.includes('name="name-0"'),'saved OCR name stays plain text');
 // The two name origins share headings and spacing without turning the OCR text into an input.
-assert.ok((manualAdd.match(/class="formfield scan-read-name"/g)||[]).length===1&&
+assert.ok((manualAdd.match(/class="scan-read-name scan-review-primary"/g)||[]).length===1&&
  manualAdd.includes('class="formfield scan-manual-name"'),
  'immutable read name and optional manually entered name share common form controls with distinct placement');
 assert.ok(manualAdd.includes('<label for="scan-name-1">明細名（任意）</label>')&&
- manualAdd.includes('ui-static-field-label">読み取り名</span>'),
+ manualAdd.includes('商品未特定'),
  'manual name is optional while OCR name stays an immutable display field');
 assert.ok(manualAdd.includes('name="name-1"')&&manualAdd.includes('placeholder="例：みかん"')&&
  !manualAdd.includes('name="name-1" required')&&
@@ -1140,7 +1145,7 @@ assert.ok(aiReviewHtml.includes('商品名候補')&&aiReviewHtml.includes('例�
  'OCR review presents a single AI product-name candidate');
 ui.setScanDraft(beforeAiDraft);
 const listingHtml=ui.receiptScanView();
-assert.ok(listingHtml.includes('ui-static-field-label">読み取り名</span>')&&
+assert.ok(listingHtml.includes('data-ocr-row="0"')&&
  !listingHtml.includes('scan-product-setting')&&
  !listingHtml.includes('data-act="scanBulkProducts"'),
  'receipt review focuses on purchase details and defers product operations');
@@ -1764,7 +1769,8 @@ const photoDraft={source:'ocr',date:'2026-10-12',chainId:'c-a',total:11550,items
 ui.setScanDraft(photoDraft);
 assert.ok(!ui.receiptScanView().includes('scanDetachOcr'));
 assert.ok(!ui.receiptScanView().includes('scanUsePhotoCandidate'));
-assert.ok(ui.receiptScanView().includes('ui-static-field-label">商品名候補</span>')&&
+assert.ok(ui.receiptScanView().includes('商品名候補あり')&&
+ !ui.receiptScanView().includes('ui-static-field-label">商品名候補</span>')&&
  !ui.receiptScanView().includes('ui-static-field-label">推定商品名</span>'),
  'One product name proposal is shown without duplicate inference labels');
 assert.ok(source.includes('product_name_candidate:suggestedName')&&!source.includes('inferred_name:inferredName'));

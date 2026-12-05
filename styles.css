@@ -2975,3 +2975,24 @@ html,body,.shell{overflow-anchor:none}
 .scan-review-item .scan-read-name,.scan-review-item .scan-proposed-name{margin:4px 0 8px}
 .scan-review-item .scan-match-summary{margin:2px 0 4px}
 .scan-review-item .scan-proposed-name .ui-static-field-value{font-size:17px;font-weight:700}
+
+/* v0.99.56: optional sync display and compact review names */
+.tab-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center}
+.tab-sync-warning{position:absolute;top:-2px;right:-4px;width:9px;height:9px;border:1.5px solid var(--bg);border-radius:50%;background:var(--ui-field-warning-color)}
+.tab-sync-warning[hidden],.scan-read-name[hidden]{display:none!important}
+.settings-sync-toggle{display:flex;align-items:center;gap:10px;min-height:44px;position:relative;font-size:var(--ui-action-font-size);color:var(--ink);cursor:pointer;margin-bottom:8px}
+.settings-sync-toggle>span:first-child{flex:1}
+.settings-sync-toggle input{position:absolute;right:0;width:48px;height:44px;opacity:0;cursor:pointer}
+.settings-sync-switch{width:46px;height:28px;border-radius:18px;background:#aeb7c2;position:relative;pointer-events:none}
+.settings-sync-switch::before{content:"";position:absolute;width:22px;height:22px;top:3px;left:3px;background:white;border-radius:50%;box-shadow:0 1px 3px #0002}
+.settings-sync-toggle input:checked+.settings-sync-switch{background:var(--accent)}
+.settings-sync-toggle input:checked+.settings-sync-switch::before{transform:translateX(18px)}
+.settings-sync-toggle input:focus-visible+.settings-sync-switch{outline:var(--ui-focus-outline)}
+.scan-review-item .scan-item-head{gap:6px;margin-bottom:0}
+.scan-review-item .scan-icon-delete{width:44px;min-width:44px;padding:0;gap:0}
+.scan-review-item .scan-icon-delete>span{display:none}
+.scan-review-item .scan-review-primary{font-size:var(--ui-value-font-size);font-weight:700;line-height:1.35;overflow-wrap:anywhere;margin:0 0 5px}
+.scan-review-item .scan-review-primary .scan-ocr-name{font:inherit;color:inherit}
+.scan-review-item .scan-raw-secondary{font-size:12px;color:var(--muted);line-height:1.4;margin:0 0 8px;overflow-wrap:anywhere}
+.scan-review-item .scan-raw-secondary .scan-ocr-name{font:inherit;color:inherit}
+.scan-candidate-mark{font-size:11px}
