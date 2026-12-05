@@ -96,6 +96,8 @@ const KURASHI_NEW_SCHEMA = {
   ]
 };
 const KURASHI_SCHEMA_V2 = KURASHI_NEW_SCHEMA;
+// Physical schema for delta sync; v2 remains the client wire contract.
+const KURASHI_SYNC_SCHEMA = {...KURASHI_NEW_SCHEMA,change_log:[...KURASHI_NEW_SCHEMA.change_log,'affected_targets']};
 
 // Retained only as a fail-closed guard for obsolete owner instructions.
 function setupNewWorkbook(){throw Error('LEGACY_SETUP_DISABLED: explicit schema migration required')}

@@ -6,7 +6,8 @@ const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 const schema=new Function(setup+';return KURASHI_NEW_SCHEMA')();
 const dates=new Set(['created_at','updated_at','deleted_at','occurred_at','processed_at']);
 const isDate=(n,k)=>dates.has(k)||n==='records'&&k==='record_date';
-function fixture(src){
+function fixture(src,delta=false){
+ const schema=delta?new Function(setup+';return KURASHI_SYNC_SCHEMA')():new Function(setup+';return KURASHI_NEW_SCHEMA')();
  const db=Object.fromEntries(Object.entries(schema).map(([n,h])=>[n,[h.slice()]]));
  const add=(n,o)=>db[n].push(schema[n].map(k=>o[k]??''));
  add('households',{household_id:'h',version:1});
@@ -20,7 +21,7 @@ function fixture(src){
    getLastColumn(){bump('getLastColumn');return Math.max(...db[n].map(r=>r.length))},
    getMaxColumns(){bump('getMaxColumns');return 26},
    getRange(row,col,height,width){bump('getRange');return {
-     createTextFinder(id){assert.equal(n,'processed_operations');assert.equal(col,2);return {matchEntireCell(){return this},matchCase(){return this},findAll(){return db[n].slice(1).flatMap((r,i)=>r[1]===id?[{getRow:()=>i+2}]:[])}}},
+     createTextFinder(id){return {matchEntireCell(){return this},matchCase(){return this},findAll(){return db[n].slice(1).flatMap((r,i)=>String(r[col-1])===id?[{getRow:()=>i+2}]:[])}}},
      getValues(){bump('getValues');if(row>1){bump('read.'+n);count['rows.'+n]=(count['rows.'+n]||0)+height;}return Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>db[n][row+i-1]?.[col+j-1]??''))},
      setNumberFormat(fmt){bump('setNumberFormat');assert.equal(locked,true);assert.equal(fmt,'@');assert.ok(row>1);for(let i=0;i<height;i++)for(let j=0;j<width;j++){
        assert.equal(isDate(n,schema[n][col+j-1]),true);formats.add(n+':'+(row+i)+':'+(col+j));
@@ -31,7 +32,7 @@ function fixture(src){
      }
    }}
  });
- const properties={getScriptProperties(){return {getProperty(k){bump('property.'+k);return props[k]??(k==='KURASHI_SCHEMA_VERSION'?'2':k==='KURASHI_HOUSEHOLD_FLAT_READY'?'yes':k.startsWith('KURASHI_SYNC_')?'':'id')},setProperty(k,v){if(failProperty&&k==='KURASHI_SYNC_CONTROL'&&JSON.parse(v).pending===null){failProperty=false;throw Error('INJECTED_PROPERTY_FAILURE')}props[k]=v}}}};
+ const properties={getScriptProperties(){return {getProperty(k){bump('property.'+k);return props[k]??(k==='KURASHI_SCHEMA_VERSION'?(delta?'2-sync':'2'):k==='KURASHI_HOUSEHOLD_FLAT_READY'?'yes':k.startsWith('KURASHI_SYNC_')?'':'id')},setProperty(k,v){if(failProperty&&k==='KURASHI_SYNC_CONTROL'&&JSON.parse(v).pending===null){failProperty=false;throw Error('INJECTED_PROPERTY_FAILURE')}props[k]=v}}}};
  const spreadsheet={flush(){assert.equal(locked,true)},openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
  const locks={getScriptLock(){return {tryLock(){if(locked)return false;locked=true;return true},releaseLock(){locked=false}}}};
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
@@ -66,7 +67,7 @@ function scenario(src){
 const result=scenario(api);
 assert.equal(result.steps.stock.count.setNumberFormat,4);
 assert.equal(result.steps.receiptCreate.count.setNumberFormat,7);
-assert.equal(result.steps.stock.count['property.KURASHI_SCHEMA_VERSION'],12);
+assert.equal(result.steps.stock.count['property.KURASHI_SCHEMA_VERSION'],13);
 assert.equal(result.steps.receiptCreate.count['read.processed_operations'],1);
 assert.equal(result.steps.receiptCreate.count['read.change_log'],1);
 assert.equal(result.steps.receiptCreate.count['read.record_items'],1);
@@ -140,3 +141,39 @@ for(const size of [100,1000,10000]){
  assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_CONFLICT');
 }
 console.log('Managed sequence: five interruption phases and 100/1,000/10,000 histories passed');
+
+{
+ const f=fixture(api,true),init=f.init(),g=init.generation_id;
+ assert.equal(init.status,'SYNC_CONTROL_READY');
+ const delta=(n,generation_id=g)=>f.call('sync.delta',{generation_id,sequence_no:n}).result;
+ assert.equal(delta(0).data.status,'delta');
+ assert.equal(delta(0,'wrong').data.status,'reset_required');
+ assert.equal(f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'delta-stock-000000001').result.ok,true);
+ assert.equal(f.call('item.update',{household_item_id:'i',version:2,in_stock:false},'delta-stock-000000002').result.ok,true);
+ let d=delta(0).data;
+ assert.equal(d.sequence_no,2);
+ assert.equal(d.changes.household_items.length,1);
+ assert.equal(d.changes.household_items[0].version,3);
+ assert.equal(d.changes.household_items[0].in_stock,false);
+ const receipt={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[{raw_name:'商品',linked_product_id:'p',quantity:1,line_total_tax_included:100}]};
+ const created=f.call('record.create',receipt,'delta-receipt-create-01').result;
+ assert.equal(created.ok,true);
+ const id=created.data.record.record_id,old=created.data.items[0].record_item_id;
+ d=delta(2).data;
+ assert.deepEqual(d.replace_record_items,[id]);
+ assert.equal(d.changes.record_items.length,1);
+ assert.equal(d.changes.receipt_name_mappings.length,1);
+ assert.equal(f.call('record.update',{chain_id:'c',record_date:'2026-12-05',record_id:id,version:1,items:[{...receipt.items[0],quantity:2}]},'delta-receipt-update-01').result.ok,true);
+ d=delta(2).data;
+ assert.deepEqual(d.replace_record_items,[id]);
+ assert.equal(d.changes.record_items.length,1);
+ assert.equal(d.changes.record_items[0].quantity,2);
+ assert.ok(d.changes.record_items[0].record_item_id!==old);
+ assert.equal(f.call('record.delete',{record_id:id,version:2},'delta-receipt-delete-01').result.ok,true);
+ d=delta(2).data;
+ assert.deepEqual(d.deleted.records,[id]);
+ assert.deepEqual(d.replace_record_items,[id]);
+ assert.equal(d.changes.record_items?.length??0,0);
+ assert.equal(f.call('bootstrap').result.data.generation_id,g);
+}
+console.log('Delta: cursor, deduplication, receipt replacement and deletion passed');
