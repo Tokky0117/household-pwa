@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.54';
+const APP_VERSION='0.99.55';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -1648,10 +1648,16 @@ function productPackageValues(data){
  return {quantity,unit};
 }
 const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
+function syncStateKind(s){
+ if(s?.error||s?.blocked)return 'error';
+ if(!s?.loaded||s.cached||s.busy||s.syncing||s.queued)return 'pending';
+ return 'done';
+}
 function headerSyncState(s){
- if(s?.error||s?.blocked)return {kind:'error',label:'同期状態を確認',icon:'alert'};
- if(!s?.loaded||s.cached||s.busy||s.syncing||s.queued)return {kind:'pending',label:'同期中・同期待ち',icon:'refresh'};
- return {kind:'done',label:'同期済み',icon:'check'};
+ const kind=syncStateKind(s);
+ return kind==='error'?{kind,label:'同期状態を確認',icon:'alert'}:
+  kind==='pending'?{kind,label:'同期中・同期待ち',icon:'refresh'}:
+  {kind,label:'同期済み',icon:'check'};
 }
 function headerSyncMarkup(s){
  const x=headerSyncState(s);
@@ -2271,14 +2277,15 @@ function detailAllView(){
 }
 // Sync status reflects queue and last confirmed contact, not the mere presence of cached data.
 function settingsSyncSummary(s){
- const queued=Math.max(0,Number(s.queued)||0);
+ const kind=syncStateKind(s),queued=Math.max(0,Number(s.queued)||0);
+ const detail=s.error?String(s.error)==='20'?'通信が中断されました。同期を再試行してください。':String(s.error):'';
  if(queued)return {label:'未反映の操作 '+queued+'件',
-  note:s.error?String(s.error):s.syncing?'同期中…':'自動で保存・再試行します。'};
- if(s.error)return {label:'同期できません',note:String(s.error)};
- if(s.syncing)return {label:'同期中…',note:''};
- if(s.cached)return {label:'前回取得したデータを表示中',note:''};
+  note:kind==='error'?detail||'同期状態を確認してください。':s.syncing||s.busy?'同期中…':'自動で保存・再試行します。'};
+ if(kind==='error')return {label:'同期できません',note:detail||'同期状態を確認してください。'};
+ if(kind==='done')return {label:'未反映の操作なし',note:''};
  if(!s.loaded)return {label:s.busy?'読み込み中…':'データを読み込めていません',note:''};
- return {label:'未反映の操作なし',note:''};
+ if(s.busy||s.syncing)return {label:'同期中…',note:''};
+ return {label:'前回取得したデータを表示中',note:''};
 }
 function settingsLastSyncText(timestamp){
  const t=Number(timestamp);
@@ -2330,11 +2337,11 @@ function settingsView(){
     ${s.error&&s.canRetry&&!s.busy?'<div class="formactions">'+UI.button({label:'同期を再試行',variant:'tertiary',action:'retryLive'})+'</div>':''}
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
    </section>
-   <section class="settings-overview-section" aria-label="登録商品の管理">
-    <div class="settings-link-row">${UI.textAction({label:'登録商品の管理',action:'masterProducts'})}</div>
-   </section>
    <section class="settings-overview-section" aria-label="店舗表示名の変更">
     <div class="settings-link-row">${UI.textAction({label:'店舗表示名の変更',action:'storeMasters'})}</div>
+   </section>
+   <section class="settings-overview-section" aria-label="登録商品の管理">
+    <div class="settings-link-row">${UI.textAction({label:'登録商品の管理',action:'masterProducts'})}</div>
    </section>
    <div class="settings-version-row"><span>アプリバージョン</span><span>試作 v${esc(APP_VERSION)}</span></div>
   </main>${nav()}`;
@@ -2521,6 +2528,16 @@ function restorePickerOverlays(){
   app.insertAdjacentHTML('beforeend',aliasProductPickerView());
  else aliasPickerId=null;
 }
+// Clear old document scroll before replacement and reset the actual scroll root.
+function setPageScroll(position){
+ const y=Math.max(0,Number(position)||0);
+ const root=document.scrollingElement;
+ if(root)root.scrollTop=y;
+ window.scrollTo(0,y);
+}
+function cancelNavigationScroll(){scrollEpoch++;}
+for(const type of ['pointerdown','touchstart','wheel','keydown'])
+ app.addEventListener(type,cancelNavigationScroll,{capture:true,passive:true});
 function render(){
  if(!window.document)return;
  syncRenderDeferred=false; // A closed iOS page/session must not re-render.
@@ -2529,23 +2546,31 @@ function render(){
  const modal=productModal?pageView():currentModal?formView():'';
  const parent=productModal?(['productPick','productCreate','productEdit'].includes(page)?priceCompareView():page==='recordProduct'?recordDetailView():['scanProduct','scanExistingProduct'].includes(page)?receiptScanView():masterProductsView()):pageView();
  const overlay=dialogView();
+ const resetPosition=(scrollReset||tab!==previousTab)&&!productModal&&!wasProductModal&&!(page==='recordScan'&&scanReturnScrollY!==null);
+ const position=page==='list'&&tab==='items'&&previousPage==='compare'?listScrollPosition:
+  page==='list'&&tab==='receipt'&&['recordDetail','detailAll'].includes(previousPage)?recordListScrollPosition:
+  page==='detailAll'&&previousPage==='recordDetail'?detailAllScrollPosition:0;
+ if(resetPosition){
+  document.activeElement?.blur?.();
+  setPageScroll(0);
+ }
  app.innerHTML=`<div class="shell ${focus||productModal?'focus':''}"${productModal?' inert':''}>${parent}</div>${modal}${overlay}`;
  if(openSwipeId)setOpenSwipe(openSwipeId);
  restorePickerOverlays();
  syncSheetScrollLock();syncEditorViewport();
- if((scrollReset||tab!==previousTab)&&!productModal&&!wasProductModal&&!(page==='recordScan'&&scanReturnScrollY!==null)){
-  const position=page==='list'&&tab==='items'&&previousPage==='compare'?listScrollPosition:
-   page==='list'&&tab==='receipt'&&['recordDetail','detailAll'].includes(previousPage)?recordListScrollPosition:
-   page==='detailAll'&&previousPage==='recordDetail'?detailAllScrollPosition:0;
+ if(resetPosition){
   const epoch=++scrollEpoch,targetPage=page,targetTab=tab,targetItem=selected;
-  window.scrollTo(0,position);
-  window.requestAnimationFrame?.(()=>{
-   if(epoch!==scrollEpoch||page!==targetPage||tab!==targetTab||selected!==targetItem||app.querySelector('.sheet-back'))return;
-   window.scrollTo(0,position);
-  });
+  // Flush pending layout before assigning the new screen position.
+  void document.scrollingElement?.scrollHeight;
+  setPageScroll(position);
+  const settle=()=>{
+   if(epoch!==scrollEpoch||page!==targetPage||tab!==targetTab||selected!==targetItem||app.querySelector('.sheet-back'))return false;
+   if((window.scrollY||document.scrollingElement?.scrollTop||0)!==position)setPageScroll(position);
+   return true;
+  };
+  // Bounded post-layout verification, cancelled by the next user gesture.
+  window.requestAnimationFrame?.(()=>{if(settle())window.requestAnimationFrame?.(settle);});
  }
- // On iOS the search keyboard can still be dismissing after the first paint.
- // Recheck the viewport on the next frame; do not change the original v46 UI.
  previousPage=page;previousSelected=selected;previousTab=tab;
  if(page==='recordScan'){
   refreshScanTotalUI();
@@ -3685,7 +3710,7 @@ if(action==='blockedReceiptDiscard'&&liveMode){
 }
 
 function handleNavigationClick(action,el){
-if(action==='scrollTop'){if(!dialog&&!app.querySelector('.sheet-back')){scrollEpoch++;window.scrollTo(0,0);}return;}
+if(action==='scrollTop'){if(!dialog&&!app.querySelector('.sheet-back')){cancelNavigationScroll();setPageScroll(0);}return;}
 if(action==='restoreItem'||action==='showExistingItem'){
  const item=items.find(i=>i.id===duplicateItemId);
  const form=document.getElementById('itemForm');

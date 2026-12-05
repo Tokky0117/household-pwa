@@ -341,6 +341,34 @@ async function waitFor(test,description){
  throw Error('Timeout: '+description);
 }
 
+// Read-only resume refresh and Safari AbortError must agree in header/settings.
+{
+ let releaseRead=null,abortRead=false;
+ const phone=appSession(new IDBFactory(),async(url,options)=>{
+  const req=JSON.parse(options.body);
+  if(req.action==='bootstrap'&&abortRead)throw new DOMException('The operation was aborted','AbortError');
+  if(req.action==='bootstrap'&&releaseRead)await releaseRead.promise;
+  return mockFetch(url,options);
+ });
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'resume regression ready');
+ phone.window.document.querySelector('[data-tab="settings"]').click();
+ let release;
+ releaseRead={promise:new Promise(resolve=>{release=resolve;})};
+ const loading=phone.window.KurashiLive.load();
+ await waitFor(()=>phone.window.KurashiLive.state().busy,'resume read in progress');
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期中・同期待ち');
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'同期中…');
+ release();releaseRead=null;await loading;
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'未反映の操作なし');
+ abortRead=true;assert.equal(await phone.window.KurashiLive.load(),false);
+ assert.match(phone.window.KurashiLive.state().error,/通信が中断/);
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'同期できません');
+ assert.match(phone.window.document.querySelector('.settings-sync-note')?.textContent,/再試行/);
+ abortRead=false;assert.equal(await phone.window.KurashiLive.retry(),true);
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期済み');
+ phone.window.close();
+}
+
  // Exercise retry from a device with a durable operation held by a server fault,
  // and bootstrap recovery from a separate device without a pending local queue.
 {
@@ -552,6 +580,7 @@ assert.equal(getVersion(),3,'replay did not toggle again');
 assert.equal(temp.db.processed_operations.length,afterCommit,
  'GAS did not create an extra processed operation');
 assert.equal(pill(c),'なし');
+await waitFor(()=>!c.window.KurashiLive.state().busy,'initial replay settles before settings assertion');
 c.window.document.querySelector('[data-tab="settings"]').click();
 const appVersion=app.match(/^const APP_VERSION='(\d+\.\d+\.\d+)';/m)?.[1];
 assert.ok(appVersion,'app.js declares a semantic app version');
@@ -562,6 +591,7 @@ assert.ok(liveSettings,'Live settings uses the new section-based overview');
 assert.equal(liveSettings.querySelectorAll('.settings-overview-section').length,3,
  'Sync, registered products, and store display names remain in settings');
 assert.ok(liveSettings.querySelector('[data-act="storeMasters"]'));
+assert.deepEqual(Array.from(liveSettings.querySelectorAll('.settings-link-row button'),el=>el.dataset.act),['storeMasters','masterProducts']);
 assert.equal(liveSettings.querySelectorAll('.panel').length,0,
  'Settings content is not wrapped in decorative cards');
 assert.equal(liveSettings.querySelector('#settings-sync-status')?.textContent,'未反映の操作なし',

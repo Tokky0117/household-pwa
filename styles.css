@@ -2971,7 +2971,7 @@ html,body{touch-action:pan-x pan-y}
 .header-sync{display:inline-flex;align-items:center;flex:none;color:var(--muted)}
 .header-sync svg{width:14px;height:14px}
 .header-sync.is-error{color:var(--ui-field-warning-color)}
-.shell{overflow-anchor:none}
+html,body,.shell{overflow-anchor:none}
 .scan-review-item .scan-read-name,.scan-review-item .scan-proposed-name{margin:4px 0 8px}
 .scan-review-item .scan-match-summary{margin:2px 0 4px}
 .scan-review-item .scan-proposed-name .ui-static-field-value{font-size:17px;font-weight:700}

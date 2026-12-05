@@ -618,6 +618,11 @@
     e.code=parsed.error?.code;throw e;
    }
    return parsed.data;
+  }catch(e){
+   // DOMException.code=20 is a browser AbortError, not a GAS error code.
+   if(abort.signal.aborted)throw Error('通信がタイムアウトしました。同期を再試行してください。');
+   if(e?.name==='AbortError'||e?.code===20)throw Error('通信が中断されました。同期を再試行してください。');
+   throw e;
   }finally{clearTimeout(timer)}
  }
  // If another device has left a prepared operation, ask the server to
@@ -661,7 +666,7 @@
   }
   if(refreshPromise)return refreshPromise;
   const task=remoteBootstrap(true).then(()=>true).catch(e=>{
-   error=e.code||e.message||'データを読み込めませんでした';notify();return false;
+   error=(typeof e.code==='string'&&e.code)||e.message||'データを読み込めませんでした';notify();return false;
   });
   refreshPromise=task;
   notify();
