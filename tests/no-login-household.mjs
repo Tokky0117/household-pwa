@@ -2469,7 +2469,7 @@ console.log('v61: KitKat canonical master, chocolate item link, original receipt
 /* v62: Product masters can exist without household_items, and a recognized
  * chain + the explicitly confirmed receipt alias links on re-import, even
  * when the initial receipt was never saved. */
-const standaloneName='キットカット濃い抹茶10袋（単独マスタ試験）';
+const standaloneName='キットカット濃い抹茶10袋限定'; // Two added characters remain above the 85% similarity threshold.
 const standaloneRaw='キットカットコイマッチャ10フクロ試験';
 const standaloneChain=temp.call('store.create',{name:'コストコ'},
  'op-v62-costco-chain-create-abcdefghijklmn');

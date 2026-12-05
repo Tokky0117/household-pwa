@@ -287,8 +287,8 @@ assert.ok(!allAliasMarkup.includes('data-act="aliasMore"'),
  'Pagination finishes when all rows are rendered');
 ui.setAliasQuery('テスト印字名120');
 assert.ok(ui.aliasManageRows().includes('テスト印字名120')&&
- !ui.aliasManageRows().includes('テスト印字名119'),
- 'Search covers the entire alias collection, not only the first 100');
+ ui.aliasManageRows().indexOf('テスト印字名120')<ui.aliasManageRows().indexOf('テスト印字名119'),
+ 'Exact name appears before fuzzy matches, even beyond the first 100');
 ui.setAliasPickerId('test-alias-0');
 const aliasSheet=ui.aliasProductPickerView();
 assert.ok(aliasSheet.includes('class="sheet-back alias-product-picker-overlay"')&&

@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.59';
+const APP_VERSION='0.99.60';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2247,11 +2247,13 @@ function chooseMasterGroup(groupId){
 }
 let aliasQuery='',aliasVisibleLimit=100,aliasPickerId=null,aliasPickerQuery='',aliasLinkSaving=false;
 function filteredAliases(){
- const q=norm(aliasQuery);
+ const q=norm(aliasQuery),key=scanVariantKey(q);
+ const products=new Map(catalogue.products.map(p=>[p.id,p.name]));
+ const exact=a=>key&&[a.ocrName||a.normalizedReceiptName,products.get(a.productId)].some(v=>v&&scanVariantKey(v)===key)?1:0;
  return (catalogue.receiptNameMappings||[]).filter(a=>
   !q||searchName(a.ocrName||a.normalizedReceiptName,q,SEARCH_LIMITS.aliasManage)||
-  searchName(catalogue.products.find(p=>p.id===a.productId)?.name||'',q,SEARCH_LIMITS.aliasManage))
-  .sort((a,b)=>Number(!a.productId)-Number(!b.productId)||
+  searchName(products.get(a.productId)||'',q,SEARCH_LIMITS.aliasManage))
+  .sort((a,b)=>exact(b)-exact(a)||Number(!a.productId)-Number(!b.productId)||
    (a.ocrName||a.normalizedReceiptName).localeCompare(b.ocrName||b.normalizedReceiptName,'ja')||
    a.chainId.localeCompare(b.chainId,'ja')||a.receiptNameId.localeCompare(b.receiptNameId,'ja'));
 }
