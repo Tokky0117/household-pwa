@@ -1143,7 +1143,7 @@ assert.ok(!aiReviewHtml.includes('data-act="scanAiCreateProduct"')&&
  'receipt review does not register or link products before saving');
 assert.ok(!ui.getScanDraft().items[0].productId,
  'rendering a ChatGPT candidate never auto-links a product');
-assert.ok(aiReviewHtml.includes('商品名候補')&&aiReviewHtml.includes('例示商品')&&
+assert.ok(aiReviewHtml.includes('商品候補')&&aiReviewHtml.includes('例示商品')&&
  !aiReviewHtml.includes('推定商品名'),
  'OCR review presents a single AI product-name candidate');
 ui.setScanDraft(beforeAiDraft);
