@@ -13,32 +13,33 @@ function fixture(src){
  add('retail_chains',{chain_id:'c',household_id:'h',canonical_name:'店',version:1});
  add('household_items',{household_item_id:'i',household_id:'h',name:'袋',version:1,in_stock:false});
  add('products',{product_id:'p',household_id:'h',name:'商品',version:1,household_item_id:'i'});
- const formats=new Set(),count={};let locked=false,uuid=0,failTable=null;
+ const formats=new Set(),count={};let locked=false,uuid=0,failTable=null,failProperty=false,failAt=null; const props={};
  const bump=k=>{count[k]=(count[k]||0)+1};
  const sheet=n=>({
    getLastRow(){bump('getLastRow');return db[n].length},
    getLastColumn(){bump('getLastColumn');return Math.max(...db[n].map(r=>r.length))},
    getMaxColumns(){bump('getMaxColumns');return 26},
    getRange(row,col,height,width){bump('getRange');return {
+     createTextFinder(id){assert.equal(n,'processed_operations');assert.equal(col,2);return {matchEntireCell(){return this},matchCase(){return this},findAll(){return db[n].slice(1).flatMap((r,i)=>r[1]===id?[{getRow:()=>i+2}]:[])}}},
      getValues(){bump('getValues');if(row>1){bump('read.'+n);count['rows.'+n]=(count['rows.'+n]||0)+height;}return Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>db[n][row+i-1]?.[col+j-1]??''))},
      setNumberFormat(fmt){bump('setNumberFormat');assert.equal(locked,true);assert.equal(fmt,'@');assert.ok(row>1);for(let i=0;i<height;i++)for(let j=0;j<width;j++){
        assert.equal(isDate(n,schema[n][col+j-1]),true);formats.add(n+':'+(row+i)+':'+(col+j));
      }},
-     setValues(matrix){bump('setValues');assert.equal(locked,true);if(failTable===n){failTable=null;throw Error('INJECTED_WRITE_FAILURE')}
+     setValues(matrix){bump('setValues');assert.equal(locked,true);if(failTable===n){if(failAt!==null&&failAt>0)failAt--;else{failTable=null;failAt=null;throw Error('INJECTED_WRITE_FAILURE')}}
        matrix.forEach((values,i)=>{const r=row+i;const dest=db[n][r-1]||Array(schema[n].length).fill('');
        values.forEach((v,j)=>{const c=col+j;if(isDate(n,schema[n][c-1]))assert.ok(formats.has(n+':'+r+':'+c));dest[c-1]=v});db[n][r-1]=dest});
      }
    }}
  });
- const properties={getScriptProperties(){return {getProperty(k){bump('property.'+k);return k==='KURASHI_SCHEMA_VERSION'?'2':k==='KURASHI_HOUSEHOLD_FLAT_READY'?'yes':'id'}}}};
- const spreadsheet={openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
+ const properties={getScriptProperties(){return {getProperty(k){bump('property.'+k);return props[k]??(k==='KURASHI_SCHEMA_VERSION'?'2':k==='KURASHI_HOUSEHOLD_FLAT_READY'?'yes':k.startsWith('KURASHI_SYNC_')?'':'id')},setProperty(k,v){if(failProperty&&k==='KURASHI_SYNC_CONTROL'&&JSON.parse(v).pending===null){failProperty=false;throw Error('INJECTED_PROPERTY_FAILURE')}props[k]=v}}}};
+ const spreadsheet={flush(){assert.equal(locked,true)},openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
  const locks={getScriptLock(){return {tryLock(){if(locked)return false;locked=true;return true},releaseLock(){locked=false}}}};
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return Array.from(t).map(c=>c.charCodeAt(0)&255)},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:['2026-12-04T00:00:00.000Z']))}}
- const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn doPost')(properties,spreadsheet,locks,content,utilities,Clock);
- const call=(action,payload={},operation_id)=>{for(const k of Object.keys(count))delete count[k];const result=f({postData:{contents:JSON.stringify({action,payload,operation_id,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,fail(n){failTable=n}};
+ const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl}')(properties,spreadsheet,locks,content,utilities,Clock);
+ const call=(action,payload={},operation_id)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
+ return {call,db,formats,props,init:()=>f.kurashiInitializeSyncControl(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -91,3 +92,51 @@ for(const size of [100,1000,10000]){
  assert.equal(second.count['rows.change_log'],size+1);
 }
 console.log('Write formatting and recovery performance: passed');
+
+for(const stage of ['processed_operations','household_items','change_log','journal-complete','commit-state']){
+ const f=fixture(api);
+ assert.equal(f.init().status,'SYNC_CONTROL_READY');
+ const id='managed-stock-operation-'+stage,payload={household_item_id:'i',version:1,in_stock:true};
+ if(stage==='commit-state')f.failCommit();
+ else if(stage==='journal-complete')f.fail('processed_operations',1);
+ else f.fail(stage);
+ assert.equal(f.call('item.update',payload,id).result.ok,false);
+ const state=JSON.parse(f.props.KURASHI_SYNC_CONTROL);
+ assert.equal(state.committed_sequence,0);
+ assert.equal(state.pending.id,id);
+ assert.equal(f.call('sync.recover',{}).result.ok,true);
+ const retry=f.call('item.update',payload,id).result;
+ assert.equal(retry.ok,true);
+ assert.equal(retry.data.sequence_no,1);
+ assert.equal(f.db.change_log.length,2);
+ assert.equal(f.db.processed_operations.length,2);
+ assert.equal(JSON.parse(f.props.KURASHI_SYNC_CONTROL).pending,null);
+ const next=f.call('item.update',{...payload,version:2,in_stock:false},id+'-next');
+ assert.equal(next.result.ok,true);
+ assert.equal(next.result.data.sequence_no,2);
+ assert.equal(next.count['rows.processed_operations'],1);
+ assert.equal(next.count['rows.change_log'],1);
+}
+for(const size of [100,1000,10000]){
+ const f=fixture(api);
+ for(let i=1;i<=size;i++){
+  const id='old-op-'+String(i).padStart(12,'0');
+  f.db.change_log.push(schema.change_log.map(k=>({change_id:id,sequence_no:i,household_id:'h',entity_type:'household_items',entity_id:'i',action:'item.update'})[k]??''));
+  f.db.processed_operations.push(schema.processed_operations.map(k=>({household_id:'h',operation_id:id,request_hash:'old',result:JSON.stringify({status:'completed',action:'item.update',sequence_no:i})})[k]??''));
+ }
+ assert.equal(f.init().sequence_no,size);
+ const next=f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'managed-scale-stock-00001');
+ assert.equal(next.result.ok,true);
+ assert.equal(next.result.data.sequence_no,size+1);
+ assert.equal(next.count['rows.processed_operations'],1);
+ assert.equal(next.count['rows.change_log'],1);
+ const boot=f.call('bootstrap');
+ assert.equal(boot.result.ok,true);
+ assert.equal(boot.result.data.sequence_no,size+1);
+ assert.equal(boot.count['rows.processed_operations']??0,0);
+ assert.equal(boot.count['rows.change_log'],1);
+ // Unexpected append stops all normal writes instead of reusing a stale cursor.
+ f.db.change_log.push(schema.change_log.map(()=>'')); 
+ assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_CONFLICT');
+}
+console.log('Managed sequence: five interruption phases and 100/1,000/10,000 histories passed');

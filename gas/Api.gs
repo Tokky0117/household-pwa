@@ -161,11 +161,13 @@ let kurashiLockedRows_=null;
 function kurashiAcquireLock_(lock){
   if(!lock.tryLock(20000))return false;
   kurashiLockedRows_=new WeakMap();
+  kurashiSyncStateCache_=undefined;
   return true;
 }
 function kurashiReleaseLock_(lock){
   kurashiLockedRows_=null;
-  lock.releaseLock();
+  try{if(kurashiSyncStateCache_)SpreadsheetApp.flush()}
+  finally{kurashiSyncStateCache_=undefined;lock.releaseLock()}
 }
 function kurashiRowCache_(book){
   if(!kurashiLockedRows_)return null;
@@ -236,8 +238,122 @@ function kurashiReplace_(name,row,entry,book) {
 function kurashiPublic_(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
-function kurashiSequence_(hid,book,rows=kurashiRows_('change_log',book)) {
-  return rows
+
+// Owner-enabled write-ahead synchronization control. One property holds the
+// entire logical state, and only a flushed Sheets journal can advance it.
+const KURASHI_SYNC_FLAG_='KURASHI_SYNC_MANAGED';
+const KURASHI_SYNC_STATE_='KURASHI_SYNC_CONTROL';
+let kurashiSyncStateCache_;
+function kurashiSyncConflict_(){kurashiFail_('RECOVERY_CONFLICT','同期管理情報と保存履歴が一致しません')}
+function kurashiSyncReadRow_(book,table,row){
+ const schema=kurashiSchema_(),sheet=kurashiSheet_(table,book,schema),headers=schema[table];
+ if(row<2||row>sheet.getLastRow())kurashiSyncConflict_();
+ const values=sheet.getRange(row,1,1,headers.length).getValues()[0];
+ return {row,value:Object.fromEntries(headers.map((key,i)=>[key,kurashiCellValue_(table,key,values[i],book)]))};
+}
+function kurashiSyncLastRow_(book,table){return kurashiSheet_(table,book).getLastRow()}
+function kurashiSyncWriteState_(state){
+ PropertiesService.getScriptProperties().setProperty(KURASHI_SYNC_STATE_,JSON.stringify(state));
+ kurashiSyncStateCache_=state;
+}
+function kurashiSyncParseJournal_(j){
+ let plan;try{plan=JSON.parse(String(j.result))}catch(_){kurashiSyncConflict_()}
+ if(!plan||!['prepared','completed'].includes(plan.status))kurashiSyncConflict_();
+ return plan;
+}
+function kurashiSyncState_(book,hid){
+ if(kurashiSyncStateCache_!==undefined)return kurashiSyncStateCache_;
+ const props=PropertiesService.getScriptProperties();
+ if(props.getProperty(KURASHI_SYNC_FLAG_)!=='yes'){kurashiSyncStateCache_=null;return null}
+ let state;try{state=JSON.parse(props.getProperty(KURASHI_SYNC_STATE_))}catch(_){kurashiSyncConflict_()}
+ if(!state||state.household_id!==hid||state.workbook_id!==props.getProperty('SPREADSHEET_ID')||
+    typeof state.generation_id!=='string'||!state.generation_id||
+    !Number.isSafeInteger(state.committed_sequence)||state.committed_sequence<0||
+    !Number.isSafeInteger(state.journal_last_row)||state.journal_last_row<1||
+    !Object.hasOwn(state,'pending'))kurashiSyncConflict_();
+ const seq=state.committed_sequence,p=state.pending;
+ const logLast=kurashiSyncLastRow_(book,'change_log'),journalLast=kurashiSyncLastRow_(book,'processed_operations');
+ if(seq>0){
+  const log=kurashiSyncReadRow_(book,'change_log',seq+1).value;
+  if(Number(log.sequence_no)!==seq||String(log.household_id)!==hid||String(log.change_id)!==state.committed_operation_id)kurashiSyncConflict_();
+ }
+ if(!p){
+  if(logLast!==seq+1||journalLast!==state.journal_last_row)kurashiSyncConflict_();
+  kurashiSyncStateCache_=state;return state;
+ }
+ if(typeof p.id!=='string'||!p.id||typeof p.hash!=='string'||p.sequence!==seq+1||
+    p.row!==state.journal_last_row+1||
+    ![seq+1,seq+2].includes(logLast)||
+    ![p.row-1,p.row].includes(journalLast))kurashiSyncConflict_();
+ if(journalLast===p.row-1){
+  if(logLast!==seq+1)kurashiSyncConflict_();
+  const clean={...state,pending:null};kurashiSyncWriteState_(clean);return clean;
+ }
+ const j=kurashiSyncReadRow_(book,'processed_operations',p.row).value,plan=kurashiSyncParseJournal_(j);
+ if(String(j.household_id)!==hid||String(j.operation_id)!==p.id||String(j.request_hash)!==p.hash||
+    Number(plan.sequence_no)!==p.sequence||plan.action!==p.action)kurashiSyncConflict_();
+ if(logLast===seq+2){
+  const log=kurashiSyncReadRow_(book,'change_log',seq+2).value;
+  if(Number(log.sequence_no)!==p.sequence||String(log.household_id)!==hid||
+     String(log.change_id)!==p.id||log.action!==p.action)kurashiSyncConflict_();
+ }
+ if(plan.status==='completed'){
+  if(logLast!==seq+2)kurashiSyncConflict_();
+  const clean={...state,committed_sequence:p.sequence,committed_operation_id:p.id,journal_last_row:p.row,pending:null};
+  kurashiSyncWriteState_(clean);return clean;
+ }
+ kurashiSyncStateCache_=state;return state;
+}
+function kurashiSyncFindOperation_(book,id){
+ const sheet=kurashiSheet_('processed_operations',book),n=sheet.getLastRow()-1;
+ if(n<=0)return [];
+ const hits=sheet.getRange(2,2,n,1).createTextFinder(id).matchEntireCell(true).matchCase(true).findAll();
+ return hits.map(hit=>kurashiSyncReadRow_(book,'processed_operations',hit.getRow()));
+}
+function kurashiSyncPendingLogs_(book,state){
+ const p=state.pending;if(!p)kurashiSyncConflict_();
+ const last=kurashiSyncLastRow_(book,'change_log');
+ if(last===p.sequence)return [];
+ if(last!==p.sequence+1)kurashiSyncConflict_();
+ return [kurashiSyncReadRow_(book,'change_log',last)];
+}
+// Run only after backup and completion of legacy prepared operations.
+function kurashiInitializeSyncControl(){
+ const user=kurashiTemporaryHousehold_(),hid=user.householdId,lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','同期管理の初期化が混み合っています');
+ try{
+  const book=kurashiBook_(),props=PropertiesService.getScriptProperties();
+  if(props.getProperty(KURASHI_SYNC_FLAG_)==='yes'){
+   const state=kurashiSyncState_(book,hid);
+   return {status:'ALREADY_INITIALIZED',sequence_no:state.committed_sequence};
+  }
+  const logs=kurashiRows_('change_log',book),journals=kurashiRows_('processed_operations',book),byId=new Map();
+  for(const {value:j} of journals){
+   const id=String(j.operation_id),plan=kurashiSyncParseJournal_(j);
+   if(!id||byId.has(id)||String(j.household_id)!==hid||plan.status!=='completed')kurashiSyncConflict_();
+   byId.set(id,plan);
+  }
+  const used=new Set();
+  for(let i=0;i<logs.length;i++){
+   const log=logs[i].value,id=String(log.change_id),plan=byId.get(id);
+   if(!id||used.has(id)||String(log.household_id)!==hid||Number(log.sequence_no)!==i+1||
+      !plan||Number(plan.sequence_no)!==i+1||plan.action!==log.action)kurashiSyncConflict_();
+   used.add(id);
+  }
+  if(used.size!==byId.size)kurashiSyncConflict_();
+  const state={household_id:hid,workbook_id:props.getProperty('SPREADSHEET_ID'),generation_id:Utilities.getUuid(),
+    committed_sequence:logs.length,committed_operation_id:logs.length?String(logs[logs.length-1].value.change_id):'',
+    journal_last_row:journals.length+1,pending:null};
+  SpreadsheetApp.flush();
+  kurashiSyncWriteState_(state);
+  props.setProperty(KURASHI_SYNC_FLAG_,'yes');
+  return {status:'SYNC_CONTROL_READY',sequence_no:state.committed_sequence,generation_id:state.generation_id};
+ }finally{kurashiReleaseLock_(lock)}
+}
+function kurashiSequence_(hid,book,rows) {
+  const state=kurashiSyncState_(book,hid);
+  if(state)return state.committed_sequence;
+  return (rows||kurashiRows_('change_log',book))
     .filter(x=>String(x.value.household_id)===hid)
     .reduce((n,x)=>Math.max(n,Number(x.value.sequence_no)||0),0);
 }
@@ -253,7 +369,8 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
       return sheets.get(name);
     };
     const read=name=>kurashiReadRows_(name,book,sheetFor(name),schema[name]);
-    const pending=read('processed_operations')
+    const syncState=kurashiSyncState_(book,hid);
+    const pending=syncState?!!syncState.pending:read('processed_operations')
       .filter(x=>String(x.value.household_id)===hid)
       .some(x=>{
         let state;
@@ -270,7 +387,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
     const ownedIds=new Set(records.map(x=>String(x.value.record_id)));
     const mappings=read('receipt_name_mappings');
     const lines=read('record_items').filter(x=>ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at);
-    let sequence=kurashiSequence_(hid,book,read('change_log'));
+    let sequence=kurashiSequence_(hid,book,syncState?undefined:read('change_log'));
     if(cleanupUnused){
       // All three reference sources and product rows were read under the
       // same script lock. The returned snapshot is the committed result.
@@ -710,6 +827,20 @@ function kurashiCheckOperation_(book,hid,id,action,payload){
   if(typeof id!=='string'||!/^[A-Za-z0-9_-]{16,110}$/.test(id))
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
   const hash=kurashiDigest_(action,payload);
+  const state=kurashiSyncState_(book,hid);
+  if(state){
+   if(state.pending&&state.pending.id!==id)kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
+   const matched=kurashiSyncFindOperation_(book,id);
+   if(matched.length>1||matched[0]&&String(matched[0].value.household_id)!==hid)kurashiSyncConflict_();
+   if(!matched.length){if(state.pending)kurashiSyncConflict_();return {hash,found:null}}
+   const j=matched[0].value;
+   if(String(j.request_hash)!==hash)kurashiFail_('OPERATION_REUSED','異なる内容で同じ操作IDを使用できません');
+   const found=kurashiSyncParseJournal_(j);
+   if(found.action!==action||!Number.isSafeInteger(Number(found.sequence_no))||
+      (found.status==='prepared'&&(!state.pending||state.pending.row!==matched[0].row))||
+      (found.status==='completed'&&Number(found.sequence_no)>state.committed_sequence))kurashiSyncConflict_();
+   return {hash,found};
+  }
   const rows=kurashiRows_('processed_operations',book);
   const ids=new Set();
   for(const {value:row} of rows){
@@ -815,7 +946,9 @@ function kurashiVerifyPreparedRows_(book,hid,id,plan){
    check('record_items',null,row);
   }
  }else conflict();
- const seq=Number(plan.sequence_no),logs=get('change_log'),match=logs.filter(r=>String(r.change_id)===id);
+ const state=kurashiSyncState_(book,hid);
+ const seq=Number(plan.sequence_no),logs=state?kurashiSyncPendingLogs_(book,state).map(x=>x.value):get('change_log'),match=logs.filter(r=>String(r.change_id)===id);
+ if(state&&(!state.pending||state.pending.id!==id||state.pending.sequence!==seq))conflict();
  if(!Number.isSafeInteger(seq)||seq<1||match.length>1||match.some(r=>String(r.household_id)!==hid||
   r.entity_type!==table||String(r.entity_id)!==entityId||r.action!==action||Number(r.sequence_no)!==seq)||
   logs.some(r=>String(r.household_id)===hid&&String(r.change_id)!==id&&Number(r.sequence_no)>=seq))conflict();
@@ -827,7 +960,8 @@ function kurashiRecoverPrepared_(user){
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  let pending;
  try{
-  const book=kurashiBook_(),rows=kurashiRows_('processed_operations',book),ids=new Set(),prepared=[];
+  const book=kurashiBook_(),state=kurashiSyncState_(book,hid);
+  const rows=state?(state.pending?[kurashiSyncReadRow_(book,'processed_operations',state.pending.row)]:[]):kurashiRows_('processed_operations',book),ids=new Set(),prepared=[];
   for(const {value:j} of rows){
    const id=String(j.operation_id);
    if(!id||ids.has(id))kurashiFail_('RECOVERY_CONFLICT','保存操作IDが重複しています');
@@ -854,13 +988,22 @@ function kurashiRecoverPrepared_(user){
  return {status:'ready',recovered:1};
 }
 function kurashiPrepareOperation_(book,hid,id,hash,plan,payload){
+  const result=kurashiPreparedJson_(plan,payload,hash),state=kurashiSyncState_(book,hid);
+  if(state){
+   if(state.pending||Number(plan.sequence_no)!==state.committed_sequence+1)kurashiSyncConflict_();
+   kurashiSyncWriteState_({...state,pending:{id,hash,action:plan.action,sequence:Number(plan.sequence_no),row:state.journal_last_row+1}});
+  }
   kurashiAppend_('processed_operations',{
-    household_id:hid,operation_id:id,request_hash:hash,
-    result:kurashiPreparedJson_(plan,payload,hash),processed_at:plan.updated_at
+    household_id:hid,operation_id:id,request_hash:hash,result,processed_at:plan.updated_at
   },book);
+  if(state)SpreadsheetApp.flush();
 }
 function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entityId){
-  const logs=kurashiRows_('change_log',book);
+  const state=kurashiSyncState_(book,hid);
+  if(state&&(!state.pending||state.pending.id!==id||state.pending.hash!==hash||
+     state.pending.sequence!==Number(plan.sequence_no)))kurashiSyncConflict_();
+  if(state)SpreadsheetApp.flush();
+  const logs=state?kurashiSyncPendingLogs_(book,state):kurashiRows_('change_log',book);
   const matching=logs.filter(x=>String(x.value.change_id)===id);
   if(matching.length>1||matching.some(x=>
     String(x.value.household_id)!==hid||
@@ -879,13 +1022,19 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
       action:plan.action,occurred_at:plan.updated_at
     },book);
   }
-  const journal=kurashiRows_('processed_operations',book).filter(x=>
-    String(x.value.household_id)===hid&&String(x.value.operation_id)===id);
+  if(state)SpreadsheetApp.flush();
+  const journal=(state?[kurashiSyncReadRow_(book,'processed_operations',state.pending.row)]:kurashiRows_('processed_operations',book)).filter(x=>
+    String(x.value.household_id)===hid&&String(x.value.operation_id)===id&&String(x.value.request_hash)===hash);
   if(journal.length!==1)kurashiFail_('RECOVERY_CONFLICT','保存履歴が見つかりません');
   kurashiReplace_('processed_operations',journal[0].row,{
     household_id:hid,operation_id:id,request_hash:hash,
     result:JSON.stringify(result),processed_at:plan.updated_at
   },book);
+  if(state){
+   SpreadsheetApp.flush();
+   kurashiSyncWriteState_({...state,committed_sequence:state.pending.sequence,committed_operation_id:id,
+      journal_last_row:state.pending.row,pending:null});
+  }
   return result;
 }
 function kurashiSameSchemaRow_(name,a,b,book,schema=kurashiSchema_()){
