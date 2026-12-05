@@ -310,6 +310,10 @@
     snap.record_items=snap.record_items.filter(i=>i.record_id!==op.targetId);
     continue;
    }
+   if(op.kind==='product-cleanup'){
+    snap.products=snap.products.filter(p=>p.product_id!==op.targetId);
+    continue;
+   }
    if(op.kind==='product-reorder'){
     const active=snap.products.filter(p=>p.household_item_id===op.groupId&&!p.deleted_at);
     const byId=new Map(active.map(p=>[p.product_id,p]));
@@ -1228,6 +1232,8 @@
  }
  function resolveOperation(op,base){
   if(op.request)return op.request; // preserve exact payload for interrupted requests.
+  if(op.kind==='product-cleanup')
+   return {operationId:op.id,action:'product.delete_unused',payload:{product_id:op.targetId,version:op.version}};
   if(op.kind==='store-create')
    return {operationId:op.id,action:'store.create',payload:{name:op.name}};
   if(op.kind==='store-delete'){
@@ -1412,6 +1418,8 @@
    if(!result.entity||typeof result.entity.chain_id!=='string'||
       result.entity.chain_id!==plan.payload.chain_id)
     throw Error('RESPONSE_INVALID');
+  }else if(plan.action==='product.delete_unused'){
+   if(!result.entity||result.entity.product_id!==plan.payload.product_id||!positiveVersion(result.entity.version))throw Error('RESPONSE_INVALID');
   }else if(plan.action==='product.reorder'){
    if(!Array.isArray(result.entities)||
       result.entities.length!==plan.payload.product_ids.length||
@@ -1471,7 +1479,7 @@
        records:(ws.base.records||[]).filter(r=>r.record_id!==result.record.record_id),
        record_items:(ws.base.record_items||[]).filter(i=>i.record_id!==result.record.record_id)}
      :productAction?{products:[
-      ...ws.base.products.filter(p=>!ids.has(p.product_id)),...entities]}
+      ...ws.base.products.filter(p=>!ids.has(p.product_id)),...entities.filter(p=>!p.deleted_at)]}
      :{household_items:[
       ...ws.base.household_items.filter(i=>!ids.has(i.household_item_id)),...entities]}),
     sequence_no:Math.max(Number(ws.base.sequence_no),Number(result.sequence_no))};
@@ -1972,6 +1980,49 @@
    order:Number(x.sort_order)||0,version:Number(x.version)
   }));
  }
+ // Sweep only a confirmed, idle workspace. Reading the draft and workspace
+ // in the SAME IndexedDB transaction prevents interleaving local saves.
+ function unusedProductCandidates(base){
+  const used=new Set((base.receipt_name_mappings||[]).map(x=>x.auto_match_product_id).filter(Boolean));
+  const activeRecords=new Set((base.records||[]).filter(x=>!x.deleted_at).map(x=>x.record_id));
+  for(const line of base.record_items||[])if(!line.deleted_at&&activeRecords.has(line.record_id)&&line.linked_product_id)used.add(line.linked_product_id);
+  return (base.products||[]).filter(p=>!p.deleted_at&&!p.household_item_id&&!used.has(p.product_id)&&positiveVersion(p.version));
+ }
+ let cleanupPromise=null;
+ async function cleanupUnusedProducts(canRun=()=>true){
+  if(cleanupPromise)return cleanupPromise;
+  if(!lastSync||refreshPromise||flushPromise||workspace.queue.length||workspace.blocked||error||!isV2(workspace.base)||!canRun()||!unusedProductCandidates(workspace.base).length)return false;
+  const task=(async()=>{
+   await boot();
+   const db=await openDatabase();
+   const count=await new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE,'readwrite'),st=tx.objectStore(STORE);
+    const wsReq=st.get(KEY),draftReq=st.get(RECEIPT_DRAFT_KEY);
+    let next=null,added=0,reason=null;
+    const check=()=>{
+     if(wsReq.readyState!=='done'||draftReq.readyState!=='done')return;
+     try{
+      const doc=normalizeWorkspace(wsReq.result);
+      // Defer ALL cleanup while this device has a receipt draft, rather
+      // than risking an unresolved temporary ID or a draft edit.
+      if(!canRun()||!isV2(doc.base)||doc.queue.length||doc.blocked||draftReq.result?.draft)return;
+      const candidates=unusedProductCandidates(doc.base).slice(0,20);
+      if(!candidates.length)return;
+      doc.queue.push(...candidates.map(p=>({id:operationId(),kind:'product-cleanup',targetId:p.product_id,version:Number(p.version),retries:0})));
+      next=doc;added=candidates.length;st.put(doc,KEY);
+     }catch(e){reason=e;tx.abort();}
+    };
+    wsReq.onsuccess=check;draftReq.onsuccess=check;
+    tx.oncomplete=()=>{if(next){workspace=next;notify();}resolve(added);};
+    tx.onabort=()=>reject(reason||tx.error||Error('LOCAL_SAVE_FAILED'));
+    tx.onerror=()=>{};
+   });
+   if(count)void flush();
+   return count>0;
+  })();
+  cleanupPromise=task;
+  try{return await task;}finally{if(cleanupPromise===task)cleanupPromise=null;}
+ }
  function catalogueOf(data){
   const receiptNameMappings=(data?.receipt_name_mappings||[]).map(a=>({
    receiptNameId:a.receipt_name_id,productId:a.auto_match_product_id||'',chainId:a.chain_id,
@@ -2001,7 +2052,7 @@
   }).catch(e=>{error=e.message||'端末内の保存領域を開けません';notify()});
  };
  window.KurashiLive={state,load,save,saveRecord,updateRecord,deleteRecord,linkRecordItem,registerReceiptItemProduct,
-  previewBulkReceiptProducts,bulkRegisterReceiptProducts,receiptProductKey,
+  previewBulkReceiptProducts,bulkRegisterReceiptProducts,receiptProductKey,cleanupUnusedProducts,
   resolveHouseholdItemId:id=>workspace.householdItemIdMap?.[id]||id,
   resolveRecordId:id=>workspace.recordIdMap?.[id]||id,
   resolveRecordItemId:id=>workspace.recordItemIdMap?.[id]||id,blockedReceiptChange,discardBlockedReceipt,blockedProductChange,resolveBlockedProduct,refreshBlockedProducts,pendingOperationReview,beginPendingOperationReview,endPendingOperationReview,discardPendingOperations,confirmedProductId,learnAliases,linkAlias,learnStoreAlias,

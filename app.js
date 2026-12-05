@@ -207,6 +207,7 @@ const scanPhotoUrls=new Map(); // Memory-only thumbnails; never persisted.
 function scanThumbnail(file){if(scanPhotoUrls.has(file))return scanPhotoUrls.get(file);const create=window.URL?.createObjectURL;if(typeof create!=='function')return '';const url=create.call(window.URL,file);scanPhotoUrls.set(file,url);return url;}
 function releaseScanThumbnail(file){const url=scanPhotoUrls.get(file);if(!url)return;scanPhotoUrls.delete(file);window.URL?.revokeObjectURL?.(url);}
 function clearScanThumbnails(){for(const f of scanPhotoUrls.keys())releaseScanThumbnail(f)}
+let productCleanupTimer=null;
 let scanPhotoRecoveryAvailable=false,scanRecoverySaved=false,scanWasHidden=false,scanResumeTimer=null,scanResumeStalled=false;
 let scanRuntime=null,scanDraftAvailable=false,scanDraftKind='receipt',scanDraftWrites=Promise.resolve(),recordStartPending=false,chatGptError='',recordDetailId=null,scanProductRow=null;
 let scanExistingQuery='',recordDetailOrigin='list';
@@ -2494,6 +2495,7 @@ function restorePickerOverlays(){
 }
 function render(){
  if(!window.document)return;
+ scheduleUnusedProductCleanup();
  syncRenderDeferred=false; // A closed iOS page/session must not re-render.
   closeScanViewer();
  const {productModal,wasProductModal,currentModal,wasModal,enteringProductCreate,enteringScanProduct,enteringCompare,scrollReset,focus}=getPageRenderState(page,previousPage,selected,previousSelected);
@@ -3988,8 +3990,24 @@ function dismissMenusOutside(target){
 }
 app.addEventListener('click',e=>dismissMenusOutside(e.target));
 render();
+// Do not sweep from a modal, active receipt, pending offer, or draft.
+ // The client repeats queue/draft checks atomically before queuing deletion.
+ function scheduleUnusedProductCleanup(){
+  if(!liveMode||!window.KurashiLive.cleanupUnusedProducts||
+     !(householdFirstPreview||!window.location?.pathname?.includes('/previews/')))return;
+  const safe=()=>!!window.document&&!document.hidden&&page==='list'&&!dialog&&!activeActionSnack&&!actionSnackQueue.length&&!scanDraft&&!scanBusy&&!recordStartPending&&!syncRenderBlocked();
+  if(!safe())return;
+  const state=window.KurashiLive.state();
+  if(!state.loaded||state.cached||state.busy||state.queued||state.blocked||state.error)return;
+  if(productCleanupTimer!==null)clearTimeout(productCleanupTimer);
+  productCleanupTimer=setTimeout(()=>{
+   productCleanupTimer=null;
+   if(safe())void window.KurashiLive.cleanupUnusedProducts(safe).catch(e=>console.warn('不要商品の整理を延期',e));
+  },1000);
+ }
 if(liveMode)window.KurashiLive.subscribe((state,data)=>{
  if(!window.document)return;
+ scheduleUnusedProductCleanup();
  const nextItems=data?window.KurashiLive.itemsOf(data):null;
  if(!nextItems){if(syncRenderBlocked()){syncRenderDeferred=true;return;}if(tab==='settings'||page==='list'&&!items.length)render();return}
  scanMatchCache=null;

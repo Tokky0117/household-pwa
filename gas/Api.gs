@@ -66,6 +66,8 @@ function kurashiDispatchOperation_(user,action,payload,operationId){
       return kurashiReorderItems_(user,payload,operationId);
     if (action === 'product.create' || action === 'product.update')
       return kurashiSaveProduct_(user,action,payload,operationId);
+    if (action === 'product.delete_unused')
+      return kurashiDeleteUnusedProduct_(user,payload,operationId);
     if (action === 'product.reorder')
       return kurashiReorderProducts_(user,payload,operationId);
     if (action === 'store.delete')
@@ -892,7 +894,7 @@ function kurashiVerifyPreparedRows_(book,hid,id,plan){
   if(rows.length&&(!owned(table,rows[0])||!equal(table,rows[0],after)&&(!before||!equal(table,rows[0],before))))conflict();
  }
  const action=plan.action;
- const one={'item.create':'household_items','item.update':'household_items','product.create':'products','product.update':'products',
+ const one={'item.create':'household_items','item.update':'household_items','product.create':'products','product.update':'products','product.delete_unused':'products',
   'store.create':'retail_chains','store.rename':'retail_chains','store.delete':'retail_chains','store.alias.upsert':'retail_chains',
   'alias.upsert':'receipt_name_mappings','alias.link':'receipt_name_mappings','record.item.link':'record_items'};
  let table,entityId;
@@ -1629,3 +1631,41 @@ function kurashiDeleteStore_(user,payload,id){
  }finally{lock.releaseLock()}
 }
 
+
+// Conditional, journaled soft deletion. A stale client may propose a product;
+// authoritative references are rechecked under the same lock as the write.
+function kurashiDeleteUnusedProduct_(user,payload,id){
+ const action='product.delete_unused',hid=String(user.householdId);
+ if(Object.keys(payload).sort().join(',')!=='product_id,version'||
+    typeof payload.product_id!=='string'||!payload.product_id||
+    !Number.isSafeInteger(payload.version)||payload.version<1)
+  kurashiFail_('BAD_REQUEST','商品整理の形式が不正です');
+ const lock=LockService.getScriptLock();
+ if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ try{
+  const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
+  let plan=check.found;
+  if(plan?.status==='completed')return kurashiPublic_(plan);
+  if(!plan){
+   const matches=kurashiRows_('products',book).filter(x=>String(x.value.product_id)===payload.product_id);
+   if(matches.length!==1||String(matches[0].value.household_id)!==hid)
+    kurashiFail_('NOT_FOUND','商品が見つかりません');
+   const before=kurashiPublic_(matches[0].value);
+   // Do not delete changed, grouped, or referenced products. A no-op is not
+   // a user-facing error; the subsequent bootstrap obtains current state.
+   const skip=()=>({status:'completed',action,entity:before,sequence_no:kurashiSequence_(hid,book)});
+   if(before.deleted_at||before.household_item_id||Number(before.version)!==payload.version)return skip();
+   if(kurashiRows_('receipt_name_mappings',book).some(x=>String(x.value.auto_match_product_id||'')===payload.product_id))return skip();
+   const activeRecords=new Set(kurashiRows_('records',book).filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at).map(x=>String(x.value.record_id)));
+   if(kurashiRows_('record_items',book).some(x=>!x.value.deleted_at&&activeRecords.has(String(x.value.record_id))&&String(x.value.linked_product_id||'')===payload.product_id))return skip();
+   const now=new Date().toISOString();
+   plan={status:'prepared',action,before,entity:{...before,deleted_at:now,updated_at:now,version:Number(before.version)+1},sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
+   kurashiPrepareOperation_(book,hid,id,check.hash,plan,payload);
+  }
+  if(!plan.before||!plan.entity||String(plan.entity.household_id)!==hid||
+     String(plan.entity.product_id)!==payload.product_id||!plan.entity.deleted_at)
+   kurashiFail_('RECOVERY_CONFLICT','商品整理の保存履歴が不正です');
+  kurashiRecordTransition_('products','product_id',plan.before,plan.entity,book);
+  return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no},'products',payload.product_id);
+ }finally{lock.releaseLock()}
+}
