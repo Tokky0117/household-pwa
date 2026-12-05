@@ -1988,7 +1988,7 @@ function rankedProductCandidates(raw,{maxScore=5,automatic=false,chainId=''}={})
   }
   const rank=ranks.get(normalized);if(rank.rank>maxScore)return;
   const capacity=candidateCapacity(q,product);
-  if(automatic&&(capacity<0||rank.similarity<0.35))return;
+  if(automatic&&capacity<0)return; // Dictionary readings may have zero literal character overlap.
   const next={...rank,capacity,local:Number(local)};
   if(!scores.has(id)||compare(next,scores.get(id))<0)scores.set(id,next);
  };

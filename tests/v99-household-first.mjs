@@ -116,7 +116,7 @@ console.log('Scan resume watchdog checks: OK');
 // Candidate-only ranking includes numbered household alternatives.
 const rankContext={norm:v=>String(v||'').normalize('NFKC').toLowerCase().trim(),scanVariantKey:v=>String(v||'').normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu,''),scanVoicingKey:v=>String(v||''),scanOcrCandidateKey:v=>String(v||''),scanNumericTokens:v=>(v.match(/\d+/g)||[]).join('|'),scanNearVariant:()=>false};
 vm.createContext(rankContext);
-vm.runInContext(app.slice(app.indexOf('function nameSearchRank('),app.indexOf('function searchName(')),rankContext);
+vm.runInContext(app.slice(app.indexOf('function searchPackageParts('),app.indexOf('function searchName(')),rankContext);
 assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ','トイレクイックル詰替用 20')));
 assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ2','トイレクイックル詰替用 20')));
 assert.equal(rankContext.nameSearchRank('キッチン2','トイレクイックル詰替用 20'),Infinity);
