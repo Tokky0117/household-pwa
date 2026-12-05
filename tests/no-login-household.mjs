@@ -3885,46 +3885,76 @@ assert.ok(renameFixture.call('bootstrap').data.retail_chains.find(c=>c.chain_id=
 
 assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:renameStore.chain_id,record_date:'2026-11-27',items:[{raw_name:'テスト',quantity:1,line_total_tax_included:100}]},'op-deleted-store-record-abcdef').ok,false,'Deleted store cannot be used in a new receipt');
 
-// Conditional deletion preserves every server-side reference and records a
-// recoverable journaled tombstone without modifying the schema.
+// A single opt-in bootstrap performs an authoritative server-side sweep.
+// Plain bootstrap stays read-only, including deploy verification.
 {
  const f=fixture(api);
- const groupResult=f.call('item.create',{name:'整理テスト日用品'},'op-clean-group-abcdefghijkl');
- const chainResult=f.call('store.create',{name:'整理テスト店舗'},'op-clean-chain-abcdefghijkl');
- assert.equal(groupResult.ok,true,JSON.stringify(groupResult));
- assert.equal(chainResult.ok,true,JSON.stringify(chainResult));
- const group=groupResult.data.entity,chain=chainResult.data.entity;
+ const group=f.call('item.create',{name:'整理テスト日用品'},'op-clean-group-abcdefghijkl').data.entity;
+ const chain=f.call('store.create',{name:'整理テスト店舗'},'op-clean-chain-abcdefghijkl').data.entity;
  const make=(name,groupId=null)=>{
   const result=f.call('product.create',{name,household_item_id:groupId,package_quantity:null,package_unit:null},'op-clean-create-'+name+'-abcdefghijkl');
   assert.equal(result.ok,true,JSON.stringify(result));return result.data.entity;
  };
- const unused=make('unused'),linked=make('linked'),alias=make('alias'),grouped=make('grouped',group.household_item_id),changed=make('changed');
+ const unused=make('unused'),free=make('free'),linked=make('linked'),alias=make('alias'),grouped=make('grouped',group.household_item_id);
  assert.equal(f.call('record.create',{record_type:'receipt',chain_id:chain.chain_id,record_date:'2026-11-30',items:[{raw_name:'',linked_product_id:linked.product_id,quantity:1,line_total_tax_included:100}]},'op-clean-record-abcdefghijkl').ok,true);
  assert.equal(f.call('alias.upsert',{chain_id:chain.chain_id,raw_alias:'alias fixture',auto_match_product_id:alias.product_id},'op-clean-alias-abcdefghijkl').ok,true);
- assert.equal(f.call('product.update',{product_id:changed.product_id,version:changed.version,name:'changed newer',package_quantity:null,package_unit:null},'op-clean-edit-abcdefghijkl').ok,true);
- const clean=(p,id)=>f.call('product.delete_unused',{product_id:p.product_id,version:p.version},id);
- for(const [p,label] of [[linked,'linked'],[alias,'alias'],[grouped,'grouped'],[changed,'changed']]){
-  const result=clean(p,'op-clean-skip-'+label+'-abcdefghijk');
-  assert.equal(result.ok,true);assert.equal(result.data.entity.deleted_at,'');
- }
- const done=clean(unused,'op-clean-delete-abcdefghijkl');
- assert.equal(done.ok,true);assert.ok(done.data.entity.deleted_at);
- assert.equal(clean(unused,'op-clean-delete-abcdefghijkl').data.entity.deleted_at,done.data.entity.deleted_at);
- assert.ok(!f.call('bootstrap').data.products.some(p=>p.product_id===unused.product_id));
- assert.ok(f.call('bootstrap').data.products.some(p=>p.product_id===linked.product_id));
- const cleanupFetcher=async(_url,opts)=>{const input=JSON.parse(opts.body);const result=f.call(input.action,input.payload,input.operation_id);return {ok:true,text:async()=>JSON.stringify(result)};};
- const local=make('local-draft'),free=make('free');
+ const sweep=()=>f.call('bootstrap',{cleanup_unused_products:true});
+ const present=()=>f.call('bootstrap').data.products.map(p=>p.product_id);
+ const journal=()=>f.db.processed_operations.length;
+ const initial=journal();
+ assert.ok(present().includes(unused.product_id),'Normal bootstrap is read-only');
+ assert.equal(journal(),initial);
+ const swept=sweep();
+ assert.equal(swept.ok,true,JSON.stringify(swept));
+ assert.equal(journal(),initial+1,'One journal entry for both unused products');
+ assert.deepEqual(swept.data.products.map(p=>p.product_id).sort(),[linked.product_id,alias.product_id,grouped.product_id].sort());
+ assert.equal(sweep().ok,true);
+ assert.equal(journal(),initial+1,'No unused products: no additional writes');
+ const deletedCol=f.db.products[0].indexOf('deleted_at'),idCol=f.db.products[0].indexOf('product_id');
+ for(const p of [unused,free])assert.ok(f.db.products.find(row=>row[idCol]===p.product_id)[deletedCol],'Rows retained as tombstones');
+ // Simulate a partial batch write and recover through the existing journal.
+ const partialA=make('partial-a'),partialB=make('partial-b');
+ f.failProductWriteAfter(1);
+ assert.equal(sweep().ok,false);
+ assert.equal(f.call('bootstrap').error.code,'RECOVERY_REQUIRED');
+ assert.equal(f.call('sync.recover').data.recovered,1);
+ assert.ok(!present().includes(partialA.product_id)&&!present().includes(partialB.product_id));
+ assert.equal(f.call('sync.recover').data.recovered,0);
+ // Old clients with a persisted conditional deletion remain recoverable.
+ const legacy=make('legacy-cleanup');
+ const legacyPayload={product_id:legacy.product_id,version:legacy.version};
+ const legacyId='op-clean-legacy-abcdefghijkl';
+ const legacyResult=f.call('product.delete_unused',legacyPayload,legacyId);
+ assert.equal(legacyResult.ok,true);assert.ok(legacyResult.data.entity.deleted_at);
+ assert.equal(f.call('product.delete_unused',legacyPayload,legacyId).data.entity.deleted_at,legacyResult.data.entity.deleted_at);
+ const sent=[];
+ const cleanupFetcher=async(_url,opts)=>{const input=JSON.parse(opts.body);sent.push(input);const result=f.call(input.action,input.payload,input.operation_id);return {ok:true,text:async()=>JSON.stringify(result)};};
+ const local=make('local-draft'),another=make('another');
  const cleanupUI=appSession(new IDBFactory(),cleanupFetcher);
  await waitFor(()=>cleanupUI.window.KurashiLive.state().loaded&&!cleanupUI.window.KurashiLive.state().busy,'cleanup fixture sync');
- await cleanupUI.window.KurashiLive.saveReceiptDraft({source:'manual',recordType:'receipt',items:[{productId:local.product_id}]});
- assert.equal(await cleanupUI.window.KurashiLive.cleanupUnusedProducts(),false,'draft protects all products');
- assert.ok(f.call('bootstrap').data.products.some(p=>p.product_id===local.product_id));
- await cleanupUI.window.KurashiLive.saveReceiptDraft(null);
- assert.equal(await cleanupUI.window.KurashiLive.cleanupUnusedProducts(),true);
- await waitFor(()=>cleanupUI.window.KurashiLive.state().queued===0&&!cleanupUI.window.KurashiLive.state().busy,'cleanup operations drained');
- const remaining=f.call('bootstrap').data.products;
- assert.ok(!remaining.some(p=>p.product_id===local.product_id||p.product_id===free.product_id));
- assert.ok(remaining.some(p=>p.product_id===linked.product_id)&&remaining.some(p=>p.product_id===alias.product_id)&&remaining.some(p=>p.product_id===grouped.product_id));
+ const live=cleanupUI.window.KurashiLive;
+ live.setCleanupGuard(()=>true);
+ await live.saveReceiptDraft({source:'manual',recordType:'receipt',items:[{productId:local.product_id}]});
+ sent.length=0;
+ assert.equal(await live.load(),true);
+ assert.equal(sent.length,1);
+ assert.deepEqual(sent[0].payload,{});
+ assert.ok(present().includes(local.product_id)&&present().includes(another.product_id));
+ await live.saveReceiptDraft(null);
+ sent.length=0;
+ live.setCleanupGuard(()=>false);
+ assert.equal(await live.load(),true);
+ assert.deepEqual(sent[0].payload,{},'Active UI blocks cleanup');
+ assert.ok(present().includes(local.product_id));
+ sent.length=0;
+ live.setCleanupGuard(()=>true);
+ assert.equal(await live.load(),true);
+ assert.equal(sent.length,1,'Cleanup and refresh share one existing bootstrap request');
+ assert.equal(sent[0].action,'bootstrap');
+ assert.deepEqual(sent[0].payload,{cleanup_unused_products:true});
+ assert.equal(live.state().queued,0,'No client-side deletion queue');
+ assert.ok(!present().includes(local.product_id)&&!present().includes(another.product_id));
+ assert.ok(present().includes(linked.product_id)&&present().includes(alias.product_id)&&present().includes(grouped.product_id));
  cleanupUI.window.close();
- console.log('Unused product sweep, server reference guards, journal replay and local draft protection: OK');
+ console.log('Server-only batch cleanup, read-only default, partial recovery and one-round-trip guarded bootstrap: OK');
 }

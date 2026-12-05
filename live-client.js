@@ -310,10 +310,9 @@
     snap.record_items=snap.record_items.filter(i=>i.record_id!==op.targetId);
     continue;
    }
-   if(op.kind==='product-cleanup'){
-    snap.products=snap.products.filter(p=>p.product_id!==op.targetId);
-    continue;
-   }
+   // A persisted pre-v0.99.53 cleanup request may still need replay.
+   // Never hide a product before a server response.
+   if(op.kind==='product-cleanup')continue;
    if(op.kind==='product-reorder'){
     const active=snap.products.filter(p=>p.household_item_id===op.groupId&&!p.deleted_at);
     const byId=new Map(active.map(p=>[p.product_id,p]));
@@ -639,8 +638,11 @@
    return request(action,payload,id);
   }
  }
- async function remoteBootstrap(){
-  const raw=await requestWithRecovery('bootstrap');
+ async function remoteBootstrap(allowCleanup=false){
+  // Keep the read-only bootstrap available for recovery and deployment
+  // verification. Idle UI synchronization uses the same round trip.
+  const cleanup=allowCleanup&&await mayRequestCleanup();
+  const raw=await requestWithRecovery('bootstrap',cleanup?{cleanup_unused_products:true}:{});
   if(householdFlatPreview&&raw?.household_flat_ready!==true)throw Error('試作サーバーの切替が必要です');
   const data=validateSnapshot(raw,'server');
   if(workspace.base&&workspace.base.household_id!==data.household_id)
@@ -658,7 +660,7 @@
    void flush();return false; // Pending operations overlay the confirmed base.
   }
   if(refreshPromise)return refreshPromise;
-  const task=remoteBootstrap().then(()=>true).catch(e=>{
+  const task=remoteBootstrap(true).then(()=>true).catch(e=>{
    error=e.code||e.message||'データを読み込めませんでした';notify();return false;
   });
   refreshPromise=task;
@@ -1712,6 +1714,9 @@
   if(flushPromise)return flushPromise;
   const task=(async()=>{
    await boot();
+   // A save started during bootstrap must not send against a snapshot that
+   // the server is still replacing (including its cleanup result).
+   if(refreshPromise)await refreshPromise;
    if(workspace.queue.length&&!isV2(workspace.base)){
     await modify(ws=>{
      if(ws.queue.length&&!isV2(ws.base)&&!ws.blocked)
@@ -1980,48 +1985,24 @@
    order:Number(x.sort_order)||0,version:Number(x.version)
   }));
  }
- // Sweep only a confirmed, idle workspace. Reading the draft and workspace
- // in the SAME IndexedDB transaction prevents interleaving local saves.
- function unusedProductCandidates(base){
-  const used=new Set((base.receipt_name_mappings||[]).map(x=>x.auto_match_product_id).filter(Boolean));
-  const activeRecords=new Set((base.records||[]).filter(x=>!x.deleted_at).map(x=>x.record_id));
-  for(const line of base.record_items||[])if(!line.deleted_at&&activeRecords.has(line.record_id)&&line.linked_product_id)used.add(line.linked_product_id);
-  return (base.products||[]).filter(p=>!p.deleted_at&&!p.household_item_id&&!used.has(p.product_id)&&positiveVersion(p.version));
- }
- let cleanupPromise=null;
- async function cleanupUnusedProducts(canRun=()=>true){
-  if(cleanupPromise)return cleanupPromise;
-  if(!lastSync||refreshPromise||flushPromise||workspace.queue.length||workspace.blocked||error||!isV2(workspace.base)||!canRun()||!unusedProductCandidates(workspace.base).length)return false;
-  const task=(async()=>{
-   await boot();
-   const db=await openDatabase();
-   const count=await new Promise((resolve,reject)=>{
-    const tx=db.transaction(STORE,'readwrite'),st=tx.objectStore(STORE);
-    const wsReq=st.get(KEY),draftReq=st.get(RECEIPT_DRAFT_KEY);
-    let next=null,added=0,reason=null;
-    const check=()=>{
-     if(wsReq.readyState!=='done'||draftReq.readyState!=='done')return;
-     try{
-      const doc=normalizeWorkspace(wsReq.result);
-      // Defer ALL cleanup while this device has a receipt draft, rather
-      // than risking an unresolved temporary ID or a draft edit.
-      if(!canRun()||!isV2(doc.base)||doc.queue.length||doc.blocked||draftReq.result?.draft)return;
-      const candidates=unusedProductCandidates(doc.base).slice(0,20);
-      if(!candidates.length)return;
-      doc.queue.push(...candidates.map(p=>({id:operationId(),kind:'product-cleanup',targetId:p.product_id,version:Number(p.version),retries:0})));
-      next=doc;added=candidates.length;st.put(doc,KEY);
-     }catch(e){reason=e;tx.abort();}
-    };
-    wsReq.onsuccess=check;draftReq.onsuccess=check;
-    tx.oncomplete=()=>{if(next){workspace=next;notify();}resolve(added);};
-    tx.onabort=()=>reject(reason||tx.error||Error('LOCAL_SAVE_FAILED'));
-    tx.onerror=()=>{};
-   });
-   if(count)void flush();
-   return count>0;
-  })();
-  cleanupPromise=task;
-  try{return await task;}finally{if(cleanupPromise===task)cleanupPromise=null;}
+ // The normal bootstrap may ask GAS to maintain unused products. No
+ // product/reference analysis, product IDs or deletion operations originate
+ // here. Read the workspace and persisted draft together to defer cleanup
+ // if this device has work in progress.
+ let cleanupGuard=()=>false;
+ function setCleanupGuard(guard){cleanupGuard=typeof guard==='function'?guard:()=>false;}
+ async function mayRequestCleanup(){
+  if(!cleanupGuard()||workspace.queue.length||workspace.blocked||flushPromise||pendingDiscardReviewActive)return false;
+  const db=await openDatabase();
+  return new Promise(resolve=>{
+   const tx=db.transaction(STORE,'readonly'),st=tx.objectStore(STORE);
+   const ws=st.get(KEY),draft=st.get(RECEIPT_DRAFT_KEY);
+   tx.oncomplete=()=>resolve(!!window.document&&cleanupGuard()&&
+    !workspace.queue.length&&!workspace.blocked&&!flushPromise&&!pendingDiscardReviewActive&&
+    Array.isArray(ws.result?.queue)&&!ws.result.queue.length&&!ws.result.blocked&&!draft.result?.draft);
+   tx.onabort=()=>resolve(false);
+   tx.onerror=()=>resolve(false);
+  });
  }
  function catalogueOf(data){
   const receiptNameMappings=(data?.receipt_name_mappings||[]).map(a=>({
@@ -2052,7 +2033,7 @@
   }).catch(e=>{error=e.message||'端末内の保存領域を開けません';notify()});
  };
  window.KurashiLive={state,load,save,saveRecord,updateRecord,deleteRecord,linkRecordItem,registerReceiptItemProduct,
-  previewBulkReceiptProducts,bulkRegisterReceiptProducts,receiptProductKey,cleanupUnusedProducts,
+  previewBulkReceiptProducts,bulkRegisterReceiptProducts,receiptProductKey,setCleanupGuard,
   resolveHouseholdItemId:id=>workspace.householdItemIdMap?.[id]||id,
   resolveRecordId:id=>workspace.recordIdMap?.[id]||id,
   resolveRecordItemId:id=>workspace.recordItemIdMap?.[id]||id,blockedReceiptChange,discardBlockedReceipt,blockedProductChange,resolveBlockedProduct,refreshBlockedProducts,pendingOperationReview,beginPendingOperationReview,endPendingOperationReview,discardPendingOperations,confirmedProductId,learnAliases,linkAlias,learnStoreAlias,

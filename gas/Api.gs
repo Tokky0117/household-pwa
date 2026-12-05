@@ -45,8 +45,12 @@ function doPost(e) {
     const payload = input.payload === undefined ? {} : input.payload;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
       kurashiFail_('BAD_REQUEST','入力内容が不正です');
-    if (action === 'bootstrap')
-      return kurashiReply_({ok:true,data:kurashiBootstrap_(user)});
+    if (action === 'bootstrap'){
+      if(Object.keys(payload).some(k=>k!=='cleanup_unused_products')||
+         ('cleanup_unused_products'in payload&&typeof payload.cleanup_unused_products!=='boolean'))
+        kurashiFail_('BAD_REQUEST','同期の形式が不正です');
+      return kurashiReply_({ok:true,data:kurashiBootstrap_(user,payload.cleanup_unused_products===true)});
+    }
     if(action==='sync.recover'){
       if(Object.keys(payload).length||input.operation_id)kurashiFail_('BAD_REQUEST','復旧要求が不正です');
       return kurashiReply_({ok:true,data:kurashiRecoverPrepared_(user)});
@@ -66,8 +70,12 @@ function kurashiDispatchOperation_(user,action,payload,operationId){
       return kurashiReorderItems_(user,payload,operationId);
     if (action === 'product.create' || action === 'product.update')
       return kurashiSaveProduct_(user,action,payload,operationId);
+    // Accept durable requests from older clients; new clients send only
+    // an idle bootstrap flag. Batch operations are created inside GAS.
     if (action === 'product.delete_unused')
       return kurashiDeleteUnusedProduct_(user,payload,operationId);
+    if (action === 'product.cleanup_unused')
+      return kurashiRecoverUnusedProductCleanup_(user,payload,operationId);
     if (action === 'product.reorder')
       return kurashiReorderProducts_(user,payload,operationId);
     if (action === 'store.delete')
@@ -194,7 +202,7 @@ function kurashiSequence_(hid,book,rows=kurashiRows_('change_log',book)) {
     .filter(x=>String(x.value.household_id)===hid)
     .reduce((n,x)=>Math.max(n,Number(x.value.sequence_no)||0),0);
 }
-function kurashiBootstrap_(user) {
+function kurashiBootstrap_(user,cleanupUnused=false) {
   const book=user.book,hid=user.householdId;
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(20000)) kurashiFail_('BUSY','読み込みが混み合っています');
@@ -216,12 +224,24 @@ function kurashiBootstrap_(user) {
       });
     if (pending) kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
     Object.keys(schema).forEach(sheetFor);
-    const products=read('products').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
+    let products=read('products').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
     const chains=read('retail_chains').filter(x=>String(x.value.household_id)===hid);
     const records=read('records').filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at);
-    const own=new Set(products.map(x=>String(x.value.product_id)));
     const chainIds=new Set(chains.map(x=>String(x.value.chain_id)));
     const ownedIds=new Set(records.map(x=>String(x.value.record_id)));
+    const mappings=read('receipt_name_mappings');
+    const lines=read('record_items').filter(x=>ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at);
+    let sequence=kurashiSequence_(hid,book,read('change_log'));
+    if(cleanupUnused){
+      // All three reference sources and product rows were read under the
+      // same script lock. The returned snapshot is the committed result.
+      const unused=kurashiUnusedProductRows_(products,mappings,lines);
+      if(unused.length){
+        sequence=kurashiSweepUnusedProducts_(book,hid,products,unused,sequence);
+        products=products.filter(x=>!x.value.deleted_at);
+      }
+    }
+    const own=new Set(products.map(x=>String(x.value.product_id)));
     return {
       household_id:hid,
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
@@ -232,15 +252,13 @@ function kurashiBootstrap_(user) {
         .map(x=>kurashiPublic_(x.value)),
       products:products.map(x=>kurashiPublic_(x.value)),
       retail_chains:chains.map(x=>kurashiPublic_(x.value)),
-      receipt_name_mappings:read('receipt_name_mappings').filter(x=>
+      receipt_name_mappings:mappings.filter(x=>
         chainIds.has(String(x.value.chain_id))&&
         (!x.value.auto_match_product_id||own.has(String(x.value.auto_match_product_id))))
         .map(x=>kurashiPublic_(x.value)),
       records:records.map(x=>kurashiPublic_(x.value)),
-      record_items:read('record_items').filter(x=>
-        ownedIds.has(String(x.value.record_id))&&!x.value.deleted_at)
-        .map(x=>kurashiPublic_(x.value)),
-      sequence_no:kurashiSequence_(hid,book,read('change_log'))
+      record_items:lines.map(x=>kurashiPublic_(x.value)),
+      sequence_no:sequence
     };
   } finally {
     lock.releaseLock();
@@ -904,6 +922,12 @@ function kurashiVerifyPreparedRows_(book,hid,id,plan){
   if(requireBefore&&!plan.before)conflict();
   check(table,plan.before,plan.entity);
   entityId=keyOf(table,plan.entity);
+ }else if(action==='product.cleanup_unused'){
+  table='products';entityId='unused-products';
+  if(!Array.isArray(plan.before)||!Array.isArray(plan.entities)||
+     !plan.before.length||plan.before.length!==plan.entities.length||
+     plan.entities.some((row,i)=>!row.deleted_at||plan.before[i].deleted_at||plan.before[i].household_item_id))conflict();
+  plan.entities.forEach((row,i)=>check(table,plan.before[i],row));
  }else if(action==='item.reorder'||action==='product.reorder'){
   table=action==='item.reorder'?'household_items':'products';
   if(!Array.isArray(plan.before)||!Array.isArray(plan.entities)||plan.before.length!==plan.entities.length||plan.entities.length<2)conflict();
@@ -1655,9 +1679,9 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
    // a user-facing error; the subsequent bootstrap obtains current state.
    const skip=()=>({status:'completed',action,entity:before,sequence_no:kurashiSequence_(hid,book)});
    if(before.deleted_at||before.household_item_id||Number(before.version)!==payload.version)return skip();
-   if(kurashiRows_('receipt_name_mappings',book).some(x=>String(x.value.auto_match_product_id||'')===payload.product_id))return skip();
    const activeRecords=new Set(kurashiRows_('records',book).filter(x=>String(x.value.household_id)===hid&&!x.value.deleted_at).map(x=>String(x.value.record_id)));
-   if(kurashiRows_('record_items',book).some(x=>!x.value.deleted_at&&activeRecords.has(String(x.value.record_id))&&String(x.value.linked_product_id||'')===payload.product_id))return skip();
+   const lines=kurashiRows_('record_items',book).filter(x=>!x.value.deleted_at&&activeRecords.has(String(x.value.record_id)));
+   if(!kurashiUnusedProductRows_(matches,kurashiRows_('receipt_name_mappings',book),lines).length)return skip();
    const now=new Date().toISOString();
    plan={status:'prepared',action,before,entity:{...before,deleted_at:now,updated_at:now,version:Number(before.version)+1},sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
    kurashiPrepareOperation_(book,hid,id,check.hash,plan,payload);
@@ -1667,5 +1691,72 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
    kurashiFail_('RECOVERY_CONFLICT','商品整理の保存履歴が不正です');
   kurashiRecordTransition_('products','product_id',plan.before,plan.entity,book);
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no},'products',payload.product_id);
+ }finally{lock.releaseLock()}
+}
+
+// Single authoritative reference predicate for both the new sweep and legacy
+// replay. Inputs are locked snapshots; lines are active household records.
+function kurashiUnusedProductRows_(products,mappings,lines){
+ const used=new Set(mappings.map(x=>String(x.value.auto_match_product_id||'')).filter(Boolean));
+ for(const {value:line} of lines)if(line.linked_product_id)used.add(String(line.linked_product_id));
+ return products.filter(({value:p})=>!p.deleted_at&&!p.household_item_id&&
+   !used.has(String(p.product_id))&&Number.isSafeInteger(Number(p.version))&&Number(p.version)>=1);
+}
+// All candidates are determined once, under the bootstrap lock. Keep each
+// journal cell safely below Sheets' 50k-character limit. One batch journal
+// entry covers multiple products; no per-product network request.
+function kurashiSweepUnusedProducts_(book,hid,products,unused,sequence){
+ const action='product.cleanup_unused',payload={},hash=kurashiDigest_(action,payload);
+ for(let start=0;start<unused.length;start+=20){
+  const before=unused.slice(start,start+20).map(x=>kurashiPublic_(x.value));
+  const now=new Date().toISOString(),id='cleanup-'+Utilities.getUuid();
+  const plan={status:'prepared',action,before,
+   entities:before.map(row=>({...row,version:Number(row.version)+1,deleted_at:now,updated_at:now})),
+   sequence_no:++sequence,updated_at:now};
+  kurashiPrepareOperation_(book,hid,id,hash,plan,payload);
+  kurashiApplyUnusedProductCleanup_(book,hid,id,hash,plan,products);
+ }
+ return sequence;
+}
+function kurashiApplyUnusedProductCleanup_(book,hid,id,hash,plan,rows){
+ const fail=()=>kurashiFail_('RECOVERY_CONFLICT','商品整理の保存履歴が不正です');
+ if(!Array.isArray(plan.before)||!Array.isArray(plan.entities)||
+    !plan.before.length||plan.before.length!==plan.entities.length||plan.before.length>20)fail();
+ const byId=new Map(),seen=new Set(),writes=[];
+ for(const row of rows){
+  const key=String(row.value.product_id);
+  if(byId.has(key))fail();
+  byId.set(key,row);
+ }
+ // Validate every before/after image before writing any product.
+ for(let i=0;i<plan.before.length;i++){
+  const before=plan.before[i],after=plan.entities[i],key=String(before.product_id),row=byId.get(key);
+  if(!row||seen.has(key)||String(before.household_id)!==hid||String(after.household_id)!==hid||
+     before.deleted_at||before.household_item_id||!after.deleted_at||
+     String(after.product_id)!==key||
+     !kurashiSameSchemaRow_('products',{...before,version:Number(before.version)+1,deleted_at:plan.updated_at,updated_at:plan.updated_at},after,book))fail();
+  seen.add(key);
+  if(kurashiSameSchemaRow_('products',row.value,after,book))continue;
+  if(!kurashiSameSchemaRow_('products',row.value,before,book))fail();
+  writes.push({row,after});
+ }
+ for(const {row,after} of writes){
+  kurashiReplace_('products',row.row,after,book);
+  row.value=after;
+ }
+ return kurashiCompleteOperation_(book,hid,id,hash,plan,{
+   status:'completed',action:plan.action,deleted_count:plan.entities.length,sequence_no:plan.sequence_no
+ },'products','unused-products');
+}
+// Recovery is the only direct dispatch path for a server-created sweep.
+function kurashiRecoverUnusedProductCleanup_(user,payload,id){
+ if(Object.keys(payload).length)kurashiFail_('BAD_REQUEST','商品整理の形式が不正です');
+ const hid=String(user.householdId),action='product.cleanup_unused',lock=LockService.getScriptLock();
+ if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ try{
+  const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload),plan=check.found;
+  if(!plan)kurashiFail_('BAD_REQUEST','商品整理の保存履歴がありません');
+  if(plan.status==='completed')return kurashiPublic_(plan);
+  return kurashiApplyUnusedProductCleanup_(book,hid,id,check.hash,plan,kurashiRows_('products',book));
  }finally{lock.releaseLock()}
 }
