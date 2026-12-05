@@ -304,33 +304,13 @@ function kurashiSaveItem_(user,action,payload,operationId) {
   try {
     // Reopen under the lock so write operations never rely on an earlier read.
     const book=kurashiBook_();
-    const entries=kurashiRows_('processed_operations',book);
-    const allIds=new Set();
-    for (const entry of entries) {
-      const key=String(entry.value.operation_id);
-      if (allIds.has(key)) kurashiFail_('RECOVERY_CONFLICT','保存履歴が重複しています');
-      allIds.add(key);
-    }
-    const found=entries.find(x=>String(x.value.operation_id)===operationId);
-    if (found && String(found.value.household_id)!==hid)
-      kurashiFail_('RECOVERY_CONFLICT','保存操作IDが重複しています');
-    if (found && String(found.value.request_hash)!==hash)
-      kurashiFail_('OPERATION_REUSED','異なる内容で同じ保存IDを使用できません');
-    const householdOps=entries.filter(x=>String(x.value.household_id)===hid);
-    for (const op of householdOps) {
-      let state;
-      try {state=JSON.parse(String(op.value.result));}
-      catch (_) {kurashiFail_('RECOVERY_CONFLICT','保存履歴を確認できません');}
-      if (state.status==='prepared' && String(op.value.operation_id)!==operationId)
-        kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    }
+    const {found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
     const allItems=kurashiRows_('household_items',book);
     const scoped=allItems.filter(x=>String(x.value.household_id)===hid);
     const now=new Date().toISOString();
     let plan, oldRow=null;
     if (found) {
-      try {plan=JSON.parse(String(found.value.result));}
-      catch (_) {kurashiFail_('RECOVERY_CONFLICT','保存履歴を確認できません');}
+      plan=found;
       if (!plan || !['prepared','completed'].includes(plan.status) ||
           plan.action!==action || !plan.entity)
         kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
@@ -381,10 +361,7 @@ function kurashiSaveItem_(user,action,payload,operationId) {
       }
       plan={status:'prepared',action:action,entity:entity,before:before,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
-      kurashiAppend_('processed_operations',{
-        household_id:hid,operation_id:operationId,request_hash:hash,
-        result:kurashiPreparedJson_(plan,payload,hash),processed_at:now
-      },book);
+      kurashiPrepareOperation_(book,hid,operationId,hash,plan,payload);
     }
     // A timed-out request can safely continue only with the same operation ID.
     const entity=plan.entity,itemId=String(entity.household_item_id);
@@ -402,36 +379,8 @@ function kurashiSaveItem_(user,action,payload,operationId) {
         kurashiFail_('RECOVERY_CONFLICT','保存途中に日用品が変更されました');
       kurashiReplace_('household_items',target[0].row,entity,book);
     }
-    const changes=kurashiRows_('change_log',book);
-    const logs=changes.filter(x=>String(x.value.change_id)===operationId);
-    if (logs.length>1 || logs.some(x=>
-      String(x.value.household_id)!==hid ||
-      String(x.value.entity_id)!==itemId ||
-      String(x.value.action)!==action ||
-      Number(x.value.sequence_no)!==Number(plan.sequence_no)))
-      kurashiFail_('RECOVERY_CONFLICT','変更履歴が不正です');
-    if (!logs.length) {
-      if (changes.some(x=>String(x.value.household_id)===hid &&
-          Number(x.value.sequence_no)>=Number(plan.sequence_no)))
-        kurashiFail_('RECOVERY_CONFLICT','変更履歴が競合しています');
-      kurashiAppend_('change_log',{
-        change_id:operationId,sequence_no:plan.sequence_no,
-        household_id:hid,entity_type:'household_items',entity_id:itemId,
-        action:action,occurred_at:entity.updated_at
-      },book);
-    }
-    const complete={status:'completed',action:action,
-      entity:kurashiPublic_(entity),sequence_no:plan.sequence_no};
-    const journals=kurashiRows_('processed_operations',book)
-      .filter(x=>String(x.value.operation_id)===operationId &&
-        String(x.value.household_id)===hid);
-    if (journals.length!==1)
-      kurashiFail_('RECOVERY_CONFLICT','保存履歴の確定を確認できません');
-    kurashiReplace_('processed_operations',journals[0].row,{
-      household_id:hid,operation_id:operationId,request_hash:hash,
-      result:JSON.stringify(complete),processed_at:entity.updated_at
-    },book);
-    return complete;
+    return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
+      entity:kurashiPublic_(entity),sequence_no:plan.sequence_no},'household_items',itemId);
   } finally {
     lock.releaseLock();
   }
@@ -459,26 +408,10 @@ function kurashiReorderItems_(user,payload,operationId){
   if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_();
-    const history=kurashiRows_('processed_operations',book);
-    const found=history.filter(x=>String(x.value.operation_id)===operationId);
-    if(found.length>1)kurashiFail_('RECOVERY_CONFLICT','保存操作IDが重複しています');
-    if(found[0]&&String(found[0].value.household_id)!==hid)
-      kurashiFail_('RECOVERY_CONFLICT','保存操作IDが別家庭で使用されています');
-    if(found[0]&&String(found[0].value.request_hash)!==hash)
-      kurashiFail_('OPERATION_REUSED','異なる内容で同じ操作IDを使用できません');
-    for(const row of history.filter(x=>String(x.value.household_id)===hid)){
-      let state;
-      try{state=JSON.parse(String(row.value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      }
-      if(state.status==='prepared'&&String(row.value.operation_id)!==operationId)
-        kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    }
+    const {found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
     let plan;
-    if(found[0]){
-      try{plan=JSON.parse(String(found[0].value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      }
+    if(found){
+      plan=found;
       if(!plan||plan.action!==action||!['prepared','completed'].includes(plan.status)||
          !Array.isArray(plan.entities)||plan.entities.length!==ids.length)
         kurashiFail_('RECOVERY_CONFLICT','並び替えの保存履歴が不正です');
@@ -507,10 +440,7 @@ function kurashiReorderItems_(user,payload,operationId){
       });
       plan={status:'prepared',action,before,entities,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
-      kurashiAppend_('processed_operations',{
-        household_id:hid,operation_id:operationId,request_hash:hash,
-        result:kurashiPreparedJson_(plan,payload,hash),processed_at:now
-      },book);
+      kurashiPrepareOperation_(book,hid,operationId,hash,plan,payload);
     }
     const rows=kurashiRows_('household_items',book);
     const byRowId=new Map(rows.map(x=>[String(x.value.household_item_id),x]));
@@ -528,32 +458,8 @@ function kurashiReorderItems_(user,payload,operationId){
         kurashiFail_('RECOVERY_CONFLICT','保存途中に日用品が変更されました');
       kurashiReplace_('household_items',foundRow.row,next,book);
     }
-    const changes=kurashiRows_('change_log',book);
-    const logs=changes.filter(x=>String(x.value.change_id)===operationId);
-    const entityId='household_items';
-    if(logs.length>1||logs.some(x=>String(x.value.household_id)!==hid||
-       String(x.value.entity_id)!==entityId||String(x.value.action)!==action||
-       Number(x.value.sequence_no)!==Number(plan.sequence_no)))
-      kurashiFail_('RECOVERY_CONFLICT','並び替え履歴が不正です');
-    if(!logs.length){
-      if(changes.some(x=>String(x.value.household_id)===hid&&
-         Number(x.value.sequence_no)>=Number(plan.sequence_no)))
-        kurashiFail_('RECOVERY_CONFLICT','変更履歴が競合しています');
-      kurashiAppend_('change_log',{
-        change_id:operationId,sequence_no:plan.sequence_no,household_id:hid,
-        entity_type:'household_items',entity_id:entityId,action,occurred_at:plan.updated_at
-      },book);
-    }
-    const complete={status:'completed',action,entities:plan.entities,
-      sequence_no:plan.sequence_no};
-    const journal=kurashiRows_('processed_operations',book).filter(x=>
-      String(x.value.household_id)===hid&&String(x.value.operation_id)===operationId);
-    if(journal.length!==1)kurashiFail_('RECOVERY_CONFLICT','保存履歴が見つかりません');
-    kurashiReplace_('processed_operations',journal[0].row,{
-      household_id:hid,operation_id:operationId,request_hash:hash,
-      result:JSON.stringify(complete),processed_at:plan.updated_at
-    },book);
-    return complete;
+    return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
+      entities:plan.entities,sequence_no:plan.sequence_no},'household_items','household_items');
   }finally{lock.releaseLock()}
 }
 
@@ -598,26 +504,10 @@ function kurashiSaveProduct_(user,action,payload,operationId){
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
   try{
-    const book=kurashiBook_(),history=kurashiRows_('processed_operations',book);
-    const found=history.filter(x=>String(x.value.operation_id)===operationId);
-    if(found.length>1)kurashiFail_('RECOVERY_CONFLICT','保存操作IDが重複しています');
-    if(found[0]&&String(found[0].value.household_id)!==hid)
-      kurashiFail_('RECOVERY_CONFLICT','別家庭の保存操作IDです');
-    if(found[0]&&String(found[0].value.request_hash)!==hash)
-      kurashiFail_('OPERATION_REUSED','異なる内容で同じ保存IDを使用できません');
-    for(const row of history.filter(x=>String(x.value.household_id)===hid)){
-      let state;
-      try{state=JSON.parse(String(row.value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      }
-      if(state.status==='prepared'&&String(row.value.operation_id)!==operationId)
-        kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    }
+    const book=kurashiBook_(),{found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
     let plan;
-    if(found[0]){
-      try{plan=JSON.parse(String(found[0].value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      }
+    if(found){
+      plan=found;
       if(!plan||plan.action!==action||!plan.entity||
          !['prepared','completed'].includes(plan.status))
         kurashiFail_('RECOVERY_CONFLICT','商品の保存履歴が不正です');
@@ -672,9 +562,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
       }
       plan={status:'prepared',action,entity,before,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
-      kurashiAppend_('processed_operations',{household_id:hid,
-        operation_id:operationId,request_hash:hash,
-        result:kurashiPreparedJson_(plan,payload,hash),processed_at:now},book);
+      kurashiPrepareOperation_(book,hid,operationId,hash,plan,payload);
     }
     const entity=plan.entity,productId=String(entity.product_id);
     if(String(entity.household_id)!==hid)
@@ -691,31 +579,8 @@ function kurashiSaveProduct_(user,action,payload,operationId){
         kurashiFail_('RECOVERY_CONFLICT','保存途中に商品が変更されました');
       kurashiReplace_('products',current[0].row,entity,book);
     }
-    const logs=kurashiRows_('change_log',book);
-    const matching=logs.filter(x=>String(x.value.change_id)===operationId);
-    if(matching.length>1||matching.some(x=>
-      String(x.value.household_id)!==hid||
-      String(x.value.entity_id)!==productId||String(x.value.action)!==action||
-      Number(x.value.sequence_no)!==Number(plan.sequence_no)))
-      kurashiFail_('RECOVERY_CONFLICT','商品の変更履歴が不正です');
-    if(!matching.length){
-      if(logs.some(x=>String(x.value.household_id)===hid&&
-          Number(x.value.sequence_no)>=Number(plan.sequence_no)))
-        kurashiFail_('RECOVERY_CONFLICT','商品の変更履歴が競合しています');
-      kurashiAppend_('change_log',{change_id:operationId,
-        sequence_no:plan.sequence_no,household_id:hid,
-        entity_type:'products',entity_id:productId,action,
-        occurred_at:plan.updated_at},book);
-    }
-    const complete={status:'completed',action,entity:kurashiPublic_(entity),
-      sequence_no:plan.sequence_no};
-    const journal=kurashiRows_('processed_operations',book).filter(x=>
-      String(x.value.household_id)===hid&&String(x.value.operation_id)===operationId);
-    if(journal.length!==1)kurashiFail_('RECOVERY_CONFLICT','商品履歴の確定を確認できません');
-    kurashiReplace_('processed_operations',journal[0].row,{
-      household_id:hid,operation_id:operationId,request_hash:hash,
-      result:JSON.stringify(complete),processed_at:plan.updated_at},book);
-    return complete;
+    return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
+      entity:kurashiPublic_(entity),sequence_no:plan.sequence_no},'products',productId);
   }finally{lock.releaseLock()}
 }
 
@@ -742,26 +607,10 @@ function kurashiReorderProducts_(user,payload,operationId){
   if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_();
-    const history=kurashiRows_('processed_operations',book);
-    const found=history.filter(x=>String(x.value.operation_id)===operationId);
-    if(found.length>1)kurashiFail_('RECOVERY_CONFLICT','商品並び替えの操作IDが重複しています');
-    if(found[0]&&String(found[0].value.household_id)!==hid)
-      kurashiFail_('RECOVERY_CONFLICT','操作IDが別家庭で使用されています');
-    if(found[0]&&String(found[0].value.request_hash)!==hash)
-      kurashiFail_('OPERATION_REUSED','異なる内容で同じ操作IDを使用できません');
-    for(const row of history.filter(x=>String(x.value.household_id)===hid)){
-      let state;
-      try{state=JSON.parse(String(row.value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','保存履歴が不正です');
-      }
-      if(state.status==='prepared'&&String(row.value.operation_id)!==operationId)
-        kurashiFail_('RECOVERY_REQUIRED','前回の保存を先に確認してください');
-    }
+    const {found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
     let plan;
-    if(found[0]){
-      try{plan=JSON.parse(String(found[0].value.result))}catch(_){
-        kurashiFail_('RECOVERY_CONFLICT','商品並び替えの保存履歴が不正です');
-      }
+    if(found){
+      plan=found;
       if(!plan||plan.action!==action||plan.household_item_id!==groupId||
          !['prepared','completed'].includes(plan.status)||
          !Array.isArray(plan.entities)||plan.entities.length!==ids.length)
@@ -792,10 +641,7 @@ function kurashiReorderProducts_(user,payload,operationId){
       });
       plan={status:'prepared',action,household_item_id:groupId,before,entities,
         sequence_no:kurashiSequence_(hid,book)+1,updated_at:now};
-      kurashiAppend_('processed_operations',{
-        household_id:hid,operation_id:operationId,request_hash:hash,
-        result:kurashiPreparedJson_(plan,payload,hash),processed_at:now
-      },book);
+      kurashiPrepareOperation_(book,hid,operationId,hash,plan,payload);
     }
     const rows=kurashiRows_('products',book);
     const byRowId=new Map(rows.map(x=>[String(x.value.product_id),x]));
@@ -813,36 +659,8 @@ function kurashiReorderProducts_(user,payload,operationId){
         kurashiFail_('RECOVERY_CONFLICT','保存途中に商品が変更されました');
       kurashiReplace_('products',record.row,next,book);
     }
-    const changes=kurashiRows_('change_log',book);
-    const logs=changes.filter(x=>String(x.value.change_id)===operationId);
-    const entityId='itemgroup:'+groupId;
-    if(logs.length>1||logs.some(x=>
-      String(x.value.household_id)!==hid||
-      String(x.value.entity_id)!==entityId||
-      String(x.value.action)!==action||
-      Number(x.value.sequence_no)!==Number(plan.sequence_no)))
-      kurashiFail_('RECOVERY_CONFLICT','商品の並び替え履歴が不正です');
-    if(!logs.length){
-      if(changes.some(x=>String(x.value.household_id)===hid&&
-          Number(x.value.sequence_no)>=Number(plan.sequence_no)))
-        kurashiFail_('RECOVERY_CONFLICT','商品の並び替え履歴が競合しています');
-      kurashiAppend_('change_log',{
-        change_id:operationId,sequence_no:plan.sequence_no,
-        household_id:hid,entity_type:'products',entity_id:entityId,
-        action,occurred_at:plan.updated_at
-      },book);
-    }
-    const complete={status:'completed',action,entities:plan.entities,
-      household_item_id:groupId,sequence_no:plan.sequence_no};
-    const journal=kurashiRows_('processed_operations',book).filter(x=>
-      String(x.value.household_id)===hid&&String(x.value.operation_id)===operationId);
-    if(journal.length!==1)
-      kurashiFail_('RECOVERY_CONFLICT','商品並び替えの保存履歴が見つかりません');
-    kurashiReplace_('processed_operations',journal[0].row,{
-      household_id:hid,operation_id:operationId,request_hash:hash,
-      result:JSON.stringify(complete),processed_at:plan.updated_at
-    },book);
-    return complete;
+    return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
+      entities:plan.entities,household_item_id:groupId,sequence_no:plan.sequence_no},'products','itemgroup:'+groupId);
   }finally{lock.releaseLock()}
 }
 
@@ -854,6 +672,12 @@ function kurashiCheckOperation_(book,hid,id,action,payload){
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
   const hash=kurashiDigest_(action,payload);
   const rows=kurashiRows_('processed_operations',book);
+  const ids=new Set();
+  for(const {value:row} of rows){
+    const key=String(row.operation_id);
+    if(!key||ids.has(key))kurashiFail_('RECOVERY_CONFLICT','保存履歴が重複しています');
+    ids.add(key);
+  }
   const matched=rows.filter(x=>String(x.value.operation_id)===id);
   if(matched.length>1||matched[0]&&String(matched[0].value.household_id)!==hid)
     kurashiFail_('RECOVERY_CONFLICT','保存操作IDが重複しています');
