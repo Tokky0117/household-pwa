@@ -20,7 +20,7 @@ function fixture(src){
    getLastColumn(){bump('getLastColumn');return Math.max(...db[n].map(r=>r.length))},
    getMaxColumns(){bump('getMaxColumns');return 26},
    getRange(row,col,height,width){bump('getRange');return {
-     getValues(){bump('getValues');return Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>db[n][row+i-1]?.[col+j-1]??''))},
+     getValues(){bump('getValues');if(row>1){bump('read.'+n);count['rows.'+n]=(count['rows.'+n]||0)+height;}return Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>db[n][row+i-1]?.[col+j-1]??''))},
      setNumberFormat(fmt){bump('setNumberFormat');assert.equal(locked,true);assert.equal(fmt,'@');assert.ok(row>1);for(let i=0;i<height;i++)for(let j=0;j<width;j++){
        assert.equal(isDate(n,schema[n][col+j-1]),true);formats.add(n+':'+(row+i)+':'+(col+j));
      }},
@@ -65,5 +65,29 @@ function scenario(src){
 const result=scenario(api);
 assert.equal(result.steps.stock.count.setNumberFormat,4);
 assert.equal(result.steps.receiptCreate.count.setNumberFormat,7);
-assert.equal(result.steps.stock.count['property.KURASHI_SCHEMA_VERSION'],15);
+assert.equal(result.steps.stock.count['property.KURASHI_SCHEMA_VERSION'],12);
+assert.equal(result.steps.receiptCreate.count['read.processed_operations'],1);
+assert.equal(result.steps.receiptCreate.count['read.change_log'],1);
+assert.equal(result.steps.receiptCreate.count['read.record_items'],1);
+// The lock-scoped cache is never reused across requests, including recovery.
+for(const size of [100,1000,10000]){
+ const f=fixture(api);
+ for(let i=1;i<=size;i++){
+  const id='old-op-'+String(i).padStart(12,'0');
+  f.db.change_log.push(schema.change_log.map(k=>({change_id:id,sequence_no:i,household_id:'h',entity_type:'household_items',entity_id:'i',action:'item.update'})[k]??''));
+  f.db.processed_operations.push(schema.processed_operations.map(k=>({household_id:'h',operation_id:id,request_hash:'old',result:JSON.stringify({status:'completed',action:'item.update',sequence_no:i})})[k]??''));
+ }
+ const first=f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'new-stock-operation-00001');
+ assert.equal(first.result.ok,true);
+ assert.equal(first.result.data.sequence_no,size+1);
+ assert.equal(first.count['read.processed_operations'],1);
+ assert.equal(first.count['read.change_log'],1);
+ assert.equal(first.count['rows.processed_operations'],size);
+ assert.equal(first.count['rows.change_log'],size);
+ const second=f.call('item.update',{household_item_id:'i',version:2,in_stock:false},'new-stock-operation-00002');
+ assert.equal(second.result.ok,true);
+ assert.equal(second.result.data.sequence_no,size+2);
+ assert.equal(second.count['rows.processed_operations'],size+1);
+ assert.equal(second.count['rows.change_log'],size+1);
+}
 console.log('Write formatting and recovery performance: passed');

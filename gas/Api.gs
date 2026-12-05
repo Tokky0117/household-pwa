@@ -155,16 +155,55 @@ function kurashiCellValue_(table,key,value,book){
  }
  return value;
 }
+// A row snapshot lives only within one acquired script lock. Never carry it
+// across recovery's unlock/relock or across separate HTTP requests.
+let kurashiLockedRows_=null;
+function kurashiAcquireLock_(lock){
+  if(!lock.tryLock(20000))return false;
+  kurashiLockedRows_=new WeakMap();
+  return true;
+}
+function kurashiReleaseLock_(lock){
+  kurashiLockedRows_=null;
+  lock.releaseLock();
+}
+function kurashiRowCache_(book){
+  if(!kurashiLockedRows_)return null;
+  if(!kurashiLockedRows_.has(book))kurashiLockedRows_.set(book,new Map());
+  return kurashiLockedRows_.get(book);
+}
+function kurashiCopyRows_(rows){
+  return rows.map(({row,value})=>({row,value:{...value}}));
+}
+// Update the snapshot only after the physical write returns successfully.
+// If a write is ambiguous, discard that table's snapshot and propagate.
+function kurashiWriteRows_(name,book,sheet,row,headers,values){
+  const cache=kurashiRowCache_(book);
+  try{sheet.getRange(row,1,values.length,headers.length).setValues(values)}
+  catch(err){if(cache)cache.delete(name);throw err}
+  if(!cache||!cache.has(name))return;
+  const rows=cache.get(name),offset=row-2;
+  if(offset<0||offset>rows.length){cache.delete(name);return}
+  for(let i=0;i<values.length;i++){
+    rows[offset+i]={row:row+i,value:Object.fromEntries(headers.map((key,j)=>
+      [key,kurashiCellValue_(name,key,values[i][j],book)]))};
+  }
+}
 function kurashiRows_(name,book) {
+  const cache=kurashiRowCache_(book);
+  if(cache&&cache.has(name))return kurashiCopyRows_(cache.get(name));
   const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
   return kurashiReadRows_(name,book,sheet,headers);
 }
 function kurashiReadRows_(name,book,sheet,headers) {
+  const cache=kurashiRowCache_(book);
+  if(cache&&cache.has(name))return kurashiCopyRows_(cache.get(name));
   const n=sheet.getLastRow()-1;
-  if (n<=0) return [];
-  return sheet.getRange(2,1,n,headers.length).getValues()
+  const rows=n<=0?[]:sheet.getRange(2,1,n,headers.length).getValues()
     .map((values,i)=>({row:i+2,value:Object.fromEntries(
       headers.map((key,j)=>[key,kurashiCellValue_(name,key,values[j],book)]))}));
+  if(cache){cache.set(name,rows);return kurashiCopyRows_(rows)}
+  return rows;
 }
 // Prevent Sheets from coercing calendar days or timestamps on every write.
 function kurashiTextDateColumns_(name,sheet,row,count,headers=kurashiSchema_()[name]){
@@ -185,14 +224,14 @@ function kurashiAppend_(name,entry,book) {
   const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
   const row=sheet.getLastRow()+1;
   kurashiTextDateColumns_(name,sheet,row,1,headers);
-  sheet.getRange(row,1,1,headers.length)
-    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
+  kurashiWriteRows_(name,book,sheet,row,headers,
+    [headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiReplace_(name,row,entry,book) {
   const schema=kurashiSchema_(),sheet=kurashiSheet_(name,book,schema),headers=schema[name];
   kurashiTextDateColumns_(name,sheet,row,1,headers);
-  sheet.getRange(row,1,1,headers.length)
-    .setValues([headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
+  kurashiWriteRows_(name,book,sheet,row,headers,
+    [headers.map(k=>entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book))]);
 }
 function kurashiPublic_(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -205,7 +244,7 @@ function kurashiSequence_(hid,book,rows=kurashiRows_('change_log',book)) {
 function kurashiBootstrap_(user,cleanupUnused=false) {
   const book=user.book,hid=user.householdId;
   const lock=LockService.getScriptLock();
-  if (!lock.tryLock(20000)) kurashiFail_('BUSY','読み込みが混み合っています');
+  if (!kurashiAcquireLock_(lock)) kurashiFail_('BUSY','読み込みが混み合っています');
   try {
     // Only reuse validated sheets and read snapshots within this locked bootstrap.
     const schema=kurashiSchema_(),sheets=new Map();
@@ -261,7 +300,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
       sequence_no:sequence
     };
   } finally {
-    lock.releaseLock();
+    kurashiReleaseLock_(lock);
   }
 }
 function kurashiNormalize_(name) {
@@ -300,7 +339,7 @@ function kurashiSaveItem_(user,action,payload,operationId) {
     kurashiFail_('BAD_REQUEST','更新する日用品を確認してください');
   const hash=kurashiDigest_(action,payload), hid=user.householdId;
   const lock=LockService.getScriptLock();
-  if (!lock.tryLock(20000)) kurashiFail_('BUSY','保存が混み合っています');
+  if (!kurashiAcquireLock_(lock)) kurashiFail_('BUSY','保存が混み合っています');
   try {
     // Reopen under the lock so write operations never rely on an earlier read.
     const book=kurashiBook_();
@@ -382,7 +421,7 @@ function kurashiSaveItem_(user,action,payload,operationId) {
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
       entity:kurashiPublic_(entity),sequence_no:plan.sequence_no},'household_items',itemId);
   } finally {
-    lock.releaseLock();
+    kurashiReleaseLock_(lock);
   }
 }
 
@@ -405,7 +444,7 @@ function kurashiReorderItems_(user,payload,operationId){
     kurashiFail_('BAD_REQUEST','並び順を確認してください');
   const action='item.reorder',hid=user.householdId,hash=kurashiDigest_(action,payload);
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_();
     const {found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
@@ -460,7 +499,7 @@ function kurashiReorderItems_(user,payload,operationId){
     }
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
       entities:plan.entities,sequence_no:plan.sequence_no},'household_items','household_items');
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 /* A product is a globally searchable household master, optionally linked to
@@ -502,7 +541,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
     kurashiFail_('BAD_REQUEST','商品の保存内容を確認してください');
   const hid=user.householdId,hash=kurashiDigest_(action,payload);
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_(),{found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
     let plan;
@@ -581,7 +620,7 @@ function kurashiSaveProduct_(user,action,payload,operationId){
     }
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
       entity:kurashiPublic_(entity),sequence_no:plan.sequence_no},'products',productId);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 /* One logical product reorder for every active product linked to a single item.
@@ -604,7 +643,7 @@ function kurashiReorderProducts_(user,payload,operationId){
   const action='product.reorder',hid=user.householdId;
   const hash=kurashiDigest_(action,payload);
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_();
     const {found}=kurashiCheckOperation_(book,hid,operationId,action,payload);
@@ -661,7 +700,7 @@ function kurashiReorderProducts_(user,payload,operationId){
     }
     return kurashiCompleteOperation_(book,hid,operationId,hash,plan,{status:'completed',action,
       entities:plan.entities,household_item_id:groupId,sequence_no:plan.sequence_no},'products','itemgroup:'+groupId);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 /* Record transactions use a single prepared journal before writing the parent
@@ -785,7 +824,7 @@ function kurashiVerifyPreparedRows_(book,hid,id,plan){
 // caller-supplied row images, operation IDs or replacement payloads are accepted.
 function kurashiRecoverPrepared_(user){
  const hid=String(user.householdId),lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  let pending;
  try{
   const book=kurashiBook_(),rows=kurashiRows_('processed_operations',book),ids=new Set(),prepared=[];
@@ -807,7 +846,7 @@ function kurashiRecoverPrepared_(user){
   if(kurashiDigest_(plan.action,payload)!==String(j.request_hash))
    kurashiFail_('RECOVERY_CONFLICT','保存操作の内容が一致しません');
   kurashiVerifyPreparedRows_(book,hid,id,plan);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
  // The normal handler reacquires the lock and rechecks the ID/hash and row
  // transitions. A concurrent successful replay is simply acknowledged.
  const result=kurashiDispatchOperation_(user,pending.plan.action,pending.plan.recovery_payload,pending.id);
@@ -884,7 +923,7 @@ function kurashiEnsureNewRows_(name,idField,entries,hid,book){
   entry[k]===undefined||entry[k]===null?'':kurashiCellValue_(name,k,entry[k],book)));
  const row=sheet.getLastRow()+1;
  kurashiTextDateColumns_(name,sheet,row,values.length,headers);
- sheet.getRange(row,1,values.length,headers.length).setValues(values);
+ kurashiWriteRows_(name,book,sheet,row,headers,values);
 }
 function kurashiEnsureNewRow_(name,idField,entity,hid,book){
   const id=String(entity[idField]);
@@ -902,7 +941,7 @@ function kurashiCreateStore_(user,payload,id){
     kurashiFail_('BAD_REQUEST','店舗登録の形式が不正です');
   const hid=user.householdId,action='store.create';
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
@@ -926,7 +965,7 @@ function kurashiCreateStore_(user,payload,id){
     return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{
       status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no
     },'retail_chains',plan.entity.chain_id);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 function kurashiRecordDate_(date){
   if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))
@@ -1010,7 +1049,7 @@ function kurashiCreateRecord_(user,payload,id){
     kurashiFail_('BAD_REQUEST','記録保存の形式が不正です');
   const hid=user.householdId,action='record.create';
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
@@ -1073,7 +1112,7 @@ function kurashiCreateRecord_(user,payload,id){
       status:'completed',action,record:plan.record,
       items:plan.items,aliases:[...(plan.aliases||[]),...(plan.aliasUpdates||[]).map(x=>x.after)],sequence_no:plan.sequence_no
     },'records',plan.record.record_id);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 /**
@@ -1096,7 +1135,7 @@ function kurashiMutateRecord_(user,action,payload,id){
     deleting&&fields!=='record_id,version')
   kurashiFail_('BAD_REQUEST','レシート更新の形式が不正です');
  const hid=user.householdId,lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1184,7 +1223,7 @@ function kurashiMutateRecord_(user,action,payload,id){
    aliases:[...(plan.aliases||[]),...(plan.aliasUpdates||[]).map(x=>x.after)],
    sequence_no:plan.sequence_no
   },'records',plan.record.record_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 
 
@@ -1196,7 +1235,7 @@ function kurashiLinkRecordItem_(user,payload,id){
  if(Object.keys(payload).sort().join(',')!=='linked_product_id,record_item_id,version')
   kurashiFail_('BAD_REQUEST','明細の紐付け形式が不正です');
  const lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1240,7 +1279,7 @@ function kurashiLinkRecordItem_(user,payload,id){
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{
    status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no
   },'record_items',plan.entity.record_item_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 
 /* OCR names are immutable, and may exist without a linked product. */
@@ -1248,7 +1287,7 @@ function kurashiUpsertAlias_(user,payload,id){
  if(Object.keys(payload).sort().join(',')!=='auto_match_product_id,chain_id,raw_alias')
   kurashiFail_('BAD_REQUEST','商品別名の形式が不正です');
  const hid=user.householdId,action='alias.upsert',lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1301,13 +1340,13 @@ function kurashiUpsertAlias_(user,payload,id){
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{
    status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no
   },'receipt_name_mappings',plan.entity.receipt_name_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 function kurashiLinkAlias_(user,payload,id){
  if(Object.keys(payload).sort().join(',')!=='auto_match_product_id,receipt_name_id,version')
    kurashiFail_('BAD_REQUEST','OCR名紐付けの形式が不正です');
  const hid=user.householdId,action='alias.link',lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1341,7 +1380,7 @@ function kurashiLinkAlias_(user,payload,id){
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{
    status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no
   },'receipt_name_mappings',plan.entity.receipt_name_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 
 /**
@@ -1362,7 +1401,7 @@ function kurashiUpsertStoreAlias_(user,payload,id){
   if(Object.keys(payload).sort().join(',')!=='chain_id,raw_alias')
     kurashiFail_('BAD_REQUEST','チェーン別名の形式が不正です');
   const hid=user.householdId,action='store.alias.upsert',lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
@@ -1402,7 +1441,7 @@ function kurashiUpsertStoreAlias_(user,payload,id){
       status:'completed',action,entity:plan.entity,
       sequence_no:plan.sequence_no
     },'retail_chains',plan.entity.chain_id);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 // Rename a store without changing its ID; preserve previous receipt names as aliases.
@@ -1410,7 +1449,7 @@ function kurashiRenameStore_(user,payload,id){
   if(Object.keys(payload).sort().join(',')!=='chain_id,name,previous_name')
     kurashiFail_('BAD_REQUEST','店舗名変更の形式が不正です');
   const hid=user.householdId,action='store.rename',lock=LockService.getScriptLock();
-  if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
   try{
     const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
     let plan=check.found;
@@ -1451,14 +1490,14 @@ function kurashiRenameStore_(user,payload,id){
       status:'completed',action,entity:plan.entity,
       sequence_no:plan.sequence_no
     },'retail_chains',plan.entity.chain_id);
-  }finally{lock.releaseLock()}
+  }finally{kurashiReleaseLock_(lock)}
 }
 
 // Logical deletion keeps all receipt references valid, including historical edits.
 function kurashiDeleteStore_(user,payload,id){
  if(Object.keys(payload).sort().join(',')!=='chain_id')kurashiFail_('BAD_REQUEST','店舗削除の形式が不正です');
  const hid=user.householdId,action='store.delete',lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1476,7 +1515,7 @@ function kurashiDeleteStore_(user,payload,id){
    kurashiFail_('RECOVERY_CONFLICT','店舗削除履歴が不正です');
   kurashiRecordTransition_('retail_chains','chain_id',plan.before,plan.entity,book);
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no},'retail_chains',plan.entity.chain_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 
 
@@ -1489,7 +1528,7 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
     !Number.isSafeInteger(payload.version)||payload.version<1)
   kurashiFail_('BAD_REQUEST','商品整理の形式が不正です');
  const lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload);
   let plan=check.found;
@@ -1515,7 +1554,7 @@ function kurashiDeleteUnusedProduct_(user,payload,id){
    kurashiFail_('RECOVERY_CONFLICT','商品整理の保存履歴が不正です');
   kurashiRecordTransition_('products','product_id',plan.before,plan.entity,book);
   return kurashiCompleteOperation_(book,hid,id,check.hash,plan,{status:'completed',action,entity:plan.entity,sequence_no:plan.sequence_no},'products',payload.product_id);
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
 
 // Single authoritative reference predicate for both the new sweep and legacy
@@ -1576,11 +1615,11 @@ function kurashiApplyUnusedProductCleanup_(book,hid,id,hash,plan,rows){
 function kurashiRecoverUnusedProductCleanup_(user,payload,id){
  if(Object.keys(payload).length)kurashiFail_('BAD_REQUEST','商品整理の形式が不正です');
  const hid=String(user.householdId),action='product.cleanup_unused',lock=LockService.getScriptLock();
- if(!lock.tryLock(20000))kurashiFail_('BUSY','保存が混み合っています');
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  try{
   const book=kurashiBook_(),check=kurashiCheckOperation_(book,hid,id,action,payload),plan=check.found;
   if(!plan)kurashiFail_('BAD_REQUEST','商品整理の保存履歴がありません');
   if(plan.status==='completed')return kurashiPublic_(plan);
   return kurashiApplyUnusedProductCleanup_(book,hid,id,check.hash,plan,kurashiRows_('products',book));
- }finally{lock.releaseLock()}
+ }finally{kurashiReleaseLock_(lock)}
 }
