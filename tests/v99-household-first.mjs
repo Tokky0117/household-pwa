@@ -515,6 +515,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(rank('UMIOSツナフレーク80g×18缶','UMIOSツナフレーク80GX18'),4);
  assert.equal(rank('UMI0Sッナフレ-ク80GX18','UMIOSツナフレーク80GX18'),4);
  assert.equal(rank('UMIOSツナフレーク80g×12缶','UMIOSツナフレーク80GX18'),Infinity);
+ assert.equal(rank('UMI0Sッナフレ-ク','UMIOSツナフレーク'),5);
  assert.equal(ctx.searchName('ティッシュ','ティッシユ',4),false);
  assert.equal(ctx.searchName('ティッシュ','ティッシユ',5),true);
  assert.equal(ctx.searchName('牛乳','',4),true);

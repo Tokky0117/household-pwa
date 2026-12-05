@@ -1676,6 +1676,7 @@ function nameSearchRank(raw,queryValue){
  const left=packageParts(name),right=packageParts(q);
  if(left.base.length>=3&&right.base.length>=3&&left.base===right.base&&(left.explicit||right.explicit)&&
     (!left.capacity||!right.capacity||left.capacity===right.capacity))return 4;
+ if(!left.explicit&&!right.explicit&&left.base.length>=4&&left.base===right.base)return 5;
  const dictionary=typeof window!=='undefined'?window.KurashiJapaneseReading:null;
  if(dictionary&&/[\p{Script=Han}]/u.test(name+q)){
   const reads=v=>dictionary.variants(v).map(scanVariantKey).filter(Boolean);

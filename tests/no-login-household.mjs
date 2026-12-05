@@ -1970,6 +1970,16 @@ bulkUI.window.document.querySelector('.receipt-stock-offer:not(.is-leaving) [dat
 await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.household_items.find(x=>x.household_item_id===linkedHousehold.household_item_id).in_stock===true,'Snackbar confirms the stock change');
 assert.equal(bulkUI.window.document.querySelector('.household-setup-offer:not(.is-leaving)'),null,'Offer is dismissed after setting');
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const changedProductForm=bulkUI.window.document.getElementById('recordProductCreateForm');
+assert.equal(changedProductForm.querySelector('[name="name"]').value,individualProduct.name,'Change initializes from the selected master');
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Unchanged product cannot be registered again');
+const changeName=changedProductForm.querySelector('[name="name"]');
+changeName.value='別の商品候補';
+changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,false,'Changing product fields enables creation');
+changeName.value=individualProduct.name;
+changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring identical fields disables creation');
 bulkUI.window.document.querySelector('[data-act="recordProductUnlink"]').click();
 await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>aliasText(temp,x)==='レシート個別登録テスト固有'&&!x.linked_product_id),
@@ -2397,6 +2407,9 @@ assert.ok(standaloneProductForm&&!standaloneProductForm.querySelector('[name="gr
 standaloneProductForm.querySelector('[name="name"]').value=standaloneName;
 standaloneProductForm.dispatchEvent(new standaloneSession.window.Event(
  'submit',{bubbles:true,cancelable:true}));
+const standaloneWarning=standaloneSession.window.document.querySelector('[data-dialog="confirmSimilarProduct"]');
+assert.ok(standaloneWarning,'A similar existing product requires explicit new-registration confirmation');
+standaloneWarning.click();
 await waitFor(()=>standaloneSession.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.products.some(x=>x.name===standaloneName&&!x.household_item_id),
  'product.create with null household group syncs from saved receipt');

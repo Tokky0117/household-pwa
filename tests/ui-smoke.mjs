@@ -2203,7 +2203,7 @@ assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="
  !wakameView.includes('class="swipe-delete" data-premove="test-wakame-unknown"'),
  'unknown capacity remains in price comparison, without redundant button or a delete-style unlink icon');
 assert.ok(!wakameView.includes('class="eyebrow"')&&!wakameView.includes('<h1>価格情報</h1>'),'Price header is the selected household item');
-assert.ok(!picker.includes('<summary>内容量（任意）</summary>')&&picker.includes('内容量（任意）')&&picker.includes('内容量を登録すると容量あたりの価格を比較できます。'),'Package fields are always visible with short fixed help');
+assert.ok(!picker.includes('<summary>内容量（任意）</summary>')&&picker.includes('内容量（任意）')&&!picker.includes('内容量を登録すると容量あたりの価格を比較できます。'),'Package fields remain visible without redundant help');
 assert.ok(!picker.includes('>単位</label>')&&picker.includes('aria-label="単位"'),'Unit wheel has an accessible name without a visual heading');
 assert.ok(css.includes('-webkit-line-clamp: 2')&&css.includes('.ui-wheel::before'),'Shared header wraps and wheel has fixed selection area');
 
