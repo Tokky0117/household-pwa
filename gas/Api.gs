@@ -15,7 +15,12 @@ function kurashiSchemaForVersion_(version){
   if(String(version)==='2-sync')return KURASHI_SYNC_SCHEMA;
   kurashiFail_('SCHEMA_CUTOVER_REQUIRED','データ構造の切替中です');
 }
-function kurashiSchema_(){return kurashiSchemaForVersion_(kurashiSchemaVersion_())}
+function kurashiSchema_(){
+ if(kurashiBundle_?.schema)return kurashiBundle_.schema;
+ const schema=kurashiSchemaForVersion_(kurashiSchemaVersion_());
+ if(kurashiBundle_)kurashiBundle_.schema=schema;
+ return schema;
+}
 // Old completed journal results may contain retired columns. Preserve the
 // original journal and request digest, projecting only the response.
 function kurashiReplay_(table,plan){
@@ -78,24 +83,45 @@ function doPost(e) {
       if(Object.keys(payload).length||input.operation_id)kurashiFail_('BAD_REQUEST','復旧要求が不正です');
       return kurashiReply_({ok:true,data:kurashiRecoverPrepared_(user)});
     }
-    const result=kurashiDispatchOperation_(user,action,payload,input.operation_id);
-    if(cursor===undefined)return kurashiReply_({ok:true,data:result});
-    // The write is already committed. A second locked read includes all
-    // changes through its own head, even if another device wrote in between.
-    // Never report a definite operation rejection for a failed delta read.
-    let sync;
-    try{sync=kurashiDelta_(user,cursor)}
-    catch(_){sync={status:'retry_required'}}
-    let data={...result,sync};
-    if(kurashiUtf8Size_(JSON.stringify({ok:true,data}))>800000)
-      data={...result,sync:{status:'range_too_large'}};
-    return kurashiReply_({ok:true,data});
+    if(cursor===undefined)return kurashiReply_({ok:true,data:kurashiDispatchOperation_(user,action,payload,input.operation_id)});
+    return kurashiReply_({ok:true,data:kurashiBundledWrite_(user,action,payload,input.operation_id,cursor)});
+
   } catch (err) {
     return kurashiReply_({ok:false,error:{
       code:err && err.kurashiCode || 'SERVER_ERROR',
       message:err && err.kurashiCode ? err.message : '処理できませんでした'
     }});
   }
+}
+// Request-local only. Do not cache sheet data or lock ownership across requests.
+let kurashiBundle_=null;
+function kurashiBundledWrite_(user,action,payload,id,cursor){
+ const lock=LockService.getScriptLock(),start=Date.now();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
+ const acquired=Date.now(),ctx={depth:0,book:null,sheets:new Map(),schema:null,lastCommit:null};
+ kurashiBundle_=ctx;
+ let saved=null,deltaEnd=null,syncStatus='not_started';
+ try{
+  const result=kurashiDispatchOperation_(user,action,payload,id);
+  saved=Date.now();
+  // The durable commit is already complete. Read failure is not a write rejection.
+  let sync;
+  try{sync=kurashiDelta_(user,cursor)}catch(_){sync={status:'retry_required'}}
+  deltaEnd=Date.now();
+  let data={...result,sync};
+  if(kurashiUtf8Size_(JSON.stringify({ok:true,data}))>800000)
+   data={...result,sync:{status:'range_too_large'}};
+  syncStatus=data.sync.status;
+  return data;
+ }finally{
+  kurashiBundle_=null;
+  kurashiReleaseLock_(lock);
+  // No IDs, product names, request bodies, or other household data.
+  try{console.log('SYNC_WRITE_TIMING '+JSON.stringify({
+   action,lock_ms:acquired-start,save_ms:saved===null?null:saved-acquired,
+   delta_ms:deltaEnd===null?null:deltaEnd-saved,total_ms:Date.now()-start,sync_status:syncStatus
+  }))}catch(_){}
+ }
 }
 function kurashiDispatchOperation_(user,action,payload,operationId){
     if (action === 'item.create' || action === 'item.update')
@@ -152,6 +178,7 @@ function kurashiTemporaryHousehold_() {
 }
 
 function kurashiBook_() {
+  if(kurashiBundle_?.book)return kurashiBundle_.book;
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SPREADSHEET_ID');
   if (!id || id !== props.getProperty('KURASHI_NEW_WORKBOOK_ID'))
@@ -160,15 +187,19 @@ function kurashiBook_() {
   const book=SpreadsheetApp.openById(id);
   if(book.getSheetByName('users')||book.getSheetByName('categories'))
     kurashiFail_('SCHEMA_ERROR','旧シートが残っています');
+  if(kurashiBundle_)kurashiBundle_.book=book;
   return book;
 }
 function kurashiSheet_(name,book,schema=kurashiSchema_()) {
+  const cached=kurashiBundle_?.sheets.get(name);
+  if(cached&&cached.book===book&&cached.schema===schema)return cached.sheet;
   const headers=schema[name],sheet=book.getSheetByName(name);
   if(!headers||!sheet)kurashiFail_('SCHEMA_ERROR','保存先のシート構成が不正です');
   // A schema change is an explicit owner-run migration, never an API side effect.
   if(sheet.getMaxColumns()<headers.length||sheet.getLastColumn()!==headers.length||
      JSON.stringify(sheet.getRange(1,1,1,headers.length).getValues()[0])!==JSON.stringify(headers))
     kurashiFail_('SCHEMA_ERROR','保存先の列構成が不正です');
+  if(kurashiBundle_)kurashiBundle_.sheets.set(name,{book,schema,sheet});
   return sheet;
 }
 // Sheets can coerce ISO date strings into Date cells. Normalize at the storage
@@ -193,12 +224,14 @@ function kurashiCellValue_(table,key,value,book){
 // across recovery's unlock/relock or across separate HTTP requests.
 let kurashiLockedRows_=null;
 function kurashiAcquireLock_(lock){
+  if(kurashiBundle_){kurashiBundle_.depth++;return true}
   if(!lock.tryLock(20000))return false;
   kurashiLockedRows_=new WeakMap();
   kurashiSyncStateCache_=undefined;
   return true;
 }
 function kurashiReleaseLock_(lock){
+  if(kurashiBundle_){if(kurashiBundle_.depth<1)kurashiSyncConflict_();kurashiBundle_.depth--;return}
   kurashiLockedRows_=null;
   try{if(kurashiSyncStateCache_)SpreadsheetApp.flush()}
   finally{kurashiSyncStateCache_=undefined;lock.releaseLock()}
@@ -1290,6 +1323,7 @@ function kurashiCompleteOperation_(book,hid,id,hash,plan,result,entityType,entit
    kurashiJournalRetire_(book,hid,pending,pending.row+1,pending.prepare_end||pending.row);
    kurashiSyncWriteState_({...state,committed_sequence:pending.sequence,committed_operation_id:id,
       journal_last_row:Math.max(pending.prepare_end||pending.row,pending.completion_end||pending.row),pending:null});
+   if(kurashiBundle_&&affected!==null)kurashiBundle_.lastCommit={sequence:pending.sequence,targets:affected,id};
   }
   return result;
 }
@@ -2088,6 +2122,17 @@ function kurashiDecodeTargets_(value){
 function kurashiDeltaLookup_(book,table,column,keys,required=false,withPosition=false){
  const wanted=new Set(keys);
  if(!wanted.size)return [];
+ const cached=kurashiBundle_?kurashiRowCache_(book)?.get(table):null;
+ if(cached){
+  const rows=cached.filter(x=>wanted.has(String(x.value[column]))),seen=new Set();
+  for(const x of rows){
+   const key=String(x.value[column]);
+   if(required&&seen.has(key))kurashiSyncConflict_();
+   seen.add(key);
+  }
+  if(required&&seen.size!==wanted.size)kurashiSyncConflict_();
+  return rows.map(x=>withPosition?{row:x.row,value:{...x.value}}:{...x.value});
+ }
  const schema=kurashiSchema_(),headers=schema[table],col=headers.indexOf(column)+1;
  if(!col)kurashiSyncConflict_();
  const sheet=kurashiSheet_(table,book,schema),n=sheet.getLastRow()-1;
@@ -2192,6 +2237,9 @@ function kurashiDelta_(user,payload,cleanup=false){
 }
 
 function kurashiDeltaTargets_(book,hid,from,to){
+ const last=kurashiBundle_?.lastCommit,state=kurashiSyncStateCache_;
+ if(last&&to===last.sequence&&from===to-1&&state?.committed_sequence===to&&state.committed_operation_id===last.id&&!state.pending)
+  return kurashiDecodeTargets_(last.targets);
  const schema=kurashiSchema_(),headers=schema.change_log,sheet=kurashiSheet_('change_log',book,schema);
  const logs=sheet.getRange(from+2,1,to-from,headers.length).getValues(),targets=[];
  logs.forEach((v,i)=>{

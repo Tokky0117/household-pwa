@@ -37,8 +37,8 @@ function fixture(src,delta=false,rawJournal=false){
    }}
  });
  const properties={getScriptProperties(){return {getProperty(k){bump('property.'+k);return props[k]??(k==='KURASHI_SCHEMA_VERSION'?(delta?'2-sync':'2'):k==='KURASHI_HOUSEHOLD_FLAT_READY'?'yes':k.startsWith('KURASHI_SYNC_')?'':'id')},setProperty(k,v){if(failProperty&&k==='KURASHI_SYNC_CONTROL'&&JSON.parse(v).pending===null){failProperty=false;throw Error('INJECTED_PROPERTY_FAILURE')}props[k]=v}}}};
- const spreadsheet={flush(){assert.equal(locked,true)},openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
- const locks={getScriptLock(){return {tryLock(){if(locked)return false;locked=true;return true},releaseLock(){locked=false}}}};
+ const spreadsheet={flush(){bump('flush');assert.equal(locked,true)},openById(){bump('openById');return {getSheetByName(n){bump('getSheetByName');return db[n]?sheet(n):null},getSpreadsheetTimeZone(){return 'Asia/Tokyo'}}}};
+ const locks={getScriptLock(){return {tryLock(){bump('tryLock');if(locked)return false;locked=true;return true},releaseLock(){bump('releaseLock');locked=false}}}};
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
@@ -412,3 +412,29 @@ console.log('Migration: dry-run, interrupted cutover, blocked writes, resume and
  assert.ok(confirmed.household_items!==initial.household_items);
 }
 console.log('Targeted historical link and status/stock projection reuse passed');
+
+{
+ const f=fixture(api,true),g=f.init().generation_id;
+ const first=f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'bundle-single-lock-seed-01',{generation_id:g,sequence_no:0});
+ assert.equal(first.result.ok,true);
+ assert.equal(first.count.tryLock,1);assert.equal(first.count.releaseLock,1);
+ assert.equal(first.count.openById,2); // pre-lock identity + one locked workbook
+ assert.equal(first.result.data.sync.changes.household_items[0].in_stock,true);
+ assert.equal(first.count['rows.household_items'],1);
+ assert.equal(first.count['rows.change_log']??0,0);
+ const old=f.call('item.update',{household_item_id:'i',version:2,in_stock:false},'bundle-single-lock-other-01',{generation_id:g,sequence_no:0});
+ assert.equal(old.result.ok,true);assert.equal(old.count.tryLock,1);
+ assert.equal(old.result.data.sync.sequence_no,2);
+ assert.equal(old.result.data.sync.changes.household_items[0].in_stock,false);
+ const replay=f.call('item.update',{household_item_id:'i',version:1,in_stock:true},'bundle-single-lock-seed-01',{generation_id:g,sequence_no:0});
+ assert.equal(replay.result.ok,true);assert.equal(replay.result.data.entity.in_stock,true);
+ assert.equal(replay.result.data.sync.changes.household_items[0].in_stock,false);
+ assert.equal(replay.count.tryLock,1);
+ // A failed write must release the real lock and retain the recovery journal.
+ f.fail('household_items');
+ const broken=f.call('item.update',{household_item_id:'i',version:3,in_stock:true},'bundle-single-lock-fail-01',{generation_id:g,sequence_no:2});
+ assert.equal(broken.result.ok,false);assert.equal(broken.count.releaseLock,1);
+ assert.equal(f.call('sync.recover').result.ok,true);
+ assert.equal(f.call('bootstrap').result.data.household_items[0].in_stock,true);
+}
+console.log('Bundled lock, committed cache, stale replay and interruption passed');
