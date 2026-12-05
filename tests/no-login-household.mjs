@@ -3917,7 +3917,9 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
  f.failProductWriteAfter(1);
  assert.equal(sweep().ok,false);
  assert.equal(f.call('bootstrap').error.code,'RECOVERY_REQUIRED');
- assert.equal(f.call('sync.recover').data.recovered,1);
+ const recovered=f.call('sync.recover');
+ assert.equal(recovered.ok,true,JSON.stringify(recovered));
+ assert.equal(recovered.data.recovered,1);
  assert.ok(!present().includes(partialA.product_id)&&!present().includes(partialB.product_id));
  assert.equal(f.call('sync.recover').data.recovered,0);
  // Old clients with a persisted conditional deletion remain recoverable.

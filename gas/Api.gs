@@ -1709,7 +1709,7 @@ function kurashiSweepUnusedProducts_(book,hid,products,unused,sequence){
  const action='product.cleanup_unused',payload={},hash=kurashiDigest_(action,payload);
  for(let start=0;start<unused.length;start+=20){
   const before=unused.slice(start,start+20).map(x=>kurashiPublic_(x.value));
-  const now=new Date().toISOString(),id='cleanup-'+Utilities.getUuid();
+  const now=new Date().toISOString(),id='cleanup-batch-'+Utilities.getUuid();
   const plan={status:'prepared',action,before,
    entities:before.map(row=>({...row,version:Number(row.version)+1,deleted_at:now,updated_at:now})),
    sequence_no:++sequence,updated_at:now};
