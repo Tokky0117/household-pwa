@@ -1,0 +1,237 @@
+name: Publish migrated production v1.0.0 API
+on:
+  push:
+    branches: [release-v1.0.0-preparation]
+    paths: ['.github/workflows/production-v1-api-publish.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+      PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run all regression suites and validate production bundle
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4 jsdom@26.1.0
+          node scripts/test-preview.mjs
+          node tests/production-gas-bundle.mjs
+          node tests/production-v1-release.mjs
+          node tests/production-v1-backup.mjs
+      - name: Prepare approved baseline and authenticate privately
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = 8f69a03cf00ba4d2683d74d1daf2757cad4459fa
+          root="$RUNNER_TEMP/prod-audit"
+          mkdir -p "$root"/{baseline,editor,deployed}
+          git archive 8f69a03cf00ba4d2683d74d1daf2757cad4459fa gas scripts/build-production-gas.mjs | tar -x -C "$root/baseline"
+          node "$root/baseline/scripts/build-production-gas.mjs" "$root/baseline/bundle"
+          node scripts/build-production-gas.mjs "$root/new-bundle"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const auth=process.env.CLASPRC_JSON,url=process.env.PROD_GAS_EXEC_URL||'';
+          if(!auth||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url))throw Error('PRODUCTION_CONFIG_REQUIRED');
+          JSON.parse(auth);
+          fs.writeFileSync(path.join(process.env.HOME,'.clasprc.json'),auth,{mode:0o600});
+          const root=path.join(process.env.RUNNER_TEMP,'prod-audit');
+          for(const folder of ['editor','deployed'])fs.writeFileSync(path.join(root,folder,'.clasp.json'),JSON.stringify({scriptId:'1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn',rootDir:'.'}));
+          NODE
+      - name: Read production editor and pinned deployed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/prod-audit"
+          cd "$root/editor"
+          npx --yes @google/clasp@3 pull > "$root/pull.log" 2>&1 || { echo 'Editor pull failed'; exit 1; }
+          npx --yes @google/clasp@3 list-deployments > "$root/deployments.txt" 2>"$root/list-error.log" || { echo 'Deployment list failed'; exit 1; }
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          const id=process.env.PROD_GAS_EXEC_URL.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/)[1];
+          const lines=fs.readFileSync(root+'/deployments.txt','utf8').split(/\r?\n/).filter(l=>l.includes(id));
+          if(lines.length!==1)throw Error('PRODUCTION_DEPLOYMENT_NOT_UNIQUE');
+          const version=lines[0].match(/@\s*(\d+)\b/)?.[1];
+          if(!version||Number(version)<1)throw Error('DEPLOYMENT_VERSION_NOT_IDENTIFIED');
+          fs.writeFileSync(root+'/version',version);
+          console.log('Existing deployment version: '+version);
+          NODE
+          cd "$root/deployed"
+          npx --yes @google/clasp@3 pull --versionNumber "$(cat "$root/version")" > "$root/version-pull.log" 2>&1 || { echo 'Version pull failed'; exit 1; }
+      - name: Verify source baseline and rollback version
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {execFileSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          const root=process.env.RUNNER_TEMP+'/prod-audit',repo=process.env.GITHUB_WORKSPACE;
+          const git=(args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','ignore']}).trim();
+          const norm=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trim();
+          const read=f=>norm(fs.readFileSync(f,'utf8'));
+          const check=(ok,code)=>{if(!ok)throw Error(code)};
+          const baseline='8f69a03cf00ba4d2683d74d1daf2757cad4459fa';
+          const knownPaths=[...new Set([baseline,'HEAD'].flatMap(ref=>git(['ls-tree','-r','--name-only',ref,'diagnostics','scripts','gas']).split('\n')))].filter(p=>/\.(gs|js)$/.test(p));
+          const knownExtra=(name,actual)=>{
+            const stem=name.replace(/\.(gs|js)$/,'').toLowerCase();
+            const paths=knownPaths.filter(p=>path.basename(p).replace(/\.(gs|js)$/,'').toLowerCase()===stem);
+            // Compare against reviewed main/candidate history; no remote source is logged.
+            for(const p of paths){
+              const refs=[baseline,'HEAD',...git(['log','--format=%H',baseline,'HEAD','--',p]).split('\n')].filter(Boolean);
+              for(const ref of [...new Set(refs)])try{
+                if(norm(git(['show',ref+':'+p]))===actual)return p+'@'+git(['rev-parse','--short',ref]);
+              }catch{}
+            }
+            return null;
+          };
+          const readProject=folder=>{
+            const dir=path.join(root,folder),files=fs.readdirSync(dir).filter(f=>!f.startsWith('.')).sort();
+            const manifest=JSON.parse(read(path.join(dir,'appsscript.json')));
+            check(!manifest.runtimeVersion||manifest.runtimeVersion==='V8','UNEXPECTED_RUNTIME');
+            const selected={},used=new Set(['appsscript.json']),extras={};
+            for(const name of ['Api','Setup']){
+              const matches=files.filter(f=>f===name+'.gs'||f===name+'.js');
+              check(matches.length===1,'MISSING_OR_AMBIGUOUS_'+folder+'_'+name);
+              const actual=read(path.join(dir,matches[0]));
+              check(folder==='editor'?actual===read(path.join(root,'new-bundle',name+'.gs')):['gas','bundle'].some(d=>actual===read(path.join(root,'baseline',d,name+'.gs'))),'UNREVIEWED_SOURCE_'+folder+'_'+name);
+              selected[name]=actual;used.add(matches[0]);
+            }
+            let unknown=0;
+            for(const name of files.filter(f=>!used.has(f))){
+              check(/^[A-Za-z0-9_.-]+\.(gs|js)$/.test(name),'UNEXPECTED_FILE_TYPE');
+              const actual=read(path.join(dir,name)),known=knownExtra(name,actual);
+              const digest=createHash('sha256').update(actual).digest('hex');
+              extras[name]=digest;
+              console.log('SOURCE_INVENTORY '+JSON.stringify({folder,file:name,known:known||'UNMATCHED',digest}));
+              if(!known)unknown++;
+            }
+            console.log('SOURCE_LAYOUT '+JSON.stringify({folder,files:files.length,unmatched:unknown}));
+            return {manifest,selected,extras,unknown};
+          };
+          const editor=readProject('editor'),deployed=readProject('deployed');
+          check(!editor.unknown&&!deployed.unknown,'UNMATCHED_ADDITIONAL_SOURCE_REVIEW_REQUIRED');
+          check(JSON.stringify(editor.manifest)===JSON.stringify(deployed.manifest),'MANIFEST_DIFFERS');
+          // Editor contains reviewed v1 sources, deployed version remains the rollback baseline.
+          const helperName='ProductionV1Backup.js';
+          check(!Object.hasOwn(deployed.extras,helperName),'BACKUP_HELPER_UNEXPECTEDLY_DEPLOYED');
+          const oldHelper=norm(git(['show','5259a510e8acbc1d51059b5b19ababa5573569ec:diagnostics/ProductionV1Backup.gs']));
+          check(editor.extras[helperName]===createHash('sha256').update(oldHelper).digest('hex'),'EDITOR_BACKUP_HELPER_NOT_EXPECTED_PREVIOUS_VERSION');
+          delete editor.extras[helperName];
+          check(JSON.stringify(editor.extras)===JSON.stringify(deployed.extras),'EDITOR_EXTRA_SOURCE_DIFFERS_FROM_DEPLOYED');
+          console.log('PRODUCTION_SOURCE_AND_VERSION_VERIFIED');
+          NODE
+      - name: Confirm owner cutover and update only the existing deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/prod-audit"
+          test "$(cat "$root/version")" = 6
+          curl --fail --silent --location --max-time 90 --header 'Content-Type: text/plain;charset=utf-8' --data '{"action":"bootstrap","payload":{},"client_schema_version":2,"schema_version":2}' "$PROD_GAS_EXEC_URL" > "$root/pre-cutover-response.json"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const x=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/prod-audit/pre-cutover-response.json','utf8'));
+          if(x.ok!==false||x.error?.code!=='SCHEMA_CUTOVER_REQUIRED')throw Error('OLD_API_DID_NOT_CONFIRM_PHYSICAL_CUTOVER');
+          console.log('Old API correctly rejects migrated physical schema');
+          NODE
+          cd "$root/editor"
+          target="$(node -e 'process.stdout.write(process.env.PROD_GAS_EXEC_URL.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/)[1])')"
+          npx --yes @google/clasp@3 update-deployment "$target" > "$root/update.log" 2>&1 || { echo 'Existing deployment update failed'; exit 1; }
+          npx --yes @google/clasp@3 list-deployments > "$root/deployments-after.txt" 2>"$root/list-after-error.log"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          const id=process.env.PROD_GAS_EXEC_URL.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/)[1];
+          const list=f=>fs.readFileSync(root+'/'+f,'utf8').split(/\r?\n/).filter(Boolean);
+          const before=list('deployments.txt'),after=list('deployments-after.txt');
+          const found=after.filter(l=>l.includes(id));
+          const version=found[0]?.match(/@\s*(\d+)\b/)?.[1];
+          if(found.length!==1||!version||Number(version)<=6)throw Error('DEPLOYMENT_VERSION_NOT_ADVANCED');
+          if(JSON.stringify(before.filter(l=>!l.includes(id)).sort())!==JSON.stringify(after.filter(l=>!l.includes(id)).sort()))throw Error('OTHER_DEPLOYMENTS_CHANGED');
+          fs.writeFileSync(root+'/published-version',version);
+          console.log('Production deployment updated to version '+version);
+          NODE
+          mkdir "$root/published"
+          cp .clasp.json "$root/published/"
+          cd "$root/published"
+          npx --yes @google/clasp@3 pull --versionNumber "$(cat "$root/published-version")" > "$root/published-pull.log" 2>&1
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
+          const norm=s=>s.replace(/\r\n/g,'\n').trim();
+          const expected=list(root+'/editor');
+          if(JSON.stringify(list('.'))!==JSON.stringify(expected))throw Error('PUBLISHED_FILE_SET_MISMATCH');
+          for(const f of expected)if(norm(fs.readFileSync(f,'utf8'))!==norm(fs.readFileSync(path.join(root,'editor',f),'utf8')))throw Error('PUBLISHED_SOURCE_MISMATCH:'+f);
+          console.log('Published GAS version matches all staged sources');
+          NODE
+      - name: Verify actual paged snapshot and incremental sync without data writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          const generation='eb66de7a-e602-471c-9b90-d2859585fb87',sequence=139;
+          const expected={retail_chains:2,household_items:35,products:21,receipt_name_mappings:26,records:4,record_items:42};
+          function check(ok,code){if(!ok)throw Error(code)}
+          function request(action,payload={},extra={}){
+            const body=JSON.stringify({action,payload,client_schema_version:2,schema_version:2,...extra});
+            let result;
+            try{
+              const raw=execFileSync('curl',['--fail','--silent','--location','--max-time','90','--header','Content-Type: text/plain;charset=utf-8','--data',body,process.env.PROD_GAS_EXEC_URL],{encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','ignore']});
+              result=JSON.parse(raw);
+            }catch{throw Error('REQUEST_OR_JSON_FAILED:'+action)}
+            return result;
+          }
+          function data(action,payload={},extra={}){
+            const x=request(action,payload,extra);
+            check(x.ok===true,'API_FAILED:'+action+':'+String(x.error?.code||'UNKNOWN'));
+            return x.data;
+          }
+          const m=data('bootstrap',{}, {snapshot_protocol:1});
+          check(m.status==='snapshot_manifest'&&m.schema_version===2&&m.household_flat_ready===true&&m.generation_id===generation&&m.sequence_no===sequence&&m.delta_floor===sequence,'SNAPSHOT_MANIFEST_MISMATCH');
+          check(Object.keys(m.bounds).sort().join(',')===Object.keys(expected).sort().join(','),'SNAPSHOT_TABLES_MISMATCH');
+          for(const [table,n] of Object.entries(expected)){
+            check(m.bounds[table]===n+1,'PHYSICAL_ROW_COUNT_MISMATCH:'+table);
+            let row=2,received=0;
+            while(row<=m.bounds[table]){
+              const p=data('sync.snapshot.page',{table,generation_id:generation,sequence_no:sequence,next_row:row,end_row:m.bounds[table]});
+              check(p.status==='snapshot_page'&&p.table===table&&p.sequence_no===sequence&&p.generation_id===generation&&p.household_id===m.household_id&&p.offset===row&&Array.isArray(p.entries)&&p.entries.length>0&&p.next_offset===row+p.entries.length&&p.next_offset<=n+2&&p.done===(p.next_offset===n+2),'SNAPSHOT_PAGE_INVALID:'+table);
+              if(table==='products')check(p.entries.every(x=>!Object.hasOwn(x,'cleanup_after')),'INTERNAL_METADATA_EXPOSED');
+              received+=p.entries.length;row=p.next_offset;
+            }
+            check(received===n,'SNAPSHOT_COUNT_MISMATCH:'+table);
+          }
+          const d=data('sync.delta',{generation_id:generation,sequence_no:sequence});
+          check(d.status==='delta'&&d.sequence_no===sequence&&d.from_sequence===sequence&&d.generation_id===generation&&Object.keys(d.changes).length===0&&Object.keys(d.deleted).length===0&&d.replace_record_items.length===0,'UNCHANGED_DELTA_INVALID');
+          const reset=data('sync.delta',{generation_id:generation,sequence_no:sequence-1});
+          check(reset.status==='reset_required'&&reset.sequence_no===sequence,'PRE_MIGRATION_CURSOR_NOT_RESET');
+          const page=data('sync.delta.page',{generation_id:generation,sequence_no:sequence,head:sequence,window_from:sequence,offset:0});
+          check(page.status==='delta_page'&&page.sequence_no===sequence&&page.window_to===sequence&&page.done===true&&page.entries.length===0,'EMPTY_DELTA_PAGE_INVALID');
+          const old=data('bootstrap');
+          check(old.schema_version===2&&old.sequence_no===sequence&&old.household_id===m.household_id&&Object.keys(expected).every(k=>Array.isArray(old[k])),'LEGACY_V2_COMPATIBILITY_FAILED');
+          const obsolete=request('bootstrap',{}, {client_schema_version:1});
+          check(obsolete.ok===false&&obsolete.error?.code==='SCHEMA_CLIENT_UPDATE_REQUIRED','LEGACY_V1_GUARD_FAILED');
+          const after=data('bootstrap',{}, {snapshot_protocol:1});
+          check(after.sequence_no===sequence&&after.generation_id===generation,'READ_ONLY_SEQUENCE_CHANGED');
+          console.log('PRODUCTION_V1_API_VERIFIED: all six snapshot tables, delta, delta paging, reset, v2 compatibility, sequence 139 unchanged');
+          NODE
+      - name: Remove temporary source and credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/prod-audit" "$HOME/.clasprc.json"
