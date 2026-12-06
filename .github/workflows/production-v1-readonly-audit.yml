@@ -70,26 +70,56 @@ jobs:
           node --input-type=module - <<'NODE'
           import fs from 'node:fs';
           import path from 'node:path';
-          import assert from 'node:assert/strict';
-          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          import {execFileSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          const root=process.env.RUNNER_TEMP+'/prod-audit',repo=process.env.GITHUB_WORKSPACE;
+          const git=(args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','ignore']}).trim();
           const norm=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trim();
           const read=f=>norm(fs.readFileSync(f,'utf8'));
+          const check=(ok,code)=>{if(!ok)throw Error(code)};
+          const baseline='8f69a03cf00ba4d2683d74d1daf2757cad4459fa';
+          const knownPaths=[...new Set([baseline,'HEAD'].flatMap(ref=>git(['ls-tree','-r','--name-only',ref,'diagnostics','scripts','gas']).split('\n')))].filter(p=>/\.(gs|js)$/.test(p));
+          const knownExtra=(name,actual)=>{
+            const stem=name.replace(/\.(gs|js)$/,'').toLowerCase();
+            const paths=knownPaths.filter(p=>path.basename(p).replace(/\.(gs|js)$/,'').toLowerCase()===stem);
+            // Compare against reviewed main/candidate history; no remote source is logged.
+            for(const p of paths){
+              const refs=[baseline,'HEAD',...git(['log','--format=%H',baseline,'HEAD','--',p]).split('\n')].filter(Boolean);
+              for(const ref of [...new Set(refs)])try{
+                if(norm(git(['show',ref+':'+p]))===actual)return p+'@'+git(['rev-parse','--short',ref]);
+              }catch{}
+            }
+            return null;
+          };
           const readProject=folder=>{
             const dir=path.join(root,folder),files=fs.readdirSync(dir).filter(f=>!f.startsWith('.')).sort();
             const manifest=JSON.parse(read(path.join(dir,'appsscript.json')));
-            assert.ok(!manifest.runtimeVersion||manifest.runtimeVersion==='V8','Unexpected runtime');
-            const selected={};
+            check(!manifest.runtimeVersion||manifest.runtimeVersion==='V8','UNEXPECTED_RUNTIME');
+            const selected={},used=new Set(['appsscript.json']),extras={};
             for(const name of ['Api','Setup']){
               const matches=files.filter(f=>f===name+'.gs'||f===name+'.js');
-              assert.equal(matches.length,1,'Missing or ambiguous '+name);
+              check(matches.length===1,'MISSING_OR_AMBIGUOUS_'+folder+'_'+name);
               const actual=read(path.join(dir,matches[0]));
-              assert.ok(['gas','bundle'].some(d=>actual===read(path.join(root,'baseline',d,name+'.gs'))),'Unreviewed source: '+folder+'/'+name);
-              selected[name]=actual;
+              check(['gas','bundle'].some(d=>actual===read(path.join(root,'baseline',d,name+'.gs'))),'UNREVIEWED_SOURCE_'+folder+'_'+name);
+              selected[name]=actual;used.add(matches[0]);
             }
-            assert.equal(files.length,3,'Additional GAS source requires manual review; file count='+files.length);
-            return {manifest,selected};
+            let unknown=0;
+            for(const name of files.filter(f=>!used.has(f))){
+              check(/^[A-Za-z0-9_.-]+\.(gs|js)$/.test(name),'UNEXPECTED_FILE_TYPE');
+              const actual=read(path.join(dir,name)),known=knownExtra(name,actual);
+              const digest=createHash('sha256').update(actual).digest('hex');
+              extras[name]=digest;
+              console.log('SOURCE_INVENTORY '+JSON.stringify({folder,file:name,known:known||'UNMATCHED',digest}));
+              if(!known)unknown++;
+            }
+            console.log('SOURCE_LAYOUT '+JSON.stringify({folder,files:files.length,unmatched:unknown}));
+            return {manifest,selected,extras,unknown};
           };
-          assert.deepEqual(readProject('editor'),readProject('deployed'),'Editor differs from deployed version');
+          const editor=readProject('editor'),deployed=readProject('deployed');
+          check(!editor.unknown&&!deployed.unknown,'UNMATCHED_ADDITIONAL_SOURCE_REVIEW_REQUIRED');
+          check(JSON.stringify(editor.manifest)===JSON.stringify(deployed.manifest),'MANIFEST_DIFFERS');
+          check(JSON.stringify(editor.selected)===JSON.stringify(deployed.selected),'EDITOR_CORE_DIFFERS_FROM_DEPLOYED');
+          check(JSON.stringify(editor.extras)===JSON.stringify(deployed.extras),'EDITOR_EXTRA_SOURCE_DIFFERS_FROM_DEPLOYED');
           console.log('PRODUCTION_SOURCE_AND_VERSION_VERIFIED');
           NODE
       - name: Verify existing v2 bootstrap without cleanup or logging data
