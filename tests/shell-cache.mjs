@@ -35,7 +35,8 @@ async function test(source,html){
  await lifecycle('install');assert.equal(skipped,true);await lifecycle('activate');
  assert.ok(claimed);assert.equal(stores.has(prefix+'old'),false);assert.equal(stores.has(other),true);
  const assets=[...html.matchAll(/(?:src|href)="([^"]+\?v=[^"]+)"/g)].map(m=>m[1]);
- assert.equal(assets.length,8);
+ assert.equal(assets.length,9);
+ assert.ok(assets.includes('input-validation.js?v='+revision),'Shared validator is part of the offline shell');
  for(const path of assets){
   assert.ok(path.endsWith('?v='+revision));
   assert.equal((await event(scope+path)).name,'installed:'+scope+path);

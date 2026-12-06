@@ -37,12 +37,7 @@ jobs:
           cp gas/Setup.gs "$RUNNER_TEMP/Setup.js"
           node --check "$RUNNER_TEMP/Api.js"
           node --check "$RUNNER_TEMP/Setup.js"
-          node tests/no-login-household.mjs
-          node tests/v99-household-first.mjs
-          node tests/trial-sheet-schema-cutover.mjs
-          node tests/schema-v2.mjs
-          node tests/bootstrap-performance.mjs
-          node tests/write-performance.mjs
+          node scripts/test-preview.mjs
       - name: Prepare temporary credentials and target
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}

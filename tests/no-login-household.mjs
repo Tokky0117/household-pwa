@@ -117,6 +117,20 @@ const v2ProductPayload={name:'商品Ａ',package_quantity:100,package_unit:'g',h
 const v2Product=v2.call('product.create',v2ProductPayload,'op-v2-product-create-123456').data.entity;
 assert.equal(Object.hasOwn(v2Product,'normalized_name'),false);
 assert.equal(v2.call('product.create',{...v2ProductPayload,name:'商品a'},'op-v2-product-duplicate-123').error.code,'DUPLICATE');
+// Product rule version travels outside the immutable operation payload.
+{
+ const strictFixture=fixture(api,2),fields={client_schema_version:2,schema_version:2,product_validation_version:1};
+ const legacy={name:'ＭＩＬＫ',package_quantity:1000,package_unit:'mL',household_item_id:null};
+ const first=strictFixture.call('product.create',legacy,'op-strict-first-123456789','',fields);
+ assert.equal(first.ok,true);
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'milk',package_quantity:1,package_unit:'L'},'op-strict-dupe-123456789','',fields).error.code,'DUPLICATE');
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'large',package_quantity:100001},'op-strict-max-123456789','',fields).error.code,'BAD_REQUEST');
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'precision',package_quantity:1.0001},'op-strict-precision-123456789','',fields).error.code,'BAD_REQUEST');
+ const old={...legacy,name:'large',package_quantity:100001};
+ const oldResult=strictFixture.call('product.create',old,'op-legacy-large-123456789');
+ assert.equal(oldResult.ok,true,'Previously queued requests retain the old acceptance range');
+ assert.equal(strictFixture.call('product.create',old,'op-legacy-large-123456789','',fields).data.entity.product_id,oldResult.data.entity.product_id,'Completed immutable operations replay before new validation');
+}
 const v2Store=v2.call('store.create',{name:'店舗Ａ'},'op-v2-store-create-12345678').data.entity;
 assert.equal(Object.hasOwn(v2Store,'normalized_name'),false);
 assert.equal(v2.call('store.rename',{chain_id:v2Store.chain_id,name:'店舗B',previous_name:'店舗Ａ'},'op-v2-store-rename-12345678').ok,true);
@@ -246,7 +260,7 @@ const mockFetch=async(url,options)=>{
  assert.match(url,/^https:\/\/script\.google\.com\/macros\/s\//);
  const req=JSON.parse(options.body);sent.push(req);
  if(!online)throw Error('SIMULATED_OFFLINE');
- const response=temp.call(req.action,req.payload,req.operation_id,req.id_token);
+ const response=temp.call(req.action,req.payload,req.operation_id,req.id_token,{client_schema_version:2,schema_version:2,...(req.product_validation_version===1?{product_validation_version:1}:{})});
  if(loseOneWriteResponse&&['item.update','item.reorder','product.reorder','record.create'].includes(req.action)){
   loseOneWriteResponse=false;
   throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT');
@@ -980,12 +994,20 @@ let productSession=appSession();
 await waitFor(()=>productSession.window.KurashiLive.state().loaded,
  'product queue ready');
 online=false;
+const beforeInvalid=productSession.window.KurashiLive.state().queued;
+await assert.rejects(productSession.window.KurashiLive.save('item.create',{name:'+洗剤'}),/日用品名/);
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'<商品>',package_quantity:null,package_unit:null,household_item_id:null}),/商品名/);
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'容量不正',package_quantity:100001,package_unit:'g',household_item_id:null}),/内容量/);
+assert.equal(productSession.window.KurashiLive.state().queued,beforeInvalid,'Invalid input must not become a durable queued operation');
 const localItem=await productSession.window.KurashiLive.save('item.create',
  {name:'仮ID商品用日用品'});
 const localProduct=await productSession.window.KurashiLive.save('product.create',
  {name:'テスト商品',package_quantity:3,package_unit:'本',
  household_item_id:localItem.household_item_id});
 assert.match(localProduct.product_id,/^local-/);
+const beforeDuplicate=productSession.window.KurashiLive.state().queued;
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'テスト商品',package_quantity:3,package_unit:'本',household_item_id:null}),/同じ商品/);
+assert.equal(productSession.window.KurashiLive.state().queued,beforeDuplicate);
 const localEdited=await productSession.window.KurashiLive.save('product.update',
  {product_id:localProduct.product_id,name:'テスト商品改',
  package_quantity:4,package_unit:'本',version:1});

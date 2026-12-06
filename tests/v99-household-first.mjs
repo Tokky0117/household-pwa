@@ -533,7 +533,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 // previous handling and a confirmation cannot silently bypass an exact match.
 {
  const calls=[],ctx=vm.createContext({
-  items:[{id:'a',name:'牛乳'},{id:'b',name:'おいしい牛乳'},{id:'c',name:'ぎゅうにゅう'},{id:'d',name:'牛乳2',hidden:true},{id:'e',name:'別物'}],
+  window:{},items:[{id:'a',name:'牛乳'},{id:'b',name:'おいしい牛乳'},{id:'c',name:'ぎゅうにゅう'},{id:'d',name:'牛乳2',hidden:true},{id:'e',name:'別物'}],
   norm:v=>String(v).trim(),itemLabel:i=>i.name,
   SEARCH_THRESHOLD:.85,scanVariantKey:v=>v,
   nameSearchMatch:(a,b)=>({rate:a===b||a==='牛乳'&&b==='ぎゅうにゅう'||a==='ぎゅうにゅう'&&b==='牛乳'?1:0,partial:a.includes(b)}),
@@ -544,10 +544,12 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   commitItem:(...args)=>calls.push(['commit',...args])
  });
  const from=app.indexOf('function similarHouseholdNames('),to=app.indexOf('let scrollToId=',from);
+ vm.runInContext(inputCode,ctx);
  vm.runInContext(app.slice(from,to),ctx);
  const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'牛乳','b')),['ぎゅうにゅう']);
  assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'特選牛乳')),['牛乳']);
+ ctx.saveItem('+洗剤');assert.equal(calls.pop(),'invalid');
  ctx.saveItem('牛乳');assert.deepEqual(calls.pop(),['duplicate','a',false]);
  ctx.saveItem('牛乳2');assert.deepEqual(calls.pop(),['duplicate','d',true]);
  ctx.saveItem('特選牛乳');assert.equal(calls.pop(),'dialog');assert.match(ctx.dialog.message,/牛乳/);
