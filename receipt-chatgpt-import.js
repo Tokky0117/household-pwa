@@ -33,13 +33,7 @@ function validate(raw){
     !Array.isArray(raw.items)||raw.items.length<1||raw.items.length>100)
   throw Error('INVALID_RECEIPT_FORMAT');
  for(const key of rootFields)if(!(key in raw))throw Error('REQUIRED_FIELD_MISSING');
- if(raw.purchaseDate!==null){
-  if(typeof raw.purchaseDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(raw.purchaseDate))
-   throw Error('DATE_INVALID');
-  const d=new Date(raw.purchaseDate+'T00:00:00Z');
-  if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==raw.purchaseDate||
-     d.getUTCFullYear()<2000||d.getUTCFullYear()>2100)throw Error('DATE_INVALID');
- }
+ if(raw.purchaseDate!==null&&!root.KurashiInputValidation.validDate(raw.purchaseDate))throw Error('DATE_INVALID');
  const storeName=cleanText(raw.storeName,80,{optional:true});
  if(!['included','excluded','unknown'].includes(raw.taxBasis)||
     !optionalInteger(raw.taxTotal)||!optionalInteger(raw.receiptTotal)||
@@ -264,13 +258,7 @@ function parseChatGptOcrRebuildJson(source){
   throw Error('INVALID_REBUILD_FORMAT');
  let date=null;
  if(raw.receiptDate!==null){
-  if(typeof raw.receiptDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(raw.receiptDate))
-   throw Error('REBUILD_DATE_INVALID');
-  const parsed=new Date(raw.receiptDate+'T00:00:00Z');
-  if(!Number.isFinite(parsed.getTime())||
-     parsed.toISOString().slice(0,10)!==raw.receiptDate||
-     parsed.getUTCFullYear()<2000||parsed.getUTCFullYear()>2100)
-   throw Error('REBUILD_DATE_INVALID');
+  if(!root.KurashiInputValidation.validDate(raw.receiptDate))throw Error('REBUILD_DATE_INVALID');
   date=raw.receiptDate;
  }
  const storeName=raw.storeName===undefined?null:cleanText(raw.storeName,80,{optional:true});

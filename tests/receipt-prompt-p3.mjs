@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const source=['receipt-validation.js','receipt-review-model.js','receipt-chatgpt-import.js']
+const source=['input-validation.js','receipt-validation.js','receipt-review-model.js','receipt-chatgpt-import.js']
  .map(x=>readFileSync(new URL('../'+x,import.meta.url),'utf8')).join('\n');
 const {review,imports}=vm.runInNewContext(source+
  ';({review:KurashiReceiptReview,imports:KurashiReceiptImport})');

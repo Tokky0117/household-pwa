@@ -7,6 +7,7 @@ import {IDBFactory,IDBKeyRange} from 'fake-indexeddb';
 const setup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
 const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
+const inputCode=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
 const packageCode=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const validator=readFileSync(new URL('../receipt-validation.js',import.meta.url),'utf8');
@@ -262,7 +263,8 @@ function appSession(idbFactory=factory,fetcher=mockFetch){
  dom.window.fetch=fetcher;dom.window.scrollTo=()=>{};
  dom.window.HTMLElement.prototype.scrollIntoView=()=>{}; // supported by iOS Safari, absent in jsdom
  dom.window.console=console;
- dom.window.eval(packageCode);
+ dom.window.eval(inputCode);
+  dom.window.eval(packageCode);
  dom.window.eval(client);
  dom.window.eval(validator);
  dom.window.eval(reviewModel);

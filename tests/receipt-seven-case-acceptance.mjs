@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const code=['receipt-validation.js','receipt-review-model.js',
+const code=['input-validation.js','receipt-validation.js','receipt-review-model.js',
  'receipt-chatgpt-import.js','receipt-amounts.js']
  .map(path=>readFileSync(new URL('../'+path,import.meta.url),'utf8')).join('\n');
 const {review,imports,amounts}=vm.runInNewContext(code+

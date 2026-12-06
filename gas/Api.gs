@@ -83,8 +83,8 @@ function doPost(e) {
       if(Object.keys(payload).length||input.operation_id)kurashiFail_('BAD_REQUEST','復旧要求が不正です');
       return kurashiReply_({ok:true,data:kurashiRecoverPrepared_(user)});
     }
-    if(cursor===undefined)return kurashiReply_({ok:true,data:kurashiDispatchOperation_(user,action,payload,input.operation_id)});
-    return kurashiReply_({ok:true,data:kurashiBundledWrite_(user,action,payload,input.operation_id,cursor)});
+    if(cursor===undefined)return kurashiReply_({ok:true,data:kurashiDispatchOperation_(user,action,payload,input.operation_id,input.product_validation_version===1)});
+    return kurashiReply_({ok:true,data:kurashiBundledWrite_(user,action,payload,input.operation_id,cursor,input.product_validation_version===1)});
 
   } catch (err) {
     return kurashiReply_({ok:false,error:{
@@ -95,14 +95,14 @@ function doPost(e) {
 }
 // Request-local only. Do not cache sheet data or lock ownership across requests.
 let kurashiBundle_=null;
-function kurashiBundledWrite_(user,action,payload,id,cursor){
+function kurashiBundledWrite_(user,action,payload,id,cursor,strictProduct=false){
  const lock=LockService.getScriptLock(),start=Date.now();
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','保存が混み合っています');
  const acquired=Date.now(),ctx={depth:0,book:null,sheets:new Map(),schema:null,lastCommit:null};
  kurashiBundle_=ctx;
  let saved=null,deltaEnd=null,syncStatus='not_started';
  try{
-  const result=kurashiDispatchOperation_(user,action,payload,id);
+  const result=kurashiDispatchOperation_(user,action,payload,id,strictProduct);
   saved=Date.now();
   // The durable commit is already complete. Read failure is not a write rejection.
   let sync;
@@ -123,13 +123,13 @@ function kurashiBundledWrite_(user,action,payload,id,cursor){
   }))}catch(_){}
  }
 }
-function kurashiDispatchOperation_(user,action,payload,operationId){
+function kurashiDispatchOperation_(user,action,payload,operationId,strictProduct=false){
     if (action === 'item.create' || action === 'item.update')
       return kurashiSaveItem_(user,action,payload,operationId);
     if (action === 'item.reorder')
       return kurashiReorderItems_(user,payload,operationId);
     if (action === 'product.create' || action === 'product.update')
-      return kurashiSaveProduct_(user,action,payload,operationId);
+      return kurashiSaveProduct_(user,action,payload,operationId,strictProduct);
     // Accept durable requests from older clients; new clients send only
     // an idle bootstrap flag. Batch operations are created inside GAS.
     if (action === 'product.delete_unused')
@@ -885,12 +885,13 @@ function kurashiReorderItems_(user,payload,operationId){
 function kurashiSameProduct_(a,b){
   return kurashiSameSchemaRow_('products',a,b);
 }
-function kurashiProductFields_(payload){
+function kurashiProductFields_(payload,strictProduct=false){
   const name=kurashiName_(payload.name);
   const qty=payload.package_quantity,unit=payload.package_unit;
   if((qty===null)!==(unit===null)||
     (qty!==null&&(!Number.isFinite(qty)||typeof qty!=='number'||qty<=0))||
-    (unit!==null&&!['個','本','枚','g','kg','mL','L'].includes(unit)))
+    (unit!==null&&!['個','本','枚','g','kg','mL','L'].includes(unit))||
+    (strictProduct&&qty!==null&&(qty>100000||Math.round(qty*1000)!==qty*1000)))
     kurashiFail_('BAD_REQUEST','内容量と単位を確認してください');
   return {name,
     package_quantity:qty===null?'':qty,package_unit:unit===null?'':unit};
@@ -906,7 +907,20 @@ function kurashiProductGroup_(groupId,hid,book){
     kurashiFail_('NOT_FOUND','登録先の日用品が見つかりません');
   return groupId;
 }
-function kurashiSaveProduct_(user,action,payload,operationId){
+// Only newly created operations opt into the stricter product rules. Old queued
+// requests, prepared journals and their hashes are never rewritten.
+function kurashiDuplicateProductFields_(a,b,strictProduct=false){
+ if(kurashiNormalize_(a.name)!==kurashiNormalize_(b.name))return false;
+ if(!strictProduct)return String(a.package_quantity||'')===String(b.package_quantity||'')&&
+  String(a.package_unit||'')===String(b.package_unit||'');
+ const missing=x=>(x.package_quantity==null||x.package_quantity==='')&&(x.package_unit==null||x.package_unit==='');
+ if(missing(a)||missing(b))return missing(a)&&missing(b);
+ const units={'個':['個',1],'本':['本',1],'枚':['枚',1],g:['g',1],kg:['g',1000],mL:['mL',1],L:['mL',1000]};
+ const x=units[a.package_unit],y=units[b.package_unit],q=Number(a.package_quantity),v=Number(b.package_quantity);
+ return Object.prototype.hasOwnProperty.call(units,a.package_unit)&&Object.prototype.hasOwnProperty.call(units,b.package_unit)&&
+  x[0]===y[0]&&Number.isFinite(q)&&q>0&&Number.isFinite(v)&&v>0&&Math.abs(q*x[1]-v*y[1])<1e-8;
+}
+function kurashiSaveProduct_(user,action,payload,operationId,strictProduct=false){
   if(typeof operationId!=='string'||!/^[A-Za-z0-9_-]{16,110}$/.test(operationId))
     kurashiFail_('BAD_REQUEST','保存操作IDが不正です');
   const creating=action==='product.create',keys=Object.keys(payload).sort().join(',');
@@ -933,11 +947,9 @@ function kurashiSaveProduct_(user,action,payload,operationId){
       const now=new Date().toISOString();
       let entity,before=null;
       if(creating){
-        const fields=kurashiProductFields_(payload);
+        const fields=kurashiProductFields_(payload,strictProduct);
         const group=kurashiProductGroup_(payload.household_item_id,hid,book);
-        if(scoped.some(x=>kurashiNormalize_(x.value.name)===kurashiNormalize_(fields.name)&&
-           String(x.value.package_quantity||'')===String(fields.package_quantity||'')&&
-           String(x.value.package_unit||'')===String(fields.package_unit||'')))
+        if(scoped.some(x=>kurashiDuplicateProductFields_(x.value,fields,strictProduct)))
           kurashiFail_('DUPLICATE','同じ商品・内容量が既にあります');
         const order=Math.max(0,...scoped.filter(x=>
           String(x.value.household_item_id)===group)
@@ -957,11 +969,9 @@ function kurashiSaveProduct_(user,action,payload,operationId){
         before=kurashiPublic_(match[0].value);
         entity={...before};
         if(keys===editKeys){
-          const fields=kurashiProductFields_(payload);
+          const fields=kurashiProductFields_(payload,strictProduct);
           if(scoped.some(x=>String(x.value.product_id)!==productId&&
-             kurashiNormalize_(x.value.name)===kurashiNormalize_(fields.name)&&
-             String(x.value.package_quantity||'')===String(fields.package_quantity||'')&&
-             String(x.value.package_unit||'')===String(fields.package_unit||'')))
+             kurashiDuplicateProductFields_(x.value,fields,strictProduct)))
             kurashiFail_('DUPLICATE','同じ商品・内容量が既にあります');
           Object.assign(entity,fields);
         }else{

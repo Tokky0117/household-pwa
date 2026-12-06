@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const inputScript=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
 const packageScript=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
 const validatorScript=readFileSync(new URL('../receipt-validation.js',import.meta.url),'utf8');
@@ -25,6 +26,7 @@ const doc={
 };
 const ctx={document:doc,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
  navigator:{},window:{addEventListener(){},scrollTo(){},scrollY:0,KurashiReceiptValidation:validator,KurashiReceiptReview:review},crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,clearTimeout(){} };
+vm.runInNewContext(inputScript,ctx);
 vm.runInNewContext(packageScript,ctx);
 vm.runInNewContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
@@ -855,7 +857,7 @@ assert.ok(source.includes("import('./ocr-engine/engine.js')"),
  'PaddleOCR runtime loads lazily, after explicit scan');
 
 const importer=readFileSync(new URL('../receipt-chatgpt-import.js',import.meta.url),'utf8');
-const imports=vm.runInNewContext(importer+';KurashiReceiptImport');
+const imports=vm.runInNewContext(inputScript+'\n'+importer+';KurashiReceiptImport');
 const aiPackageJson=JSON.stringify({version:'kurashi-receipt-assist-1',
  items:[{rowId:'photo-line-1',ocrName:'ワカメ80g×3袋',quantity:1,amount:580,
   productSuggestion:{existingName:null,newName:'ワカメ80g×3袋',

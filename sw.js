@@ -1,6 +1,6 @@
-const CACHE='household-ui-v99-shell-48';
+const CACHE='household-ui-v99-shell-49';
 const SHELL_REVISION='source-shell-v1';
-const ASSETS=['./','./index.html','./styles.css','./app.js','./live-client.js','./receipt-validation.js','./receipt-review-model.js','./receipt-chatgpt-import.js','./product-package.js','./japanese-reading.js','./THIRD_PARTY_NOTICES.md','./manifest.webmanifest','./icon.svg'];
+const ASSETS=['./','./index.html','./styles.css','./app.js','./live-client.js','./input-validation.js','./receipt-validation.js','./receipt-review-model.js','./receipt-chatgpt-import.js','./product-package.js','./japanese-reading.js','./THIRD_PARTY_NOTICES.md','./manifest.webmanifest','./icon.svg'];
 // The deployment stamps the same revision into HTML and this worker. Never
 // serve another release's JS/CSS or cache HTML fetched by a different release.
 const scope=new URL(self.registration.scope);

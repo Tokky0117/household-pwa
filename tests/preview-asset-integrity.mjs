@@ -43,7 +43,7 @@ for(const base of [site,...readdirSync(previewDir,{withFileTypes:true})
  if(revision){
   assert.match(revision,/^[a-f0-9]{12}$/,'unstamped release identifier: '+base);
   const versioned=[...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))\?v=([^"]+)"/g)];
-  assert.equal(versioned.length,8,'shell asset count: '+base);
+  assert.equal(versioned.length,html.includes('input-validation.js')?9:8,'shell asset count: '+base);
   for(const [,file,v] of versioned){
    assert.equal(v,revision,'HTML and worker revision mismatch: '+base+'/'+file);
    assert.ok(sw.includes("'./"+file+"'"),'missing shell precache: '+file);

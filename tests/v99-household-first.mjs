@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
+const inputCode=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
+const packageCode=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
@@ -284,41 +286,46 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  console.log('Unified saved-line picker lifecycle: OK');
 }
 
-// Product registration helper parity, including intentionally different legacy
-// validation policies, missing capacity and self-exclusion on edit.
+// Shared validation and equivalent-capacity duplicate policy, with legacy
+// server compatibility and unchanged product payloads.
 {
- const norm=value=>String(value).normalize('NFKC').toLowerCase().trim();
- const ctx=vm.createContext({norm});
+ const ctx=vm.createContext({window:{}});
+ vm.runInContext(inputCode+'\n'+packageCode,ctx);
+ const validation=ctx.window.KurashiInputValidation,pack=ctx.window.KurashiProductPackage;
+ ctx.norm=validation.nameKey;
  const from=app.indexOf('function validProductName('),to=app.indexOf('function submitScanProduct(',from);
  assert.ok(from>=0&&to>from);
  vm.runInContext(app.slice(from,to),ctx);
- for(const name of ['', '牛乳', 'a'.repeat(80), 'a'.repeat(81), '=milk','+milk','@milk','-milk','<milk>','a\u0000b','a\u007fb']){
-  assert.equal(ctx.validProductName(name),!!name&&name.length<=80);
-  assert.equal(ctx.validProductName(name,{limit:false}),!!name);
-  assert.equal(ctx.validProductName(name,{strict:true}),!!name&&name.length<=80&&!/^[=+@\-]/.test(name)&&!/[\x00-\x1f\x7f<>]/.test(name));
- }
- const rows=[
-  {id:'a',name:'MILK',packageQuantity:1,packageUnit:'L'},
-  {id:'b',name:'milk',packageQuantity:null,packageUnit:null},
-  {id:'c',name:'milk'},
-  {id:'d',name:'other',packageQuantity:1,packageUnit:'L'}
- ];
- for(const products of [rows,rows.slice(0,1),rows.slice(1,2),rows.slice(2,3),[]])
- for(const name of ['milk','ＭＩＬＫ','other','none'])
- for(const pack of [{quantity:null,unit:null},{quantity:1,unit:'L'},{quantity:1000,unit:'mL'}])
- for(const exclude of [false,true])
- for(const excludeId of [undefined,'a','b','c'])
- for(const strictCapacity of [false,true]){
-  const expected=products.some(p=>(!exclude||p.id!==excludeId)&&norm(p.name)===norm(name)&&
-    (strictCapacity?p.packageQuantity:p.packageQuantity??null)===pack.quantity&&
-    (strictCapacity?p.packageUnit:p.packageUnit??null)===pack.unit);
-  assert.equal(ctx.hasDuplicateProduct(products,name,pack,{exclude,excludeId,strictCapacity}),expected);
- }
+ for(const name of ['牛乳','a'.repeat(80),' Milk '])assert.equal(ctx.validProductName(name),true);
+ for(const name of ['', ' ', 'a'.repeat(81), '=milk','+milk','@milk','-milk','<milk>','a\u0000b','a\u007fb'])assert.equal(ctx.validProductName(name),false);
+ assert.equal(validation.validText('',{max:120,allowEmpty:true}),true);
+ assert.equal(validation.validText('a'.repeat(121),{max:120}),false);
+ assert.equal(validation.validDate('2024-02-29'),true);
+ for(const date of ['2026-02-29','1999-12-31','2101-01-01','2026-04-31','2026-2-01'])assert.equal(validation.validDate(date),false);
+ assert.equal(validation.nameKey(' ＭＩＬＫ　　茶 '),'milk 茶');
+ assert.equal(pack.valid(100000,'g'),true);
+ assert.equal(pack.valid(100001,'g'),false);
+ assert.equal(pack.valid(1.0001,'g'),false);
+ assert.equal(pack.convert(1,'kg','g'),1000);
+ assert.equal(pack.convert(1,'L','g'),null);
+ const rows=[{id:'a',name:'ＭＩＬＫ',packageQuantity:1,packageUnit:'L'},{id:'b',name:'milk',packageQuantity:null,packageUnit:null},{id:'c',name:'milk'}];
+ assert.equal(ctx.hasDuplicateProduct(rows,' milk ',{quantity:1000,unit:'mL'}),true);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:1000,unit:'mL'},{exclude:true,excludeId:'a'}),false);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:null,unit:null}),true);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:2,unit:'L'}),false);
+ assert.equal(ctx.sameProductFields(rows[0],'milk',{quantity:1000,unit:'mL'}),true);
+ const gasCtx=vm.createContext({});
+ vm.runInContext(gas,gasCtx);
+ const g1={name:'ＭＩＬＫ',package_quantity:1,package_unit:'L'},g2={name:' milk ',package_quantity:1000,package_unit:'mL'};
+ assert.equal(gasCtx.kurashiDuplicateProductFields_(g1,g2,true),true);
+ assert.equal(gasCtx.kurashiDuplicateProductFields_(g1,g2,false),false);
+ assert.throws(()=>gasCtx.kurashiProductFields_({...g1,package_quantity:100001},true),e=>e.kurashiCode==='BAD_REQUEST');
+ assert.equal(gasCtx.kurashiProductFields_({...g1,package_quantity:100001},false).package_quantity,100001);
  const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:null,unit:null})),{household_item_id:null,name:'milk',package_quantity:null,package_unit:null});
  assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},null,'h1')),{household_item_id:'h1',name:'milk',package_quantity:1,package_unit:'L'});
- assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3},'h1')),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
- console.log('Product registration helpers preserve validation, duplicate and payload policies: OK');
+ assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3})),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
+ console.log('Shared input validation, equivalent capacity, and legacy compatibility: OK');
 }
 
 // Shared dropdown selection must preserve the differences between automatic
@@ -643,6 +650,8 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const context=vm.createContext({window:{KurashiProductPackage:{infer:()=>({quantity:100,unit:'g'})}},
   confirmedProductId:id=>id,project:doc=>({products:[existing,...doc.queue.map(op=>({product_id:op.clientId,name:op.name}))]}),
   makeProductOperation:(action,payload,doc)=>({kind:'product-create',clientId:'local-'+doc.queue.length,...payload})});
+ vm.runInContext(inputCode,context);
+ context.storeNameKey=context.window.KurashiInputValidation.nameKey;
  vm.runInContext(live.slice(live.indexOf('function prepareManualRecordProducts('),live.indexOf('function makeRecordDraft(')),context);
  const input={record_type:'receipt',manual_products:true,items:[{product_name:'牛乳',quantity:1,line_total_tax_included:200},{product_name:'新商品100g',quantity:2,line_total_tax_included:300},{product_name:'新商品100g',quantity:1,line_total_tax_included:150}]};
  const prepared=context.prepareManualRecordProducts(input,doc);
@@ -663,7 +672,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const start=live.indexOf(' async function request(action,'),end=live.indexOf(' // If another device has left a prepared operation',start);
  assert.ok(start>=0&&end>start);
  const code=live.slice(start,end);
- async function transport(responses,action='bootstrap',payload={},id=null,cursor=null){
+ async function transport(responses,action='bootstrap',payload={},id=null,cursor=null,validationVersion=null){
   const calls=[];
   const ctx=vm.createContext({ENDPOINT:endpoint,uid:()=>'unique-retry',AbortController,
    setTimeout,clearTimeout,fetch:async(url,options)=>{
@@ -673,7 +682,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
     return {ok:true,text:async()=>JSON.stringify(result)};
    }});
   vm.runInContext(code,ctx);
-  return {calls,result:ctx.request(action,payload,id,cursor)};
+  return {calls,result:ctx.request(action,payload,id,cursor,validationVersion)};
  }
  const rejection={ok:false,error:{code:'POST_ONLY',message:'POSTのみ利用できます'}};
  const success={ok:true,data:{status:'ready'}};
@@ -688,6 +697,11 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal((await write.result).status,'ready');
  assert.equal(write.calls[0].body,write.calls[1].body);
  assert.equal(JSON.parse(write.calls[1].body).operation_id,'op-unchanged');
+ assert.equal(JSON.parse(write.calls[1].body).product_validation_version,undefined);
+ const newProduct=await transport([rejection,success],'product.create',{name:'商品'},'op-new-product',null,1);
+ await newProduct.result;
+ assert.equal(newProduct.calls[0].body,newProduct.calls[1].body);
+ assert.equal(JSON.parse(newProduct.calls[1].body).product_validation_version,1);
  assert.equal(JSON.parse(write.calls[1].body).sync_cursor.sequence_no,8);
  const failed=await transport([rejection,rejection]);
  await assert.rejects(failed.result,e=>e.code==='POST_ONLY');

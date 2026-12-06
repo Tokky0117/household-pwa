@@ -3,7 +3,7 @@ name: Deploy v99 trial GAS only
 on:
   push:
     branches: [preview-v99-household-first]
-    paths: ['gas/Api.gs', 'gas/Setup.gs', 'diagnostics/SchemaV2.gs', '.github/workflows/gas-stage-v99.yml', 'tests/no-login-household.mjs', 'tests/schema-v2.mjs']
+    paths: ['gas/Api.gs', 'gas/Setup.gs', 'diagnostics/SchemaV2.gs', 'diagnostics/SchemaAudit.gs', '.github/workflows/gas-stage-v99.yml']
   workflow_dispatch:
 
 permissions:

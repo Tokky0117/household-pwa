@@ -236,7 +236,7 @@
   try{const a=JSON.parse(value||'[]');if(Array.isArray(a))return a;}catch(_){}
   return String(value||'').split(/[,、\n]/).filter(Boolean);
  }
- const storeNameKey=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+ const storeNameKey=window.KurashiInputValidation.nameKey;
  function project(doc=workspace){
   if(!doc.base)return null;
   const snap={...doc.base,household_items:doc.base.household_items.map(i=>({...i})),
@@ -249,7 +249,7 @@
   const receiptAlias=(chainId,raw,itemId)=>{
    const name=String(raw||'').trim();
    if(!name)return '';
-   const normalized=name.normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+   const normalized=storeNameKey(name);
    const existing=snap.receipt_name_mappings.find(a=>a.chain_id===chainId&&a.normalized_receipt_name===normalized);
    if(existing)return existing.receipt_name_id;
    const receiptNameId='local-receipt-alias-'+itemId;
@@ -514,7 +514,7 @@
   await boot();if(!workspace.base)await load();
   if(!workspace.base)throw Error('読み取り補正の保存には同期が必要です');
   const household=workspace.base.household_id;
-  const norm=v=>String(v||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+  const norm=storeNameKey;
   const clean=[];
   for(const c of corrections||[]){
    if(!c||typeof c.chainId!=='string'||!c.chainId||
@@ -693,9 +693,9 @@
   })().catch(e=>{error=e.message||'端末保存領域を開けません';notify();throw e});
   return bootPromise;
  }
- async function request(action,payload={},id=null,cursor=null){
+ async function request(action,payload={},id=null,cursor=null,validationVersion=null){
   const body=JSON.stringify({action,payload,client_schema_version:2,schema_version:2,
-      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{}),...(action==='bootstrap'?{snapshot_protocol:1}:{})});
+      ...(id?{operation_id:id}:{}),...(validationVersion===1?{product_validation_version:1}:{}),...(cursor?{sync_cursor:cursor}:{}),...(action==='bootstrap'?{snapshot_protocol:1}:{})});
   try{return await postRequest(ENDPOINT,body)}
   catch(e){
    if(e.code!=='POST_ONLY')throw e;
@@ -734,8 +734,8 @@
  // If another device has left a prepared operation, ask the server to
  // complete that exact journal entry, then repeat the original request once.
  // Never discard a queued operation because the recovery endpoint failed.
- async function requestWithRecovery(action,payload={},id=null,cursor=null){
-  try{return await request(action,payload,id,cursor)}
+ async function requestWithRecovery(action,payload={},id=null,cursor=null,validationVersion=null){
+  try{return await request(action,payload,id,cursor,validationVersion)}
   catch(e){
    if(e.code!=='RECOVERY_REQUIRED')throw e;
    try{
@@ -746,7 +746,7 @@
     failure.code=cause.code==='RECOVERY_CONFLICT'?'RECOVERY_CONFLICT':'RECOVERY_REQUIRED';
     throw failure;
    }
-   return request(action,payload,id,cursor);
+   return request(action,payload,id,cursor,validationVersion);
   }
  }
  const deltaTables={household_items:'household_item_id',products:'product_id',retail_chains:'chain_id',
@@ -925,14 +925,15 @@
   finally{if(refreshPromise===task)refreshPromise=null;notify()}
  }
  function productFields(payload){
-  const name=String(payload.name||'').trim(),qty=payload.package_quantity,
-   unit=payload.package_unit;
-  if(!name||name.length>80||/^[=+@\-]/.test(name)||
-     (qty===null)!==(unit===null)||
-     (qty!==null&&(!Number.isFinite(qty)||typeof qty!=='number'||qty<=0))||
-     (unit!==null&&!['個','本','枚','g','kg','mL','L'].includes(unit)))
+  const name=typeof payload.name==='string'?payload.name.trim():'',qty=payload.package_quantity,unit=payload.package_unit;
+  if(!window.KurashiInputValidation.validName(name)||
+     !((qty===null&&unit===null)||window.KurashiProductPackage.valid(qty,unit)))
    throw Error('商品名・内容量・単位を確認してください');
   return {name,quantity:qty,unit};
+ }
+ function duplicateProductFields(product,fields){
+  return !product.deleted_at&&storeNameKey(product.name)===storeNameKey(fields.name)&&
+   window.KurashiProductPackage.sameCapacity({quantity:product.package_quantity,unit:product.package_unit},fields);
  }
  function makeProductOperation(action,payload,doc){
   const snap=project(doc),products=snap?.products||[];
@@ -949,12 +950,10 @@
     groupId=resolveGroupId(payload.household_item_id);
    if(groupId!==null&&!snap.household_items.some(i=>i.household_item_id===groupId&&!i.deleted_at))
     throw Error('登録先の日用品が見つかりません');
-   if(products.some(p=>p.name.normalize('NFKC')===fields.name.normalize('NFKC')&&
-     Number(p.package_quantity||0)===Number(fields.quantity||0)&&
-     (p.package_unit||null)===fields.unit))
+   if(products.some(p=>duplicateProductFields(p,fields)))
     throw Error('同じ商品・内容量が既にあります');
    return {id:operationId(),kind:'product-create',clientId:'local-'+uid(),
-    groupId,...fields,retries:0};
+    groupId,...fields,validationVersion:1,retries:0};
   }
   if(action!=='product.update')throw Error('UNSUPPORTED');
   const targetId=String(payload.product_id||''),
@@ -968,11 +967,9 @@
   }
   const fields=productFields(payload);
   if(products.some(p=>p.product_id!==targetId&&
-    p.name.normalize('NFKC')===fields.name.normalize('NFKC')&&
-    Number(p.package_quantity||0)===Number(fields.quantity||0)&&
-    (p.package_unit||null)===fields.unit))
+    duplicateProductFields(p,fields)))
    throw Error('同じ商品・内容量が既にあります');
-  return {id:operationId(),kind:'product-edit',targetId,...fields,retries:0};
+  return {id:operationId(),kind:'product-edit',targetId,...fields,validationVersion:1,retries:0};
  }
  function makeOperation(action,payload,doc){
   if(action==='store.delete'){
@@ -982,7 +979,7 @@
   }
   if(action==='store.rename'){
    const name=String(payload.name||'').trim(),chainId=String(payload.chain_id||'');
-   if(!name||name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))throw Error('店舗名を確認してください');
+   if(!window.KurashiInputValidation.validName(name))throw Error('店舗名を確認してください');
    const chains=project(doc)?.retail_chains||[],store=chains.find(c=>c.chain_id===chainId);
    if(!store||store.deleted_at)throw Error('店舗が見つかりません');
    if(store.canonical_name!==payload.previous_name)throw Error('店舗名が変更されています');
@@ -992,7 +989,7 @@
   }
   if(action==='item.create'){
     const name=String(payload.name||'').trim();
-    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    if(!window.KurashiInputValidation.validName(name))throw Error('日用品名を確認してください');
     if(project(doc)?.household_items.some(i=>!i.deleted_at&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
     return {id:operationId(),kind:'create',clientId:'local-'+uid(),name,retries:0};
    }
@@ -1008,7 +1005,7 @@
    return {id:operationId(),kind:'hide',targetId,hidden:!!payload.is_hidden,retries:0};
   if(typeof payload.name==='string'){
     const name=payload.name.trim();
-    if(!name||name.length>80)throw Error('日用品名を確認してください');
+    if(!window.KurashiInputValidation.validName(name))throw Error('日用品名を確認してください');
     if(project(doc)?.household_items.some(i=>!i.deleted_at&&i.household_item_id!==targetId&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
     return {id:operationId(),kind:'edit',targetId,name,retries:0};
    }
@@ -1043,12 +1040,12 @@
   if(!input.manual_products)return input;
   if(input.record_type!=='receipt'||!Array.isArray(input.items)||!input.items.length||input.items.length>100)
    throw Error('明細を確認してください');
-  const key=name=>String(name||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+  const key=storeNameKey;
   const lines=input.items.map(line=>{
    let id=confirmedProductId(line.linked_product_id??null);
    if(!id){
     const name=String(line.product_name||'').trim();
-    if(!name||name.length>80||/^[=+@\-]/.test(name)||/[\x00-\x1f\x7f<>]/.test(name))
+    if(!window.KurashiInputValidation.validName(name))
      throw Error('商品名を確認してください');
     const exact=project(doc).products.filter(p=>!p.deleted_at&&key(p.name)===key(name));
     if(exact.length>1)throw Error('同じ名前の商品があります。候補から選択してください。');
@@ -1066,14 +1063,8 @@
  }
  function makeRecordDraft(input,doc,chainId,retainedChainId=null){
   const snap=project(doc),kind=input.record_type,date=input.record_date;
-  if(!['receipt','price_tag'].includes(kind)||
-     typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))
+  if(!['receipt','price_tag'].includes(kind)||!window.KurashiInputValidation.validDate(date))
    throw Error('記録の種類と日付を確認してください');
-  const [yy,mm,dd]=date.split('-').map(Number);
-  const dt=new Date(Date.UTC(yy,mm-1,dd));
-  if(yy<2000||yy>2100||dt.getUTCFullYear()!==yy||
-     dt.getUTCMonth()+1!==mm||dt.getUTCDate()!==dd)
-   throw Error('日付を確認してください');
   if(!snap.retail_chains.some(x=>x.chain_id===chainId&&(!x.deleted_at||chainId===retainedChainId)))
    throw Error('チェーンを確認してください');
   const raw=input.items;
@@ -1089,14 +1080,12 @@
    if((packageQuantity===null)!==(packageUnit===null)||packageQuantity!==null&&
       (!suggested||!window.KurashiProductPackage?.valid(packageQuantity,packageUnit)))
     throw Error('内容量候補を確認してください');
-   if(suggested.length>120||/^[=+@\-]/.test(suggested)||
-      /[\x00-\x1f\x7f<>]/.test(suggested)||
+   if(!window.KurashiInputValidation.validText(suggested,{max:120,allowEmpty:true})||
       (suggested&&!['','existing','new'].includes(suggestionKind))||
       (!suggested&&suggestionKind))throw Error('商品名候補を確認してください');
    if(line.non_ocr_name!==undefined&&(!confirmed||rawName))throw Error('写真確認名と読み取り名を同時に保存できません');
-   if(confirmed.length>120||/^[=+@\-]/.test(confirmed)||/[\x00-\x1f\x7f<>]/.test(confirmed))throw Error('写真で確認した明細名を確認してください');
-   if(rawName.length>120||/^[=+@\-]/.test(rawName)||
-      /[\x00-\x1f\x7f<>]/.test(rawName))
+   if(!window.KurashiInputValidation.validText(confirmed,{max:120,allowEmpty:true}))throw Error('写真で確認した明細名を確認してください');
+   if(!window.KurashiInputValidation.validText(rawName,{max:120,allowEmpty:true}))
     throw Error('明細の商品名を確認してください');
    if(productId!==null&&!snap.products.some(p=>p.product_id===productId&&!p.deleted_at))
     throw Error('商品が見つかりません');
@@ -1115,21 +1104,15 @@
  async function learnStoreAlias({chain_id,raw_alias}){
   await boot();if(!workspace.base)await load();
   const alias=String(raw_alias||'').trim(),chainId=String(chain_id||'');
-  if(!alias||alias.length>80||/^[=+@\-]/.test(alias)||
-     /[\x00-\x1f\x7f<>]/.test(alias)||!chainId)return false;
-  const normalize=v=>String(v||'').normalize('NFKC').trim()
-   .replace(/\s+/g,' ').toLocaleLowerCase('ja');
+  if(!window.KurashiInputValidation.validName(alias)||!chainId)return false;
+  const normalize=storeNameKey;
   let changed=false;
   await modify(doc=>{
    const snap=project(doc),store=snap?.retail_chains.find(x=>x.chain_id===chainId);
    if(!store)throw Error('登録先のチェーンが見つかりません');
    if(store.deleted_at)return doc;
    if(normalize(store.canonical_name)===normalize(alias))return doc;
-   const getAliases=value=>{
-    try{const rows=JSON.parse(value||'[]');if(Array.isArray(rows))return rows}
-    catch(_){}
-    return String(value||'').split(/[,、\n]/).filter(Boolean);
-   };
+   const getAliases=storeAliases;
    const current=getAliases(store.aliases);
    if(current.some(x=>normalize(x)===normalize(alias)))return doc;
    if(snap.retail_chains.some(x=>!x.deleted_at&&x.chain_id!==chainId&&(
@@ -1149,7 +1132,7 @@
    const snap=project(doc);
    if(!snap?.retail_chains.some(c=>c.chain_id===chain_id))
     throw Error('別名のチェーンがありません');
-   const normal=s=>String(s||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja');
+   const normal=storeNameKey;
    const queued=new Set();
    for(const line of items||[]){
     if(!line.raw_name)continue;
@@ -1157,8 +1140,7 @@
      line.auto_match_product_id??line.linked_product_id??null);
     if(productId&&!snap.products.some(x=>x.product_id===productId&&!x.deleted_at))continue;
     const alias=String(line.raw_name).trim();
-    if(!alias||alias.length>120||/^[=+@\-]/.test(alias)||
-       /[\x00-\x1f\x7f<>]/.test(alias))continue;
+    if(!window.KurashiInputValidation.validText(alias,{max:120}))continue;
     const key=chain_id+'|'+normal(alias);
     if(queued.has(key))continue;
     queued.add(key);
@@ -1252,11 +1234,8 @@
  }
  // Never use an AI name as evidence for linking without a user's explicit
  // confirmation. This pure preflight is reused by the confirmation UI and queue.
- const receiptProductKey=name=>String(name||'').normalize('NFKC').trim()
-  .replace(/\s+/g,' ').toLocaleLowerCase('ja');
- const validReceiptProductName=name=>typeof name==='string'&&name.trim().length>0&&
-  name.trim().length<=80&&!/^[=+@\-]/.test(name.trim())&&
-  !/[\x00-\x1f\x7f<>]/.test(name);
+ const receiptProductKey=storeNameKey;
+ const validReceiptProductName=name=>window.KurashiInputValidation.validName(name);
  const receiptLooseKey=name=>receiptProductKey(name).replace(/[\s\p{P}\p{S}]/gu,'');
  function planBulkReceipt(doc,receiptId){
   const snap=project(doc);
@@ -1320,7 +1299,7 @@
    const key=receiptProductKey(name);
    const existing=snap.products.filter(p=>!p.deleted_at);
    if(existing.some(p=>(receiptProductKey(p.name)===key||
-      receiptLooseKey(p.name)===receiptLooseKey(name))&&String(p.package_quantity||'')===String(packageValue?.quantity||'')&&String(p.package_unit||'')===String(packageValue?.unit||'')))
+      receiptLooseKey(p.name)===receiptLooseKey(name))&&window.KurashiProductPackage.sameCapacity({quantity:p.package_quantity,unit:p.package_unit},packageValue)))
     throw Error('同じ名前または類似した商品があります。登録済みの商品から選択してください');
    const amount=packageValue?.quantity??null,unit=packageValue?.unit??null;
    const create=makeProductOperation('product.create',{
@@ -1400,8 +1379,7 @@
    const adding=input.chain_id==='__new__';
    let chainId=input.chain_id;
    if(adding){
-    if(!chainName||chainName.length>80||/^[=+@\-]/.test(chainName)||
-      /[\x00-\x1f\x7f<>]/.test(chainName))
+    if(!window.KurashiInputValidation.validName(chainName))
      throw Error('新しいチェーン名を確認してください');
     if(project(doc).retail_chains.some(x=>!x.deleted_at&&[x.canonical_name,...storeAliases(x.aliases)].some(name=>storeNameKey(name)===storeNameKey(chainName))))
      throw Error('登録済みチェーンがあります。選択して使用してください');
@@ -2022,7 +2000,7 @@
      if(pendingDiscardReviewActive)return;
      const prior=workspace.base;
      reconciled=false;
-     const result=await requestWithRecovery(plan.action,plan.payload,plan.operationId,syncCursor(prior));
+     const result=await requestWithRecovery(plan.action,plan.payload,plan.operationId,syncCursor(prior),op.validationVersion);
      reconciled=await acknowledge(op,plan,result,prior);
      error='';failureCount=0;retryMs=3000;
     }catch(e){
