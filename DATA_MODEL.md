@@ -1,7 +1,7 @@
 # くらしストック｜現行データモデル
 
 2026-12-06更新。試作 v0.99.71のコードに基づく（物理スキーマ変更なし）。列順の正本は [gas/Setup.gs](gas/Setup.gs)。現行機能は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、同期詳細は [OPERATION_QUEUE.md](OPERATION_QUEUE.md)。
-物理スキーマ2は9シート76列、2-syncは同じ9シート78列。APIのschema_versionは両者とも2。試作は移行済みとの実施記録。本番は旧2を前提とするが、実Sheetは移行前に確認する。
+物理スキーマ2は9シート76列、2-syncは同じ9シート78列。APIのschema_versionは両者とも2。本番・試作ともに2-syncへ移行済み。現行テーブル以外の旧アーカイブは保存し、同期処理の対象にしない。
 
 ## 1. 物理スキーマ（2-sync）
 

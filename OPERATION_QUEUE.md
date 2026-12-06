@@ -1,6 +1,6 @@
 # くらしストック｜操作キューと差分同期の現行設計
 
-2026-12-06更新。基準：試作v0.99.71。現行の同期設計のみを記す。旧設計は末尾の履歴リンクを参照。要件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、物理スキーマは [DATA_MODEL.md](DATA_MODEL.md)。
+2026-12-06更新。基準：本番v1.0.0／試作v0.99.71。現行の同期設計のみを記す。旧設計は末尾の履歴リンクを参照。要件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、物理スキーマは [DATA_MODEL.md](DATA_MODEL.md)。
 
 ## 現行の責務
 - Google Sheetsは共有正本。GASはロック、version、操作ID、要求ハッシュ、prepared/確定済みジャーナル、連番の整合、復旧を管理する。

@@ -1,6 +1,6 @@
 # くらしストック｜現行要件・試作仕様
 
-更新：2026-12-06。基準：試作 v0.99.71（保守・文書整理、機能変更なし）。本番 main のソースは v0.99.47（8f69a03cf00ba4d2683d74d1daf2757cad4459fa）。本番には未反映。
+更新：2026-12-06。基準：本番 v1.0.0／試作 v0.99.71。本番固有設定を維持して統合。実際の配信確認・実機受入はリリース記録と残課題を参照。
 - 試作：`preview-v99-household-first` ／ https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/
 - 本番：`main` ／ https://tokky0117.github.io/household-pwa/
 - 本書を機能・運用要件の正本とする。コードで確認した実装、実機受入、本番移行実績を区別する。旧仕様はGit履歴（直前版3959c83a5c622818d89e9ef384ceb1afb1bc3414）、[画面別UI仕様](SCREEN_UI_SPEC.md)、[整理履歴](CODE_MAINTENANCE_AUDIT.md)で参照し、現行の要件として復活させない。
@@ -52,7 +52,7 @@
 - 容量・規格を用いた同点順位と短い名称の扱いには、過去の検討記録と実装の差が残る可能性がある。仕様追加は今回の整理では行わない。
 
 ## 6. データ・同期
-- 基準は [DATA_MODEL.md](DATA_MODEL.md)、`gas/Setup.gs`。API契約のschema_versionは2、物理スキーマは9シート76列の2、差分同期対応の2-syncは9シート78列。試作は2-syncへの移行済みとの実施記録。本番の実データ・プロパティは移行前に再確認する。
+- 基準は [DATA_MODEL.md](DATA_MODEL.md)、`gas/Setup.gs`。API契約のschema_versionは2、物理スキーマは9シート76列の2、差分同期対応の2-syncは9シート78列。本番・試作ともに2-syncへ移行済み。過去の本番アーカイブは現行9シートと区別して保存する。
 - Sheetsは共有正本。端末のIndexedDBに操作を確定保存してからUIへ反映。未送信操作を正本に重ねる。操作ID・同一内容再送・version競合検出・中断復旧を維持。
 - 初回・世代変更等では全体取得、通常はgeneration_idとsequence_noによる差分取得。変更なしならデータ再取得・再保存を省略。書き込みと差分取得を同一要求・ロックにまとめる。大きな応答はページ分割しUTF-8バイト上限を守る。
 - 端末の確定データはエンティティ別保存。キュー、確定データ、ID対応、同期位置を同じトランザクションで更新。既存端末データを破棄せず自動移行する。詳細は [OPERATION_QUEUE.md](OPERATION_QUEUE.md)。

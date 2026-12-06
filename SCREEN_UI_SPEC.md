@@ -1,6 +1,6 @@
 # くらしストック｜現行画面別UI仕様
 
-2026-12-06更新。基準：試作v0.99.71。機能・判定条件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、共通部品・寸法・色・操作は [UI_GUIDELINES.md](UI_GUIDELINES.md) を正本とする。本書は画面ごとの構成・導線・固有の表示を規定する。
+2026-12-06更新。基準：本番v1.0.0／試作v0.99.71。機能・判定条件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、共通部品・寸法・色・操作は [UI_GUIDELINES.md](UI_GUIDELINES.md) を正本とする。本書は画面ごとの構成・導線・固有の表示を規定する。
 
 ## 1. ナビゲーション
 下部3タブは日用品、明細、設定。詳細・編集は共通ヘッダーの戻る操作で元画面へ戻る。画面遷移とモーダルのスクロール保持は共通制御を使う。家計簿・独立在庫タブ・独立価格タブは設けない。
