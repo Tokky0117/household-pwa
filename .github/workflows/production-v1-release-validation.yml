@@ -1,0 +1,25 @@
+name: Validate production v1.0.0 candidate (no deployment)
+on:
+  push:
+    branches: [release-v1.0.0-preparation]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install regression dependencies
+        run: npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4 jsdom@26.1.0
+      - name: Run all 21 regression suites
+        run: node scripts/test-preview.mjs
+      - name: Validate production GAS bundle
+        if: always()
+        run: node tests/production-gas-bundle.mjs
+      - name: Validate production candidate contract
+        if: always()
+        run: node tests/production-v1-release.mjs

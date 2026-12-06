@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const inputScript=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
 const packageScript=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const css=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
 const validatorScript=readFileSync(new URL('../receipt-validation.js',import.meta.url),'utf8');
@@ -24,22 +25,33 @@ const doc={
  body:{append(){}}
 };
 const ctx={document:doc,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
- navigator:{},window:{scrollTo(){},scrollY:0,KurashiReceiptValidation:validator,KurashiReceiptReview:review},crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0};
+ navigator:{},window:{addEventListener(){},scrollTo(){},scrollY:0,KurashiReceiptValidation:validator,KurashiReceiptReview:review},crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,clearTimeout(){} };
+vm.runInNewContext(inputScript,ctx);
 vm.runInNewContext(packageScript,ctx);
+vm.runInNewContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
+// Fixture-only preview records are not a production save route. Seed the same
+// in-memory preview collection to exercise actual price/history rendering.
 const ui=vm.runInNewContext(source+`
+function seedPreviewRecord(input){
+ const record_id=id(),date=input.date;
+ previewRecords.records.push({record_id,household_id:'preview-only',record_type:input.type,chain_id:input.chainId,record_date:date,version:1,deleted_at:null});
+ previewRecords.record_items.push({record_item_id:id(),record_id,line_order:1,receipt_name_id:input.receiptNameId||'',non_ocr_name:input.rawName||'',linked_product_id:input.productId||null,quantity:input.quantity,line_total_tax_included:input.amount,product_name_candidate:input.candidate||'',version:1,deleted_at:null});
+ return record_id;
+}
+
 ({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
  setProductGroup,reorderProducts,registeredProducts,convertQuantity,setOpenSwipe,storePickerChoices,scrollNewItemIfOffscreen,
  getItems(){return items},setItems(v){items=v},orderedItemIds,
- chainMinima,priceCandidates,standardizedMinima,savePreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
+ chainMinima,priceCandidates,standardizedMinima,seedPreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
  demoRecords,demoRecordItems,allPreviewRecords,allPreviewItems,
- setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setMode(v){priceScope=v},setDock(v){shopExpanded=v},
+ setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setDock(v){shopExpanded=v},
  setPeriod(v){period=v},setQty(v){compareQuantity=v},setUnit(v){compareUnit=v},
  createManualRecord,scanDate,
-  detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
+  savedReceiptProductState,aliasNameFor,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
  setScanDraft(v){scanDraft=v},setScanAiChanges(v){scanAiChanges=v},setScanPhotos(v){scanPhotos=v},setScanState({busy=false,status='',error='',failed=false}){scanBusy=busy;scanStatus=status;scanError=error;scanReadFailed=failed},setScanProductRow(v){scanProductRow=v},setScanExistingQuery(v){scanExistingQuery=v},setOcrLearning(v){ocrLearning=v},getScanDraft(){return scanDraft},
  getCompare(){return [compareQuantity,compareUnit]},getSwipe(){return openSwipeId},
- getPeriod(){return period},getListHelpOpen(){return listHelpOpen},listHelpView,readListHelpOpen,catalogue:()=>catalogue})
+ getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,showSyncStatus,needsSyncAttention,receiptProductCandidates,searchSimilarity,catalogue:()=>catalogue})
 `,ctx,{filename:'app.js'});
 
 function ruleBody(selector){
@@ -101,14 +113,18 @@ assert.ok(photoPageControls.some(body=>body.includes('min-height:var(--ui-touch-
 assert.ok(css.includes('--ui-touch-size: 44px'),
  'touch token is 44px');
 const deleteToolStyles=ruleBody('.scan-item-tool');
-assert.ok(deleteToolStyles.some(body=>body.includes('font-size:var(--ui-action-font-size)')),
+assert.ok(deleteToolStyles.every(body=>!/font-(size|weight):/.test(body))&&
+ ruleBody('.tertiary').some(body=>body.includes('font-size:var(--ui-action-font-size)')),
  'receipt card edit actions inherit shared tertiary typography');
 
-assert.ok(source.includes('class="detail-candidate-origin" role="img" aria-label="生成AIによる候補"')&&
- source.includes("<span>商品名候補：${esc(line.product_name_candidate)}")&&
- !source.includes('<span>生成AIの商品名候補：'),'Saved receipt AI attribution uses an icon, not a text label');
+assert.ok(source.includes('class="scan-candidate-mark" role="img" aria-label="生成AIによる候補"')&&
+ source.includes('receiptStatePrimary(state)')&&source.includes('receiptStatePrimary(state,changed)'),
+ 'Saved and draft receipt AI attribution share a single name renderer');
 assert.ok(source.includes("label:'候補をまとめて登録（'")&&source.includes("icon:'sparkles'"),
  'Bulk product candidate registration uses the shared sparkle icon');
+assert.ok(ruleBody('.scan-candidate-mark').some(body=>body.includes('color:var(--ui-ai-action)')),'AI candidate mark uses shared AI green');
+assert.ok(ruleBody('.scan-review-item .scan-review-primary').some(body=>body.includes('font-size:var(--ui-value-font-size)')&&body.includes('font-weight:400')),'Unconfirmed candidate name uses regular weight');
+assert.ok(ruleBody('.scan-review-item .scan-review-primary.scan-matched-product').some(body=>body.includes('font-weight:700')),'Confirmed product name alone uses bold weight');
 assert.ok(!css.includes('grid-template-areas:"name value" "name date"'),'Obsolete two-row price CSS removed');
 assert.ok(ui.listView().includes('data-stock=')&&ui.listView().includes('data-list-edit='),'Stock and swipe list preserved');
 // v0.89.7: OCR-only rule-based normalization. No word/product dictionary,
@@ -221,36 +237,19 @@ assert.ok(masterListing.includes('class="ui-search"')&&
  masterListing.includes('data-search-clear="master-product-query"')&&
  masterListing.includes('aria-label="商品名・日用品名で検索"'),
  'Master search reuses the shared searchable input with accessible label and clear');
-assert.ok(masterListing.includes('class="tertiary master-product-add-action"')&&
- masterListing.includes('data-act="masterProductNew"'),
- 'Master add action uses common tertiary button and retains its event');
-assert.ok(masterListing.indexOf('id="master-product-query"')<
- masterListing.indexOf('data-act="masterProductNew"')&&
- masterListing.indexOf('data-act="masterProductNew"')<
- masterListing.indexOf('id="master-product-results"'),
- 'Master creation is above product cards, reachable without long scrolling');
+assert.ok(!masterListing.includes('data-act="masterProductNew"'),'Standalone master creation is removed');
 assert.ok(masterListing.includes('data-act="masterProductEdit"')&&
  masterListing.includes('class="catalogue-candidate panel"'),
  'Existing editable master product cards remain intact');
 assert.ok(source.includes("'master-product-query':{set:v=>{masterQuery=v}")&&
  !source.includes("if(e.target.id==='master-product-query')"),
  'Master search updates through shared IME-aware handler rather than duplicate path');
-assert.ok(css.includes('.master-product-add-action{')&&
- css.includes('.master-product-add-action svg{'),
- 'Master add button has layout-only CSS and uses shared button colors');
-
-ui.setMasterProductId(null);ui.setPage('masterProductNew');
-const masterNewEditor=ui.masterProductEditorView();
-assert.ok(masterNewEditor.includes('product-registration-sheet')&&!masterNewEditor.includes('name="group"'),'Optional household setup is separate');
-assert.ok(!masterNewEditor.includes('class="ui-select"')&&
- !masterNewEditor.includes('data-act="masterProductUnlink"'),
- 'Master editor never creates a separate unlink button or long dropdown');
 ui.setMasterProductId('p-milk-1');ui.setPage('masterProductEdit');
 const masterEditPage=ui.masterProductEditorView();
 assert.ok(masterEditPage.includes('おいしい牛乳')&&!masterEditPage.includes('name="group"')&&ui.masterProductRows().includes('data-act="receiptHouseholdLink"'),'Household setup is accessible from master list');
 const masterSheet=ui.masterGroupPickerView();
 assert.ok(masterSheet.includes('class="sheet-back master-group-picker-overlay"')&&
- masterSheet.includes('class="half-sheet editor-sheet master-group-picker-modal"')&&
+ masterSheet.includes('class="half-sheet editor-sheet product-registration-sheet master-group-picker-modal"')&&
  masterSheet.includes('id="master-group-search"')&&
  masterSheet.includes('data-search-clear="master-group-search"')&&
  masterSheet.includes('data-ui-choice=""')&&masterSheet.includes('data-ui-choice="demo-1"'),
@@ -303,8 +302,8 @@ assert.ok(!allAliasMarkup.includes('data-act="aliasMore"'),
  'Pagination finishes when all rows are rendered');
 ui.setAliasQuery('テスト印字名120');
 assert.ok(ui.aliasManageRows().includes('テスト印字名120')&&
- !ui.aliasManageRows().includes('テスト印字名119'),
- 'Search covers the entire alias collection, not only the first 100');
+ ui.aliasManageRows().indexOf('テスト印字名120')<ui.aliasManageRows().indexOf('テスト印字名119'),
+ 'Exact name appears before fuzzy matches, even beyond the first 100');
 ui.setAliasPickerId('test-alias-0');
 const aliasSheet=ui.aliasProductPickerView();
 assert.ok(aliasSheet.includes('class="sheet-back alias-product-picker-overlay"')&&
@@ -344,14 +343,23 @@ assert.equal(syncCase({error:'通信できません'}).label,'同期できませ
  'Error state is never mistaken for connected merely because loaded=true');
 assert.equal(syncCase({syncing:true}).label,'同期中…',
  'Active queue flush is distinguished from prior completion');
+assert.equal(syncCase({busy:true}).label,'同期中…','Read-only refresh has same pending state as header');
+assert.equal(ui.headerSyncState({loaded:true,busy:true}).kind,'pending');
+assert.match(syncCase({error:20}).note,/通信が中断/);
+assert.match(syncCase({error:'POST_ONLY'}).note,/同期通信を開始できませんでした.*POST_ONLY/);
 assert.equal(syncCase({queued:3,error:'旧データ構造の未反映操作があります'}).label,'未反映の操作 3件');
 assert.equal(ui.settingsLastSyncText(0),'','No invented last-sync time');
 assert.equal(ui.settingsLastSyncText(NaN),'','Invalid timestamps are omitted');
 assert.match(ui.settingsLastSyncText(Date.UTC(2026,10,8,9,0)),/2026/,
  'Successful contact timestamp is formatted for users');
-assert.ok(source.includes("UI.textAction({label:'商品マスタを管理',action:'masterProducts'})")&&
- source.includes("UI.textAction({label:'読み取り名の紐付けを管理',action:'aliasManage'})"),
- 'Settings management actions retain existing event routes');
+// Settings navigation is a user-visible contract, not a particular renderer
+// or ordering of its object arguments. The live DOM test in
+// no-login-household.mjs independently checks the exact rendered routes.
+const settingsSource=source.slice(source.indexOf('function settingsView(){'),source.indexOf('function dialogView(){'));
+assert.ok(settingsSource.includes("action:'masterProducts'")&&
+ settingsSource.includes("action:'storeMasters'")&&
+ !settingsSource.includes("action:'aliasManage'"),
+ 'Settings retains product/store routes and hides alias management');
 assert.ok(css.includes('.settings-overview-section{')&&
  css.includes('.settings-data-row{')&&
  css.includes('.settings-link-row .ui-text-action{'),
@@ -405,17 +413,22 @@ for(const selector of ['.comparison-main .comparison-list','.comparison-main .co
  assert.equal(ruleBody(selector).length,1,'Canonical one-place CSS declaration: '+selector);
 }
 
-assert.equal(ui.getListHelpOpen(),true,'Guide is initially expanded on an unset device');
-let listWithHelp=ui.listView();
-assert.ok(listWithHelp.indexOf('class="list-help"')>listWithHelp.indexOf('id="item-results"'),'Usage guide follows inventory list');
-assert.ok(listWithHelp.includes('aria-expanded="true"')&&listWithHelp.includes('id="list-help-content"'),'Guide accessible expanded state');
-assert.ok(listWithHelp.includes('日用品名を押して価格情報を確認')&&listWithHelp.includes('左スワイプで編集・削除')&&listWithHelp.includes('長押しして上下に並び替え'),'Guide covers non-obvious actions');
-assert.ok(listWithHelp.includes('右上の＋で日用品を追加')&&!listWithHelp.includes('在庫なしをコピー'),'Guide explains the add action but not removed copying');
-assert.ok(css.includes('.list-help-toggle{')&&css.includes('min-height:44px'),'Accordion has shared accessible tap target');
-storage.set('household_pwa_list_help_open_v1','false');
-assert.equal(ui.readListHelpOpen(),false,'Collapsed state is restored from device storage');
-storage.set('household_pwa_list_help_open_v1','true');
-assert.equal(ui.readListHelpOpen(),true,'Expanded state is restored from device storage');
+assert.ok(!ui.listView().includes('class="list-help"'),'Usage guide removed');
+assert.ok(ui.listView().includes('data-act="scrollTop"'),'Common header title scroll action');
+assert.equal(ui.savedPricePeriod('demo-1'),'1y');
+ui.savePricePeriod('demo-1','3m');
+assert.equal(ui.savedPricePeriod('demo-1'),'3m');
+assert.equal(ui.savedPricePeriod('demo-2'),'1y');
+ui.savePricePeriod('demo-1','1y');
+assert.equal(ui.headerSyncState({loaded:true}).kind,'done');
+assert.equal(ui.headerSyncState({loaded:true,queued:1}).kind,'pending');
+assert.equal(ui.headerSyncState({loaded:true,cached:true}).kind,'pending');
+assert.equal(ui.headerSyncState({loaded:true,error:'offline'}).kind,'error');
+assert.equal(ui.headerSyncState({loaded:true,error:'offline',needsAttention:false}).kind,'pending');
+assert.equal(ui.showSyncStatus(),true);
+storage.set('kurashi-show-sync-status-v1','false');
+assert.equal(ui.showSyncStatus(),false);
+storage.delete('kurashi-show-sync-status-v1');
 assert.equal((ui.listView().match(/class="item swipe-item /g)||[]).length,15,'Flat list, 15 demo items');
 assert.deepEqual(Array.from(ui.listPriceText(ui.getItems().find(i=>i.id==='demo-1'))),['おいしい牛乳','298円','コノミヤ'],'List shows first product and cheapest chain in separate segments');
 assert.ok(!ui.listView().includes('（割引）'),'No normal/discount labels in list');
@@ -437,11 +450,15 @@ assert.equal(ui.getCompare()[0],null,'Empty initial compare quantity');
 assert.equal(ui.getCompare()[1],'mL','First product unit preselected');
 let view=ui.priceCompareView();
 assert.ok(view.includes('登録商品')&&view.includes('税込・店舗別最安値'));
-assert.ok(view.includes('商品間の最安値')&&view.includes('100mLあたり')&&!view.includes('100mLあたり '),'Different-size products compare in summary only');
+assert.ok(view.includes('aria-label="最安値"')&&view.includes('商品価格')&&view.includes('100mLあたり'),'Compatible products show purchase and normalized minima');
 const milk2=ui.catalogue().products.find(p=>p.id==='p-milk-2');
 const milkCapacity=milk2.packageQuantity,milkUnit=milk2.packageUnit;
 milk2.packageQuantity=900;milk2.packageUnit='mL';
-assert.ok(!ui.priceCompareView().includes('商品間の最安値'),'Equal-size products require no unit comparison summary');
+assert.ok(ui.priceCompareView().includes('100mLあたり'),'Equal-size products retain the unified comparison summary');
+milk2.packageQuantity=.9;milk2.packageUnit='L';
+assert.ok(ui.priceCompareView().includes('100mLあたり'),'L and mL belong to the same comparison family');
+milk2.packageUnit='g';
+assert.ok(!ui.priceCompareView().includes('data-act="shopToggle"'),'Mixed unit families suppress normalized comparison');
 milk2.packageQuantity=milkCapacity;milk2.packageUnit=milkUnit;
 const winners=ui.standardizedMinima(ui.catalogue().products.filter(p=>p.householdItemId==='demo-1'),'1y');
 assert.ok(winners.some(w=>w.label==='100mL'&&w.price>0&&w.productName),
@@ -458,16 +475,20 @@ assert.ok(view.includes('class="chain-price-date" datetime="'),'Accessible full 
 assert.ok(css.includes('grid-template-areas:"name value date"'),'Store, price and date share one line');
 assert.ok(css.includes('border-radius:11px;')&&css.includes('.comparison-main .comparison-product{'),'Grouped product cards have clear swipe surface');
 assert.ok(!view.includes('商品ごと・記録済みチェーン別の税込価格'),'Old verbose subtitle removed');
-assert.ok(!view.includes('割引時')&&!view.includes('>最安値</span>'),'Old two-column UI removed');
+assert.ok(!view.includes('割引時')&&!view.includes('>割引最安値</span>'),'Old two-column UI removed');
 assert.ok(view.includes('data-product-id="p-milk-1"')&&view.includes('data-pedit="p-milk-1"')&&view.includes('data-premove="p-milk-1"'),'Product swipe preserved');
 assert.ok(view.includes('class="tertiary manage-add product-register-action"'),'Tertiary add action preserved');
-assert.ok(view.includes('shop-compare-dock')&&view.includes('data-act="shopToggle"'),'Fixed comparison trigger visible');
+assert.ok(view.includes('data-act="shopToggle"')&&!view.includes('店頭の商品と比較'),'Unit price is the comparison trigger');
+assert.ok(view.indexOf('normalized-price-slot')<view.indexOf('shop-compare-fields')&&view.indexOf('shop-compare-fields')<view.indexOf('comparison-list'),'Controls are inside the price overview');
+const summaryRule=css.match(/\.normalized-price-summary\{([^}]+)\}/)?.[1]||'';
+assert.ok(summaryRule.includes('border-bottom:')&&!/(?:^|;)\s*(?:background|border|border-radius):/.test(summaryRule),'Overview is distinct from product cards');
+assert.match(css,/button\.primary:disabled\{\s*background:var\(--line\);\s*color:var\(--muted\);/,'Disabled primary actions use shared neutral styling');
 assert.ok(!view.includes('目の前の商品と同じ内容量で価格を比較'),'Redundant dock description removed');
 assert.ok(!view.includes('data-scope="product"'),'Comparison tabs removed');
-assert.ok(view.includes('id="shop-compare-fields" hidden'),'Dock collapsed initially');
-ui.setDock(true);ui.setMode('unit');view=ui.priceCompareView();
+assert.ok(view.includes('id="shop-compare-fields" hidden'),'Inline comparison collapsed initially');
+ui.setDock(true);view=ui.priceCompareView();
 assert.ok(view.includes('税込・店舗別最安値')&&view.includes('298円'),'No conversion before valid input');
-assert.ok(view.includes('id="compare-quantity"')&&view.includes('id="compare-unit"'),'Comparison fields exist in dock');
+assert.ok(view.includes('id="compare-quantity"')&&view.includes('id="compare-unit"'),'Inline comparison fields exist');
 assert.ok(!view.includes('店頭商品の内容量を入力'),'Redundant input instruction removed');
 ui.setQty(900);view=ui.priceCompareView();
 assert.ok(view.includes('900mLあたりの換算価格'),'Comparison basis is displayed');
@@ -477,10 +498,27 @@ assert.equal(ui.convertQuantity(1,'L','mL'),1000);
 assert.equal(ui.convertQuantity(2,'個','本'),null);
 assert.ok(view.includes('placeholder="例：1100"')&&view.includes('inputmode="decimal"'),'Comparison uses numeric keyboard');
 ui.setUnit('g');view=ui.priceCompareView();
-assert.ok(view.includes('比較不可'),'Incompatible measurement families cannot be compared');
-assert.ok(view.includes('298円'),'Original purchase price remains visible for incompatible units');
+assert.ok(!view.includes('900gあたりの換算価格')&&view.includes('298円'),'Invalid comparison unit cannot replace actual prices');
 ui.setUnit('mL');view=ui.priceCompareView();
-assert.ok(css.includes('.shop-compare-dock{')&&css.includes('position:fixed'),'Dock remains fixed');
+assert.ok(css.includes('.shop-compare-toggle{')&&!css.includes('.shop-compare-dock')&&!css.includes('.shop-compare-inline'),'Comparison lives in the existing summary');
+// A single product needs no redundant summary, but keeps conversion.
+const milkGroup=milk2.householdItemId;
+milk2.householdItemId=null;
+ui.initializeCompare();
+let singleView=ui.priceCompareView();
+assert.ok(!singleView.includes('aria-label="最安値"')&&!singleView.includes('normalized-price-slot'),'Single product has no redundant minimum-price summary');
+assert.ok(singleView.includes('single-product-compare')&&singleView.indexOf('comparison-list')<singleView.indexOf('id="shop-compare-fields"'),'Single product uses its capacity as the comparison trigger');
+ui.setDock(true);ui.setQty(900);
+singleView=ui.priceCompareView();
+assert.ok(singleView.includes('900mLあたりの換算価格')&&singleView.includes('購入価格')&&singleView.includes('298円'),'Single-product conversion retains actual prices');
+const milk1=ui.catalogue().products.find(p=>p.id==='p-milk-1');
+const oldMilk1Capacity=milk1.packageQuantity;
+milk1.packageQuantity=null;
+singleView=ui.priceCompareView();
+assert.ok(!singleView.includes('data-act="shopToggle"')&&!singleView.includes('normalized-price-slot')&&singleView.includes('<small class="comparison-capacity">内容量未設定</small>')&&!singleView.includes('capacity-setting')&&singleView.includes('class="swipe-edit" data-pedit="p-milk-1"'),'Unknown single-product capacity is plain supporting text; use swipe edit');
+milk1.packageQuantity=oldMilk1Capacity;
+milk2.householdItemId=milkGroup;
+ui.initializeCompare();
 const picker=ui.pickerView();
 assert.ok(picker.includes('product-registration-sheet')&&picker.includes('id="new-product-name"'));
 assert.ok(picker.includes('sheet-subtitle')&&!picker.includes('product-editor-context'),'Context is grouped in the sheet heading');
@@ -510,10 +548,8 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Keyboard does not move the sheet top');
  assert.equal(props.get('--editor-sheet-height'),'773px','Name keyboard overlays the full sheet');
- assert.equal(props.get('--editor-submit-shift'),'-140px');
- assert.equal(props.get('--editor-submit-duration'),'250ms');
- assert.equal(candidateStyle.get('--editor-candidate-natural'),'254px');
- assert.equal(candidateStyle.get('--editor-candidate-visible'),'182px');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Submit button stays in the form without keyboard tracking');
+ assert.equal(candidateStyle.size,0,'Candidate viewport is not adjusted to the submit button');
  assert.ok(classes.has('editor-keyboard-open'));
   assert.ok(classes.has('editor-name-keyboard'),'Name keyboard overlays the preserved capacity form');
   focused=null;sync();
@@ -522,14 +558,14 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Native iOS pan is not compensated by moving the product sheet');
  assert.equal(props.get('--editor-sheet-height'),'773px');
- assert.equal(props.get('--editor-submit-shift'),'-76px');
- assert.equal(props.get('--editor-submit-duration'),'80ms');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Native pan does not translate the submit button');
+ assert.equal(candidateStyle.size,0,'Native pan does not change the candidate viewport');
  ctx.window.visualViewport.height=797;
  ctx.window.visualViewport.offsetTop=0;
  sync();
  assert.equal(props.get('--editor-sheet-height'),'773px');
  assert.ok(!classes.has('editor-keyboard-open'));
- assert.equal(props.get('--editor-submit-shift'),'0px');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Keyboard dismissal does not require restoring a shifted submit');
   assert.ok(!classes.has('editor-name-keyboard'),'Closing keyboard restores the form');
   focused='capacity';sync();ctx.window.visualViewport.height=420;sync();
   assert.ok(classes.has('editor-keyboard-open'));
@@ -581,14 +617,11 @@ assert.ok(!source.includes("if(input.type==='price_tag'&&!input.productId)return
  'Unlinked shelf can be recorded without a product in preview validation');
 ui.setScanDraft(null);
 
-const month=ui.demoRecords[0].record_date.slice(0,7);
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:'2026-02-31',quantity:1,amount:123,productId:''}),'Invalid calendar date rejected');
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:1,amount:'',productId:''}),'Empty amount cannot silently become zero');
 assert.ok(!source.includes('const CATS='),'retired category metadata is absent');
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:.35,amount:123,productId:''}),'Fractional weight not misread as count');
-assert.ok(ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:ui.demoRecords[0].record_date,quantity:2,amount:476,productId:'',category:''}),'Unmatched receipt can be stored locally');
-assert.equal(ui.allPreviewRecords().length,ui.demoRecords.length+1,'Saved header in preview storage');
-assert.equal(ui.allPreviewItems().length,ui.demoRecordItems.length+1,'Saved child with same record');
+assert.ok(!source.includes('function savePreviewRecord('),'No test-only local save route is shipped');
+const unnamedFixtureId=ui.seedPreviewRecord({type:'receipt',chainId:'c-life',date:ui.demoRecords[0].record_date,quantity:2,amount:476});
+assert.equal(ui.allPreviewRecords().length,ui.demoRecords.length+1,'Preview history includes the fixture header');
+assert.equal(ui.allPreviewItems().length,ui.demoRecordItems.length+1,'Preview history includes the fixture line');
 assert.ok(ui.detailHomeView().includes('明細を登録'),'Keep existing registration wording');
 assert.ok(source.includes("UI.button({label:'編集',variant:'tertiary',icon:'pencil',action:'recordEdit'})")&&
  source.includes("UI.button({label:'削除',variant:'tertiary',icon:'trash',action:'recordDelete'})")&&
@@ -619,26 +652,31 @@ assert.ok(source.includes('function detailHomeView(')&&
 // Saved OCR names are dereferenced via receipt_name_mappings, never record_items.raw_name.
 const originalPreviewAliases=ui.catalogue().receiptNameMappings;
 ui.catalogue().receiptNameMappings=[...(originalPreviewAliases||[]),{receiptNameId:'test-ocr-name',ocrName:'OCR原文'}];
-assert.equal(ui.detailLineName({linked_product_id:'p-milk-1',non_ocr_name:'確定した別名',receipt_name_id:'test-ocr-name'}),
- 'おいしい牛乳','Linked product title takes precedence');
-assert.equal(ui.detailLineName({linked_product_id:null,non_ocr_name:'確認した商品名',receipt_name_id:'test-ocr-name'}),
- '確認した商品名','Unlinked confirmed line title takes precedence');
-assert.equal(ui.detailLineName({linked_product_id:null,receipt_name_id:'test-ocr-name',product_name_candidate:'推定候補'}),
- 'OCR原文','OCR title is the fallback when not confirmed');
-assert.equal(ui.detailLineName({linked_product_id:null,product_name_candidate:'未確定の生成AI候補'}),
- '明細名なし','An undecided candidate is never silently promoted to a saved title');
-assert.equal(ui.detailLineName({linked_product_id:'p-milk-2',receipt_name_id:''}),
- '北海道牛乳','A linked item without a printed name still shows its master name');
+const chainForDetail='c-life';
+const matched=ui.savedReceiptProductState({linked_product_id:'p-milk-1',non_ocr_name:'確定した別名',receipt_name_id:'test-ocr-name'},chainForDetail);
+assert.equal(matched.kind,'matched');
+assert.ok(matched.name.includes('おいしい牛乳'),'Actual product state prefers the confirmed master');
+assert.equal(ui.aliasNameFor({non_ocr_name:'確認した商品名',receipt_name_id:'test-ocr-name'}),'確認した商品名');
+assert.equal(ui.aliasNameFor({receipt_name_id:'test-ocr-name'}),'OCR原文');
+const proposed=ui.savedReceiptProductState({linked_product_id:null,receipt_name_id:'test-ocr-name',product_name_candidate:'未確定の生成AI候補'},chainForDetail);
+assert.equal(proposed.kind,'candidate','An AI proposal remains a candidate rather than a confirmed product');
+assert.equal(proposed.origin,'ai');
+const unnamed=ui.savedReceiptProductState({linked_product_id:null},chainForDetail);
+assert.equal(unnamed.kind,'unknown');
+const linkedWithoutRaw=ui.savedReceiptProductState({linked_product_id:'p-milk-2',receipt_name_id:''},chainForDetail);
+assert.equal(linkedWithoutRaw.kind,'matched');
+assert.ok(linkedWithoutRaw.name.includes('北海道牛乳'),'A linked item without a printed name still shows its master');
 ui.catalogue().receiptNameMappings=originalPreviewAliases;
 ui.setRecordDetailId(ui.demoRecords.find(r=>r.record_type==='receipt').record_id);
 const savedReceiptDetail=ui.recordDetailView();
 assert.ok(savedReceiptDetail.includes('class="detail-record-info"')&&
  !savedReceiptDetail.includes('class="panel detail-record-info"')&&
- savedReceiptDetail.includes('class="panel detail-record-line"')&&
+ savedReceiptDetail.includes('class="panel detail-record-line scan-review-item saved-receipt-card"')&&
  savedReceiptDetail.includes('class="detail-record-total"')&&
- savedReceiptDetail.indexOf('class="detail-record-info"')<savedReceiptDetail.indexOf('class="panel detail-record-line"')&&
+ savedReceiptDetail.indexOf('class="detail-record-info"')<savedReceiptDetail.indexOf('class="panel detail-record-line scan-review-item saved-receipt-card"')&&
  savedReceiptDetail.indexOf('class="detail-record-line"')<savedReceiptDetail.indexOf('class="detail-record-total"'),
  'Purchase metadata has no card, each detail keeps a card, total stays outside');
+assert.ok(savedReceiptDetail.includes('saved-receipt-name')&&css.includes('.saved-receipt-card .saved-receipt-name'),'Status and name share the action height');
 assert.ok(savedReceiptDetail.includes('>購入日</span>')&&savedReceiptDetail.includes('>税込合計</strong>'),
  'Receipt date and tax-inclusive total retain clear labels');
 assert.ok(!savedReceiptDetail.includes('ChatGPT推測名：')&&
@@ -654,10 +692,10 @@ assert.ok(savedShelfDetail.includes('>値札確認日</span>')&&
  savedShelfDetail.includes('販売個数')&&
  !savedShelfDetail.includes('税込合計'),
  'Shelf history expresses sales conditions, not a completed purchase');
-ui.setRecordDetailId(ui.allPreviewRecords().at(-1).record_id);
+ui.setRecordDetailId(unnamedFixtureId);
 const unnamedReceiptDetail=ui.recordDetailView();
 assert.ok(unnamedReceiptDetail.includes('明細名なし')&&
- unnamedReceiptDetail.includes('商品未設定')&&
+ unnamedReceiptDetail.includes('商品未特定')&&
  unnamedReceiptDetail.includes('数量 2'),
  'Unnamed and unmatched saved receipt line remains accessible');
 
@@ -667,9 +705,20 @@ assert.ok(!source.includes('secondary confirm-caution')&&!source.includes('class
 assert.ok(source.includes('class="dialog-action" data-dialog='),'Dialog choices share the same flat interaction surface');
 assert.ok(css.includes('border-top: 1px solid var(--line);')&&css.includes('.dialog-actions .dialog-action + .dialog-action')&&css.includes('border-left: 1px solid var(--line);'),'Dialog horizontal and vertical dividers connect without gaps');
 assert.ok(css.includes('gap: 0;')&&css.includes('margin: 18px -20px 0;'),'Dialog action separators span the panel width');
-assert.ok(css.includes('.ui-text-action{')&&
- css.includes('font-weight:var(--ui-action-font-weight);font-size:var(--ui-action-font-size)'),
- 'Text actions share the 14px/600 action type token');
+assert.ok(ruleBody('.ui-text-action').every(body=>!/(?:color|font-size|font-weight|background|border):/.test(body))&&
+ ruleBody('.tertiary').some(body=>body.includes('font-size:var(--ui-action-font-size)')&&body.includes('font-weight:var(--ui-action-font-weight)')),
+ 'Former text actions inherit shared tertiary visual styling');
+assert.doesNotMatch(source,/UI\.textAction\(/,'Separate text-action renderer retired');
+const compactAction=ui.UI.button({label:'100gあたり',compact:true,arrow:'down',expanded:false,controls:'fields',data:{'data-pedit':'p1'}});
+assert.match(compactAction,/class="tertiary ui-action-compact"/);
+assert.match(compactAction,/aria-expanded="false"/);
+assert.match(compactAction,/aria-controls="fields"/);
+assert.match(compactAction,/data-pedit="p1"/);
+assert.ok(compactAction.includes('ui-chevron'));
+assert.ok(css.includes('.tertiary.ui-action-compact::after')&&css.includes('height:var(--ui-touch-size)'));
+assert.doesNotMatch(css,/\.record-product-change\s*\{|\.capacity-setting\s*\{|\.ai-copy-action\s*\{|\[data-act="chatGptImport"\]:disabled/,'Retired screen-specific button appearance');
+assert.ok(css.includes('color:var(--ui-ai-action)')&&css.includes('--ui-ai-action: #26814b')&&css.includes('color:var(--ui-on-dark-action)'),'AI and notification palette preserved');
+assert.ok(css.includes('button.tertiary:disabled{'),'Disabled tertiary shares neutral state');
 
 assert.ok(source.includes('function getRecordSummary(')&&source.includes('UI.recordRow(getRecordSummary(r))'),'History summary and shared row renderer');
 assert.ok(css.includes('.record-entry-actions{display:grid;grid-template-columns:repeat(2'),'Record registration has two equal columns');
@@ -754,7 +803,7 @@ assert.match(source,/picker\.value='';[^]*?picker\.click\(\);/,
 const indexHtml=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const previewWorkflow=readFileSync(new URL('../.github/workflows/pages-previews.yml',import.meta.url),'utf8');
 const serviceWorker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
-assert.ok(indexHtml.includes('src="receipt-validation.js?v=71-p2"'),
+assert.match(indexHtml,/src="receipt-validation\.js\?v=[^"]+"/,
  'P2 validator is loaded before app entry on the iPhone preview');
 assert.ok(indexHtml.indexOf('src="receipt-validation.js')<indexHtml.indexOf('src="app.js'),
  'P2 validator initializes before app.js');
@@ -767,7 +816,7 @@ assert.ok(serviceWorker.includes("'./receipt-review-model.js'"),
 assert.ok(serviceWorker.includes("'./receipt-validation.js'"),
  'P2 offline cache preloads the shared validation script');
 assert.ok(serviceWorker.includes('name.startsWith(SCOPE_CACHE_PREFIX)')&&
- serviceWorker.includes("cache.match(event.request,{ignoreSearch:true})"),
+ serviceWorker.includes("cache.match(url.href)")&&serviceWorker.includes("SHELL_REVISION"),
  'Production and preview cache cleanup is scope-specific; versioned scripts remain available offline');
 assert.ok(previewWorkflow.includes('copy_site refs/remotes/origin/main _site')&&
  previewWorkflow.includes('node scripts/build-production.mjs "_site/live-client.js"')&&
@@ -818,7 +867,7 @@ assert.ok(source.includes("import('./ocr-engine/engine.js')"),
  'PaddleOCR runtime loads lazily, after explicit scan');
 
 const importer=readFileSync(new URL('../receipt-chatgpt-import.js',import.meta.url),'utf8');
-const imports=vm.runInNewContext(importer+';KurashiReceiptImport');
+const imports=vm.runInNewContext(inputScript+'\n'+importer+';KurashiReceiptImport');
 const aiPackageJson=JSON.stringify({version:'kurashi-receipt-assist-1',
  items:[{rowId:'photo-line-1',ocrName:'ワカメ80g×3袋',quantity:1,amount:580,
   productSuggestion:{existingName:null,newName:'ワカメ80g×3袋',
@@ -892,6 +941,10 @@ assert.match(ocrReview,/data-ocr-row="0"/,'OCR name is plain text');
 assert.ok(!ocrReview.includes('name="name-0"'),'OCR print name is never editable');
 assert.ok(!ui.detailHomeView().includes('receiptChatGpt'),'no standalone ChatGPT import button');
 assert.ok(!ui.receiptChatGptView().includes('ChatGPTで解析結果を取り込む'));
+assert.ok(ui.receiptChatGptView().includes('指示文をコピー')&&!ui.receiptChatGptView().includes('試験中'));
+ui.setScanPhotos([{type:'image/jpeg',name:'test.jpg'}]);
+assert.ok(ui.receiptChatGptView().includes('指示文と写真をコピー')&&!ui.receiptChatGptView().includes('data-act="chatGptCopyPrompt"')&&!ui.receiptChatGptView().includes('chatGptSharePhotos'));
+ui.setScanPhotos([]);
 const ocrRef=ui.receiptOcrReference(rowOcr);
 assert.ok(ocrRef.includes('TORRIDEN SERUM'));
 assert.ok(!ocrRef.includes('カード番号'));
@@ -939,7 +992,10 @@ assert.throws(()=>imports.parseChatGptOcrAssistJson(JSON.stringify({
  version:'kurashi-receipt-assist-1',items:[
  {rowId:'row-1',ocrName:'2000211787545',nameCandidate:'会員番号を商品名として保存'}
  ]})),/NAME_OR_STORE_UNSAFE/,'sensitive personal patterns remain prohibited in candidate names');
-const newPrompt=imports.makeChatGptOcrAssistPrompt(ocrRef);
+const newPrompt=imports.makeChatGptOcrAssistPrompt(ocrRef,['外部に渡さない商品名']);
+assert.ok(!newPrompt.includes('外部に渡さない商品名')&&!newPrompt.includes('登録商品名一覧'));
+const neutral=imports.parseChatGptOcrAssistJson('解析形式：読み取り結果の修正\n明細1\n行ID：row-1\n読み取り名：TORRIDEN SERUM\n数量：1\n税込金額：2638\n商品名候補：トリデン セラム\n内容量：不明\n取込終了');
+assert.equal(neutral.items[0].productSuggestion.newName,'トリデン セラム');
 assert.doesNotMatch(newPrompt,/OCR/,'generated user-facing prompt does not use OCR terminology');
 assert.match(newPrompt,/以下をコピーしてアプリに貼り付けてください。/);
 assert.match(newPrompt,/独立した検算/);
@@ -966,11 +1022,11 @@ const manualAdd=ui.receiptScanView();
 assert.ok(manualAdd.includes('name="name-1"'),'manual line stays editable');
 assert.ok(!manualAdd.includes('name="name-0"'),'saved OCR name stays plain text');
 // The two name origins share headings and spacing without turning the OCR text into an input.
-assert.ok((manualAdd.match(/class="formfield scan-read-name"/g)||[]).length===1&&
+assert.ok((manualAdd.match(/class="scan-read-name scan-raw-secondary"/g)||[]).length===1&&
  manualAdd.includes('class="formfield scan-manual-name"'),
  'immutable read name and optional manually entered name share common form controls with distinct placement');
 assert.ok(manualAdd.includes('<label for="scan-name-1">明細名（任意）</label>')&&
- manualAdd.includes('ui-static-field-label">読み取り名</span>'),
+ manualAdd.includes('商品未特定'),
  'manual name is optional while OCR name stays an immutable display field');
 assert.ok(manualAdd.includes('name="name-1"')&&manualAdd.includes('placeholder="例：みかん"')&&
  !manualAdd.includes('name="name-1" required')&&
@@ -1093,8 +1149,9 @@ assert.ok(ruleBody('.ui-floating-action').some(x=>x.includes('position:fixed')&&
  ruleBody('.ui-floating-action .ui-floating-action-button').some(x=>
  x.includes('min-height:48px')&&x.includes('var(--ui-action-font-size)')),
  'Common fixed capsule respects iPhone safe area and the 48px touch target');
-assert.ok(ruleBody('.scan-item-head>strong').some(x=>x.includes('font-size:16px')),
- 'receipt card heading uses 16px, above the shared 13px field labels');
+assert.ok(ruleBody('.scan-product-state').some(x=>x.includes('var(--ui-field-label-font-size)'))&&
+ !source.includes('<span class="scan-line-number">'),
+ 'Product state is compact; visual row number removed');
 assert.ok(ruleBody('.scan-review-item .scan-read-name').some(x=>x.includes('margin:4px 0 var(--ui-field-group-gap)')),
  'immutable OCR name retains its compact shared field rhythm');
 assert.ok(ruleBody('.scan-review-item .formfield').some(x=>x.includes('margin:0')),
@@ -1143,12 +1200,12 @@ assert.ok(!aiReviewHtml.includes('data-act="scanAiCreateProduct"')&&
  'receipt review does not register or link products before saving');
 assert.ok(!ui.getScanDraft().items[0].productId,
  'rendering a ChatGPT candidate never auto-links a product');
-assert.ok(aiReviewHtml.includes('商品名候補')&&aiReviewHtml.includes('例示商品')&&
+assert.ok(aiReviewHtml.includes('商品候補')&&aiReviewHtml.includes('例示商品')&&
  !aiReviewHtml.includes('推定商品名'),
  'OCR review presents a single AI product-name candidate');
 ui.setScanDraft(beforeAiDraft);
 const listingHtml=ui.receiptScanView();
-assert.ok(listingHtml.includes('ui-static-field-label">読み取り名</span>')&&
+assert.ok(listingHtml.includes('data-ocr-row="0"')&&
  !listingHtml.includes('scan-product-setting')&&
  !listingHtml.includes('data-act="scanBulkProducts"'),
  'receipt review focuses on purchase details and defers product operations');
@@ -1169,7 +1226,7 @@ assert.ok(!newProductHtml.includes('scan-product-group-results')&&
  'Receipt product registration defers item linking and uses the common form');
 // Keep the receipt amount label and quantity form unchanged.
 // The yen suffix is part of the label, not the number submitted to Sheets.
-assert.ok(listingHtml.includes('<label for="scan-amount-0">小計（円）</label>')&&
+assert.ok(listingHtml.includes('<label for="scan-amount-0">税込小計</label>')&&
  listingHtml.includes('id="scan-amount-0" name="amount-0" type="number"'),
  'receipt subtotal shows yen while retaining its numeric form value');
 assert.ok(!listingHtml.includes('type="text" value="268円"'),
@@ -1195,7 +1252,7 @@ assert.ok(listingHtml.includes('class="ui-picker-surface"')&&
  !listingHtml.includes('data-ui-select="scan-store-picker"'),
  'receipt store uses shared arrow-free picker form and a hidden saved chain value');
 const storeAction=listingHtml.match(/<button[^>]*data-act="storePickerOpen"[^>]*>[^]*?<\/button>/)?.[0]||'';
-assert.ok(storeAction.includes('class="ui-text-action"')&&
+assert.ok(storeAction.includes('class="tertiary ui-text-action"')&&
  !storeAction.includes('ui-chevron'),
  'store picker opens a half sheet without dropdown or navigation arrows');
 assert.ok(existingHtml.includes('class="ui-choice-row scan-existing-option')&&
@@ -1208,13 +1265,12 @@ assert.ok(source.includes("function syncSheetScrollLock()")&&
  source.includes("body.style.position=saved.position")&&
  css.includes('overscroll-behavior: none;'),
  'all shared half sheets lock and restore iOS background scroll');
-const newStoreSheet=source.slice(source.indexOf("function storePickerBody()"),source.indexOf("function storePickerView()"));
-assert.ok(newStoreSheet.includes("UI.formField({id:'store-picker-new-name'")&&
- newStoreSheet.includes("UI.button({label:'この店舗名で決定'")&&
- newStoreSheet.includes("label:'新しい店舗を追加',variant:'tertiary'")&&
- css.includes('#storePickerNewForm>.formfield>input{width:100%;min-width:0;max-width:100%}')&&
- !css.includes('.store-picker-results>.ui-menu{'),
- 'new-store input is full-width; actions and selectable rows use common UI rather than menu overrides');
+const newStoreSheet=source.slice(source.indexOf("function storePickerView()"),source.indexOf("// Shared overlay lifecycle"));
+assert.ok(newStoreSheet.includes("registrationNameField({id:'store-picker-search'")&&
+ newStoreSheet.includes("submitLabel:'新しい店舗を登録'")&&
+ newStoreSheet.includes("productFullEditor(")&&
+ !source.includes("function showStorePickerMode("),
+ 'store search and registration share one input and editor');
 // A growing retailer master must not silently truncate the searchable list.
 const shopMaster=ui.catalogue().chains;
 const oldCount=shopMaster.length;
@@ -1440,14 +1496,18 @@ assert.ok(ui.registrationCandidates('チャルメラ バリカ夕豚骨')
  'visually confused kanji 夕 is normalized only for candidate lookup');
 assert.equal(ui.scanMatchProduct('チャルメラ バリカ夕豚骨','c-a'),'',
  'lookalike kana/kanji never become exact auto-link evidence');
-assert.ok(!ui.registrationCandidates('記号テスト11袋')
+assert.ok(ui.registrationCandidates('記号テスト11袋')
  .some(p=>p.id==='ocr-candidate-num10'),
- 'a different number of units or package size is not a fuzzy-match suggestion');
+ 'Name similarity treats digits like other characters; no package-size veto');
 ui.setScanDraft({source:'ocr',chainId:'c-a',total:116,
  items:[{name:doubleOcrError,ocrRawName:doubleOcrError,
   quantity:1,amount:116,productId:'',issues:[]}]});
 ui.setScanProductRow(0);
 ui.setScanExistingQuery(doubleOcrError);
+assert.equal(ui.receiptProductCandidates(doubleOcrError,'c-a')[0]?.id,'ocr-candidate-real');
+assert.ok(ui.receiptScanView().includes('商品候補')&&ui.receiptScanView().includes('金ちゃん鍋焼肉うどん'));
+assert.equal(ui.receiptProductCandidates('10袋','c-a').length,0);
+assert.equal(ui.receiptProductCandidates('記号テスト11袋','c-a').some(p=>p.id==='ocr-candidate-num10'),true,'Numerals do not independently veto a name candidate');
 const ocrCandidatePicker=ui.scanExistingProductView();
 assert.ok(ocrCandidatePicker.includes('登録済みの商品候補'),
  'OCR typo candidates are offered in the existing product picker');
@@ -1460,6 +1520,7 @@ ui.setScanExistingQuery('');
 ui.catalogue().products=beforeOcrCandidates;
 ui.setScanDraft(null);
 
+assert.doesNotMatch(source,/\b(?:priceScope|scanNearVariant|packageCandidateText)\b/,'Retired comparison state and obsolete candidate helpers stay removed');
 const declaredVersion=source.match(/^const APP_VERSION='([^']+)';/m);
 const versionParts=declaredVersion?.[1]?.split('.').map(Number)||[];
 assert.ok(versionParts.length===3&&versionParts.every(Number.isInteger)&&
@@ -1773,12 +1834,13 @@ const photoDraft={source:'ocr',date:'2026-10-12',chainId:'c-a',total:11550,items
 ui.setScanDraft(photoDraft);
 assert.ok(!ui.receiptScanView().includes('scanDetachOcr'));
 assert.ok(!ui.receiptScanView().includes('scanUsePhotoCandidate'));
-assert.ok(ui.receiptScanView().includes('ui-static-field-label">商品名候補</span>')&&
+assert.ok(ui.receiptScanView().includes('商品候補')&&
+ !ui.receiptScanView().includes('ui-static-field-label">商品名候補</span>')&&
  !ui.receiptScanView().includes('ui-static-field-label">推定商品名</span>'),
  'One product name proposal is shown without duplicate inference labels');
 assert.ok(source.includes('product_name_candidate:suggestedName')&&!source.includes('inferred_name:inferredName'));
 assert.ok(source.includes('item.nameCandidate||item.inferredName||item.savedUnknownSuggestion')&&
- source.includes("const suggestionKind=candidate?.newName?'new':candidate?.existingName?'existing':''"),
+ source.includes("const suggestionKind=candidate?.newName||candidate?.existingName?"),
  'legacy OCR corrections are unified as undecided names and never bulk registered');
 assert.ok(source.includes("savedUnknownSuggestion:!x.candidate_match_type?x.product_name_candidate||'':''"),
  'previously saved undecided product suggestions survive an edit');
@@ -2134,7 +2196,7 @@ assert.ok(source.includes('レシート記載額')&&!source.includes(' ／ 差�
 assert.ok(!source.includes('支店名を追加（任意）')&&
  source.includes("function storePickerView()")&&
  source.includes("variant:'store-picker-modal'")&&
- source.includes("UI.searchField({id:'store-picker-search'")&&
+ source.includes("registrationNameField({id:'store-picker-search'")&&
  source.includes("UI.choiceRow({")&&
  !source.includes("UI.actions({label:'店舗一覧'")&&
  source.includes("storePickerNewForm"),
@@ -2199,25 +2261,24 @@ ui.catalogue().products.push(
 const wakameDate=ui.demoRecords[0].record_date;
 for(const [productId,amount] of [
  ['test-wakame120',360],['test-wakame50',180],['test-wakame-unknown',80]]){
- assert.equal(ui.savePreviewRecord({type:'price_tag',chainId:'c-life',date:wakameDate,
-  quantity:1,amount,productId,category:''}),true);
+ ui.seedPreviewRecord({type:'price_tag',chainId:'c-life',date:wakameDate,quantity:1,amount,productId});
 }
 const standardizedWakame=ui.standardizedMinima(ui.registeredProducts('demo-wakame'),'1y');
 assert.equal(standardizedWakame.find(x=>x.label==='100g').price,300,
  '120g at 360 yen wins normalized 100g comparison over 50g at 180 yen');
 assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame120',
  'unknown-capacity 80-yen product cannot be the normalized-price winner');
-ui.setSelected('demo-wakame');ui.setPage('compare');ui.setMode('product');ui.setDock(false);
+ui.setSelected('demo-wakame');ui.setPage('compare');ui.setDock(false);
 const wakameView=ui.priceCompareView();
-assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="capacity-setting"')&&
- wakameView.includes('商品間の最安値')&&
- wakameView.includes('80円')&&wakameView.includes('300円')&&
+assert.ok(wakameView.includes('<small class="comparison-capacity">内容量未設定</small>')&&!wakameView.includes('capacity-setting')&&
+ wakameView.includes('aria-label="最安値"')&&!wakameView.includes('data-act="shopToggle"')&&
+ wakameView.includes('80円')&&!wakameView.includes('100gあたり')&&
  wakameView.includes('data-pedit="test-wakame-unknown"')&&
  wakameView.includes('class="swipe-unlink"')&&
  !wakameView.includes('class="swipe-delete" data-premove="test-wakame-unknown"'),
  'unknown capacity remains in price comparison, without redundant button or a delete-style unlink icon');
 assert.ok(!wakameView.includes('class="eyebrow"')&&!wakameView.includes('<h1>価格情報</h1>'),'Price header is the selected household item');
-assert.ok(!picker.includes('<summary>内容量（任意）</summary>')&&picker.includes('内容量（任意）')&&picker.includes('内容量を登録すると容量あたりの価格を比較できます。'),'Package fields are always visible with short fixed help');
+assert.ok(!picker.includes('<summary>内容量（任意）</summary>')&&picker.includes('内容量（任意）')&&!picker.includes('内容量を登録すると容量あたりの価格を比較できます。'),'Package fields remain visible without redundant help');
 assert.ok(!picker.includes('>単位</label>')&&picker.includes('aria-label="単位"'),'Unit wheel has an accessible name without a visual heading');
 assert.ok(css.includes('-webkit-line-clamp: 2')&&css.includes('.ui-wheel::before'),'Shared header wraps and wheel has fixed selection area');
 
@@ -2232,7 +2293,7 @@ const itemProduct={id:'inventory-details-product',name:'キャベツ',householdI
 ui.catalogue().products.push(itemProduct);
 assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['価格記録なし']);
 itemProduct.name='春キャベツ';
-assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['春キャベツ']);
+assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['春キャベツ','価格記録なし']);
 ui.catalogue().products.pop();
 
 assert.ok(ui.detailHomeView().includes('値札読取')&&ui.detailHomeView().includes('準備中'),'Price tag reader is explicitly disabled');

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const source=['receipt-validation.js','receipt-review-model.js','receipt-chatgpt-import.js']
+const source=['input-validation.js','receipt-validation.js','receipt-review-model.js','receipt-chatgpt-import.js']
  .map(x=>readFileSync(new URL('../'+x,import.meta.url),'utf8')).join('\n');
 const {review,imports}=vm.runInNewContext(source+
  ';({review:KurashiReceiptReview,imports:KurashiReceiptImport})');
@@ -40,7 +40,9 @@ assert.match(signalPrompt,/読み取り店舗照合診断：登録済み店舗�
 assert.match(signalPrompt,/上部の英字候補=1行（店舗名とは限らない）/);
 assert.doesNotMatch(signalPrompt,/UNKNOWN APPAREL/);
 const prompt=imports.makeChatGptOcrAssistPrompt(JSON.stringify(ref));
-assert.match(prompt,/商品名候補はproductSuggestionの1種類だけ/);
+assert.match(prompt,/商品名候補を1件だけ記す/);
+assert.match(prompt,/登録済みかどうかはアプリが判定する/);
+assert.doesNotMatch(prompt,/登録商品名一覧|既存商品候補：|新規商品候補：/);
 assert.ok(!prompt.includes('nameCandidate'),
  'New AI output contract no longer asks for two competing candidate names');
 const singleCandidate=imports.parseChatGptOcrAssistJson(JSON.stringify({

@@ -39,6 +39,16 @@ for(const base of [site,...readdirSync(previewDir,{withFileTypes:true})
  const manifest=JSON.parse(readFileSync(requireAsset(base,'manifest.webmanifest'),'utf8'));
  for(const icon of manifest.icons||[])requireAsset(base,icon.src);
  const sw=readFileSync(requireAsset(base,'sw.js'),'utf8');
+ const revision=sw.match(/const SHELL_REVISION='([^']+)'/)?.[1];
+ if(revision){
+  assert.match(revision,/^[a-f0-9]{12}$/,'unstamped release identifier: '+base);
+  const versioned=[...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))\?v=([^"]+)"/g)];
+  assert.equal(versioned.length,html.includes('input-validation.js')?9:8,'shell asset count: '+base);
+  for(const [,file,v] of versioned){
+   assert.equal(v,revision,'HTML and worker revision mismatch: '+base+'/'+file);
+   assert.ok(sw.includes("'./"+file+"'"),'missing shell precache: '+file);
+  }
+ }
  const assets=sw.match(/const ASSETS=\[([^\]]+)\]/)?.[1];
  assert.ok(assets,'Service Worker pre-cache list missing: '+base);
  for(const m of assets.matchAll(/'([^']+)'/g))requireAsset(base,m[1]);

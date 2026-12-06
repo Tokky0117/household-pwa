@@ -7,6 +7,8 @@ import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {IDBFactory} from 'fake-indexeddb';
 
+const inputCode=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
+const packageCode=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const categories=['食品・飲料','キッチン','洗面・風呂','洗濯・掃除','その他','調味料']
  .map((name,i)=>({category_id:i,name,fixed_order:[1,3,4,5,6,2][i]}));
@@ -84,6 +86,7 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
   return {ok:true,text:async()=>JSON.stringify({ok:true,data:serverOld?oldBase:
     serverBroken?{...v2,household_items:[{...v2.household_items[0],version:''}]}:v2})};
  };
+ w.eval(inputCode);w.eval(packageCode);
  w.eval(client);
  return {w,db,source,fetches:()=>fetches,close:()=>{db.close();w.close()}};
 }
@@ -193,6 +196,7 @@ async function makeEnvironment({pending=false,localOnly=false,serverOld=false,se
     return {ok:true,text:async()=>JSON.stringify({ok:true,data:v2})};
    };
    try{
+    w.eval(inputCode);w.eval(packageCode);
     w.eval(production);
     assert.equal(await w.KurashiLive.load(),!queued);
     const until=Date.now()+3000;
@@ -224,18 +228,30 @@ const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 // Keep the v94 release assertions intact; v99 is an isolated household-first
 // preview which intentionally never loads the production GAS client.
-const previewVersion=app.match(/^const APP_VERSION='0\.(99\.\d+)';/);
+const previewVersion=app.match(/^const APP_VERSION='(?:0\.(99\.\d+)|(1\.0\.0))';/);
 if(previewVersion){
  // The unchanged client can have its own revision; app and CSS must match
  // the release version without requiring this test to be edited each time.
- const revision=previewVersion[1];
- assert.match(index,/live-client\.js\?v=99\.\d+-[a-z0-9-]+"/);
- for(const asset of ['app.js','styles.css']){
-  const assetVersion=index.match(new RegExp(asset.replace('.','\\.')+'\\?v=([^"]+)"'))?.[1];
-  assert.ok(assetVersion?.startsWith(revision+'-')&&assetVersion.length>revision.length+1,
-   asset+' revision must match '+revision);
+ const revision=previewVersion[1]||previewVersion[2];
+ const sw=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
+ const shellRevision=sw.match(/const SHELL_REVISION='([^']+)'/)?.[1];
+ if(shellRevision){
+  assert.ok(shellRevision==='source-shell-v1'||/^[a-f0-9]{12}$/.test(shellRevision));
+  const assets=[...index.matchAll(/(?:src|href)="([^"]+\.(?:js|css))\?v=([^"]+)"/g)];
+  assert.equal(assets.length,index.includes('input-validation.js')?9:8);
+  for(const [,asset,version] of assets){
+   assert.equal(version,shellRevision,asset+' must share the worker revision');
+   assert.ok(sw.includes("'./"+asset+"'"),asset+' must be precached');
+  }
+ }else{
+  assert.ok(previewVersion[1],'Formal release requires coherent shell revision');
+  assert.match(index,/live-client\.js\?v=99\.\d+-[a-z0-9-]+"/);
+  for(const asset of ['app.js','styles.css']){
+   const assetVersion=index.match(new RegExp(asset.replace('.','\\.')+'\\?v=([^"]+)"'))?.[1];
+   assert.ok(assetVersion?.startsWith(revision+'-')&&assetVersion.length>revision.length+1,asset+' revision must match '+revision);
+  }
+  assert.match(index,/product-package\.js\?v=99-household-first/);
  }
- assert.match(index,/product-package\.js\?v=99-household-first/);
 }else{
  assert.match(app,/^const APP_VERSION='0\.94\.5';/);
  assert.match(index,/live-client\.js\?v=94\.5-package/);

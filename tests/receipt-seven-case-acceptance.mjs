@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const code=['receipt-validation.js','receipt-review-model.js',
+const code=['input-validation.js','receipt-validation.js','receipt-review-model.js',
  'receipt-chatgpt-import.js','receipt-amounts.js']
  .map(path=>readFileSync(new URL('../'+path,import.meta.url),'utf8')).join('\n');
 const {review,imports,amounts}=vm.runInNewContext(code+
@@ -150,8 +150,8 @@ const productNames=['三陸カットわかめ 120g','リンドール ミルク']
 const aiPrompt=imports.makeChatGptOcrAssistPrompt(JSON.stringify({
  items:[{rowId:'ai-1',ocrName:'サンリクカットワカメ120G',quantity:1}]
 }),productNames);
-assert.ok(aiPrompt.includes(JSON.stringify(productNames)),
- 'ChatGPT gets registered names, with no ID or package metadata');
+assert.ok(productNames.every(name=>!aiPrompt.includes(name))&&!aiPrompt.includes('登録商品名一覧'),
+ 'ChatGPT infers merchandise without receiving the registered catalogue');
 const proposal=imports.parseChatGptOcrResponse(JSON.stringify({
  version:'kurashi-receipt-assist-1',items:[{
   rowId:'ai-1',ocrName:'サンリクカットワカメ120G',nameCandidate:null,

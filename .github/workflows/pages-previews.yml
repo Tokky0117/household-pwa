@@ -2,8 +2,8 @@ name: Preview all branches on GitHub Pages
 
 on:
   push:
-    branches:
-      - '**'
+    branches-ignore:
+      - 'release-v1.0.0-preparation'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref != 'refs/heads/release-v1.0.0-preparation'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -30,26 +31,8 @@ jobs:
       - name: Install browser and IndexedDB regression-test dependencies
         run: npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4 jsdom@26.1.0
 
-      - name: Validate v1.8 preview behavior
-        run: |
-          node tests/ui-smoke.mjs
-          node tests/keyboard-lab.mjs
-          node tests/v99-household-first.mjs
-          node tests/no-login-household.mjs
-          node tests/receipt-baseline.mjs
-          node tests/receipt-seven-case-acceptance.mjs
-          node tests/receipt-layout-p1.mjs
-          node tests/receipt-prompt-p3.mjs
-          node tests/production-build.mjs
-          node tests/trial-sheet-schema-cutover.mjs
-          node tests/schema-v2.mjs
-          node tests/gas-execution-result.mjs
-          node tests/v94-local-snapshot-upgrade.mjs
-          node tests/production-release-guards.mjs
-          node tests/production-v94-converter.mjs
-          node tests/production-v94-cutover-runner.mjs
-          node tests/production-final-gas-verify.mjs
-          node tests/production-v94-owner-manual-workflow.mjs
+      - name: Validate all preview regression suites
+        run: node scripts/test-preview.mjs
 
       - name: Build verified prior PaddleOCR for the main receipt screen
         shell: bash
@@ -70,7 +53,7 @@ jobs:
           set -euo pipefail
           git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
           mkdir -p _site/previews
-          files=(index.html app.js styles.css manifest.webmanifest icon.svg sw.js live-client.js receipt-chatgpt-import.js product-package.js receipt-validation.js receipt-review-model.js japanese-reading.js product-stock-model.js THIRD_PARTY_NOTICES.md)
+          files=(index.html app.js styles.css manifest.webmanifest icon.svg sw.js live-client.js receipt-chatgpt-import.js product-package.js receipt-validation.js receipt-review-model.js japanese-reading.js input-validation.js product-stock-model.js THIRD_PARTY_NOTICES.md)
 
           copy_site() {
             local ref="$1"
@@ -82,6 +65,15 @@ jobs:
               fi
             done
             [[ -f "$dest/index.html" ]]
+          }
+
+          # A release token is shared by HTML and its service worker.
+          # Historical branches without the new cache policy are left unchanged.
+          stamp_shell() {
+            local dest="$1" revision="$2"
+            if grep -Fq "const SHELL_REVISION='source-shell-v1';" "$dest/sw.js"; then
+              sed -i "s/source-shell-v1/$revision/g" "$dest/index.html" "$dest/sw.js"
+            fi
           }
 
           # Root / is production after main receives the verified app.
@@ -97,16 +89,21 @@ jobs:
             cp -a ocr-lab/dist-app/. _site/ocr-engine/
             node scripts/build-production.mjs "_site/live-client.js"
             # A formal release must not retain the preview-only app name.
+            if grep -Eq "^const APP_VERSION='[1-9][0-9]*\\." _site/app.js; then
+              node --input-type=module -e 'import fs from "node:fs"; const f="_site/manifest.webmanifest"; const m=JSON.parse(fs.readFileSync(f,"utf8")); m.name=m.short_name="くらしストック"; fs.writeFileSync(f,JSON.stringify(m));'
+              sed -i 's/くらしストック99/くらしストック/g' _site/index.html
+            fi
             sed -i 's/くらしストック_試作/くらしストック/g; s/PWA試作/PWA/g' _site/index.html _site/manifest.webmanifest
             sed -i 's/<span>試作 v/<span>v/' _site/app.js
             revision="$(git rev-parse --short=12 refs/remotes/origin/main)"
             sed -i "s/^const CACHE=[^;]*;/const CACHE='household-production-main-$revision';/" "_site/sw.js"
+            stamp_shell _site "$revision"
             echo "Production: / (main; isolated GAS, IndexedDB and service-worker cache)"
           fi
 
           while IFS= read -r remote_ref; do
             branch="${remote_ref#origin/}"
-            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 ]] && continue
+            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 || "$branch" == release-v1.0.0-preparation ]] && continue
             # URL-safe branch name; original slashes become hyphens.
             slug="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
             [[ -n "$slug" ]] || continue
@@ -118,6 +115,7 @@ jobs:
                 # A fixed branch-only key retained stale app CSS/JS across releases.
                 revision="$(git rev-parse --short=12 "refs/remotes/$remote_ref")"
                 sed -i "s/^const CACHE=[^;]*;/const CACHE='household-preview-$slug-$revision';/" "$dest/sw.js"
+                stamp_shell "$dest" "$revision"
               fi
               # Any preview whose app imports the OCR engine must publish its
               # engine, ONNX runtime and model assets in that preview's own scope.
@@ -201,7 +199,8 @@ jobs:
           test -n "$expected"
           for attempt in 1 2 3 4 5 6; do
             ok=true
-            for file in index.html app.js live-client.js sw.js; do
+            for file in index.html app.js live-client.js sw.js styles.css input-validation.js product-package.js receipt-validation.js receipt-review-model.js receipt-chatgpt-import.js japanese-reading.js manifest.webmanifest; do
+              [[ -f "_site/$file" ]] || { if [[ "$file" == input-validation.js && "$expected" == 0.* ]]; then continue; fi; exit 1; }
               if ! curl --fail --silent --show-error --location --max-time 30 \
                 -H 'Cache-Control: no-cache' "$base$file?release-check=$GITHUB_RUN_ID-$attempt" \
                 -o "$RUNNER_TEMP/live-$file" || ! cmp -s "_site/$file" "$RUNNER_TEMP/live-$file"; then
@@ -210,10 +209,35 @@ jobs:
               fi
             done
             if [ "$ok" = true ]; then
-              echo "Live production app v$expected matches all four assembled shell files."
+              echo "Live production app v$expected matches assembled release files."
               exit 0
             fi
             sleep 10
           done
           echo "::error::Published shell differs from assembled production release"
+          exit 1
+
+      - name: Verify live trial application shell matches assembled release
+        if: github.ref == 'refs/heads/preview-v99-household-first'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir='_site/previews/preview-v99-household-first'
+          base='https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/'
+          for attempt in 1 2 3 4 5 6; do
+            ok=true
+            for file in index.html app.js live-client.js sw.js styles.css input-validation.js product-package.js receipt-validation.js receipt-review-model.js receipt-chatgpt-import.js japanese-reading.js; do
+              if ! curl --fail --silent --show-error --location --max-time 30 \
+                -H 'Cache-Control: no-cache' "$base$file?release-check=$GITHUB_RUN_ID-$attempt" \
+                -o "$RUNNER_TEMP/live-trial-$file" || ! cmp -s "$dir/$file" "$RUNNER_TEMP/live-trial-$file"; then
+                ok=false
+                echo "Live trial shell mismatch: $file (attempt $attempt)"
+              fi
+            done
+            if [ "$ok" = true ]; then
+              echo "Live trial shell matches assembled release."
+              exit 0
+            fi
+            sleep 10
+          done
           exit 1

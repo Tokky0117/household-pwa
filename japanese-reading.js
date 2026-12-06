@@ -38,5 +38,55 @@
   }
   return keys;
  }
- root.KurashiJapaneseReading={key,variants};
+ // General kun readings derived from lexical words with okurigana.
+ let kunReadings=null;
+ function commonKun(){
+  if(kunReadings)return kunReadings;
+  kunReadings=new Map();
+  for(const [word,reading] of entries){
+   const m=word.match(/^(\p{Script=Han})([\u3041-\u3096]{1,3})$/u);
+   if(!m||!reading.endsWith(m[2])||reading.length<=m[2].length)continue;
+   const stem=reading.slice(0,-m[2].length);
+   if(!/^[\u3041-\u3096]{1,5}$/u.test(stem))continue;
+   if(!kunReadings.has(m[1]))kunReadings.set(m[1],new Set());
+   const set=kunReadings.get(m[1]);set.add(stem);
+   if(/^[きぎしじちにびみりい]$/u.test(m[2]))set.add(reading);
+  }
+  return kunReadings;
+ }
+ const graphCache=new Map();
+ const canonical=v=>hira(v).replace(/[\u3041-\u3096]/g,c=>String.fromCharCode(c.charCodeAt(0)+96)).replace(/[\s\p{P}\p{S}]/gu,'');
+ function graph(input){
+  const raw=canonical(input);
+  if(graphCache.has(raw))return graphCache.get(raw);
+  const s=hira(raw),edges=[[]];let start=0;
+  const node=()=>{edges.push([]);return edges.length-1};
+  const segment=options=>{
+   const tails=[];
+   for(const value of new Set(options.map(canonical).filter(Boolean))){
+    const chars=[...value];let at=start;
+    for(let i=0;i<chars.length-1;i++){const next=node();edges[at].push([next,chars[i]]);at=next;}
+    tails.push([at,chars.at(-1)]);
+   }
+   const end=node();for(const [at,c] of tails)edges[at].push([end,c]);start=end;
+  };
+  for(let i=0;i<s.length;){
+   let word=String.fromCodePoint(s.codePointAt(i)),reading=null;
+   if(/\p{Script=Han}/u.test(word)){
+    for(let n=Math.min(maxLen,s.length-i);n>=word.length;n--){
+     const w=s.slice(i,i+n),r=words.get(w);
+     if(r){word=w;reading=r;break;}
+    }
+   }
+   const options=[word];
+   if(reading)options.push(reading);
+   if([...word].length===1&&/\p{Script=Han}/u.test(word)){
+    options.push(...(alternativeReadings[word]||[]),...(commonKun().get(word)||[]));
+   }
+   segment(options);i+=word.length;
+  }
+  if(graphCache.size>=512)graphCache.clear();
+  const result={edges,end:start};graphCache.set(raw,result);return result;
+ }
+ root.KurashiJapaneseReading={key,variants,graph};
 })(typeof window==='undefined'?globalThis:window);

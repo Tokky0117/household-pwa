@@ -3,7 +3,7 @@ name: Deploy v99 trial GAS only
 on:
   push:
     branches: [preview-v99-household-first]
-    paths: ['gas/Api.gs', 'gas/Setup.gs', 'diagnostics/SchemaV2.gs', '.github/workflows/gas-stage-v99.yml', 'tests/no-login-household.mjs', 'tests/schema-v2.mjs']
+    paths: ['gas/Api.gs', 'gas/Setup.gs', 'diagnostics/SchemaV2.gs', 'diagnostics/SchemaAudit.gs', '.github/workflows/gas-stage-v99.yml']
   workflow_dispatch:
 
 permissions:
@@ -37,10 +37,7 @@ jobs:
           cp gas/Setup.gs "$RUNNER_TEMP/Setup.js"
           node --check "$RUNNER_TEMP/Api.js"
           node --check "$RUNNER_TEMP/Setup.js"
-          node tests/no-login-household.mjs
-          node tests/v99-household-first.mjs
-          node tests/trial-sheet-schema-cutover.mjs
-          node tests/schema-v2.mjs
+          node scripts/test-preview.mjs
       - name: Prepare temporary credentials and target
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
@@ -190,6 +187,40 @@ jobs:
           done
           test "$ready" = true
           echo 'Existing migrated trial GAS deployment updated and bootstrap verified.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure read-only trial bootstrap, no household values logged
+        env:
+          PROD_ENDPOINT: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const code=readFileSync('live-client.js','utf8');
+          const url=code.match(/const ENDPOINT='([^']+)'/)?.[1];
+          const expected='https://script.google.com/macros/s/AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ/exec';
+          assert.ok(url===expected && url!==process.env.PROD_ENDPOINT,'TRIAL_ENDPOINT_GUARD');
+          const times=[];
+          for(let i=0;i<5;i++){
+            const start=performance.now();
+            const response=await fetch(url,{
+              method:'POST',
+              headers:{'Content-Type':'text/plain;charset=utf-8'},
+              body:JSON.stringify({action:'bootstrap',payload:{},client_schema_version:2,schema_version:2}),
+              signal:AbortSignal.timeout(30000)
+            });
+            assert.ok(response.ok,'HTTP_'+response.status);
+            let body;
+            try{body=await response.json()}catch{throw Error('INVALID_JSON')}
+            const ms=Math.round(performance.now()-start);
+            assert.ok(body.ok===true && body.data?.schema_version===2,'TRIAL_BOOTSTRAP_NOT_READY');
+            for(const k of ['household_items','products','retail_chains','receipt_name_mappings','records','record_items']){
+              assert.ok(Array.isArray(body.data[k]),'INVALID_TABLE_'+k);
+            }
+            times.push(ms);
+            console.log('TRIAL_BOOTSTRAP_SAMPLE '+JSON.stringify({sample:i+1,ms}));
+          }
+          const ordered=[...times].sort((a,b)=>a-b);
+          console.log('TRIAL_BOOTSTRAP_BENCHMARK '+JSON.stringify({samples:times,minMs:ordered[0],medianMs:ordered[2],maxMs:ordered[4]}));
+          NODE
       - name: Remove local credentials
         if: always()
         shell: bash

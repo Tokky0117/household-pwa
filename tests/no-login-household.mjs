@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
-import {IDBFactory} from 'fake-indexeddb';
+import {IDBFactory,IDBKeyRange} from 'fake-indexeddb';
 
 const setup=readFileSync(new URL('../gas/Setup.gs',import.meta.url),'utf8');
 const api=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 const client=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
+const inputCode=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
 const packageCode=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const validator=readFileSync(new URL('../receipt-validation.js',import.meta.url),'utf8');
@@ -116,6 +117,20 @@ const v2ProductPayload={name:'商品Ａ',package_quantity:100,package_unit:'g',h
 const v2Product=v2.call('product.create',v2ProductPayload,'op-v2-product-create-123456').data.entity;
 assert.equal(Object.hasOwn(v2Product,'normalized_name'),false);
 assert.equal(v2.call('product.create',{...v2ProductPayload,name:'商品a'},'op-v2-product-duplicate-123').error.code,'DUPLICATE');
+// Product rule version travels outside the immutable operation payload.
+{
+ const strictFixture=fixture(api,2),fields={client_schema_version:2,schema_version:2,product_validation_version:1};
+ const legacy={name:'ＭＩＬＫ',package_quantity:1000,package_unit:'mL',household_item_id:null};
+ const first=strictFixture.call('product.create',legacy,'op-strict-first-123456789','',fields);
+ assert.equal(first.ok,true);
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'milk',package_quantity:1,package_unit:'L'},'op-strict-dupe-123456789','',fields).error.code,'DUPLICATE');
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'large',package_quantity:100001},'op-strict-max-123456789','',fields).error.code,'BAD_REQUEST');
+ assert.equal(strictFixture.call('product.create',{...legacy,name:'precision',package_quantity:1.0001},'op-strict-precision-123456789','',fields).error.code,'BAD_REQUEST');
+ const old={...legacy,name:'large',package_quantity:100001};
+ const oldResult=strictFixture.call('product.create',old,'op-legacy-large-123456789');
+ assert.equal(oldResult.ok,true,'Previously queued requests retain the old acceptance range');
+ assert.equal(strictFixture.call('product.create',old,'op-legacy-large-123456789','',fields).data.entity.product_id,oldResult.data.entity.product_id,'Completed immutable operations replay before new validation');
+}
 const v2Store=v2.call('store.create',{name:'店舗Ａ'},'op-v2-store-create-12345678').data.entity;
 assert.equal(Object.hasOwn(v2Store,'normalized_name'),false);
 assert.equal(v2.call('store.rename',{chain_id:v2Store.chain_id,name:'店舗B',previous_name:'店舗Ａ'},'op-v2-store-rename-12345678').ok,true);
@@ -245,7 +260,7 @@ const mockFetch=async(url,options)=>{
  assert.match(url,/^https:\/\/script\.google\.com\/macros\/s\//);
  const req=JSON.parse(options.body);sent.push(req);
  if(!online)throw Error('SIMULATED_OFFLINE');
- const response=temp.call(req.action,req.payload,req.operation_id,req.id_token);
+ const response=temp.call(req.action,req.payload,req.operation_id,req.id_token,{client_schema_version:2,schema_version:2,...(req.product_validation_version===1?{product_validation_version:1}:{})});
  if(loseOneWriteResponse&&['item.update','item.reorder','product.reorder','record.create'].includes(req.action)){
   loseOneWriteResponse=false;
   throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT');
@@ -258,10 +273,12 @@ function appSession(idbFactory=factory,fetcher=mockFetch){
   runScripts:'outside-only',pretendToBeVisual:true
  });
  Object.defineProperty(dom.window,'indexedDB',{configurable:true,value:idbFactory});
+ Object.defineProperty(dom.window,'IDBKeyRange',{configurable:true,value:IDBKeyRange});
  dom.window.fetch=fetcher;dom.window.scrollTo=()=>{};
  dom.window.HTMLElement.prototype.scrollIntoView=()=>{}; // supported by iOS Safari, absent in jsdom
  dom.window.console=console;
- dom.window.eval(packageCode);
+ dom.window.eval(inputCode);
+  dom.window.eval(packageCode);
  dom.window.eval(client);
  dom.window.eval(validator);
  dom.window.eval(reviewModel);
@@ -341,6 +358,71 @@ async function waitFor(test,description){
  throw Error('Timeout: '+description);
 }
 
+// A stock tap must be visible while a slow background bootstrap is still unresolved.
+{
+ const server=fixture(api);
+ const item=server.call('item.create',{name:'遅延検証'},'op-slow-read-stock-seed-12345678').data.entity;
+ let release=null,hold=false;
+ const phone=appSession(new IDBFactory(),async(url,options)=>{
+  const req=JSON.parse(options.body);
+  const response=server.call(req.action,req.payload,req.operation_id,req.id_token);
+  if(req.action==='bootstrap'&&hold)await new Promise(resolve=>{release=resolve;});
+  return {ok:true,text:async()=>JSON.stringify(response)};
+ });
+ try{
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'slow bootstrap fixture ready');
+  const button=phone.window.document.querySelector('[data-stock="'+item.household_item_id+'"]');
+  const before=button.getAttribute('aria-pressed');
+  hold=true;const pending=phone.window.KurashiLive.load();
+  await waitFor(()=>!!release,'background request is held');
+  button.click();
+  const start=Date.now();
+  await waitFor(()=>button.getAttribute('aria-pressed')!==before,'stock changes before network response');
+  assert.ok(Date.now()-start<1000,'local stock response within one second in simulated browser');
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  hold=false;release();await pending;
+  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'slow bootstrap stock flush');
+ }finally{hold=false;release?.();phone.window.close();}
+}
+// Read-only resume refresh and Safari AbortError must agree in header/settings.
+{
+ let releaseRead=null,abortRead=false;
+ const phone=appSession(new IDBFactory(),async(url,options)=>{
+  const req=JSON.parse(options.body);
+  if(req.action==='bootstrap'&&abortRead)throw new DOMException('The operation was aborted','AbortError');
+  if(req.action==='bootstrap'&&releaseRead)await releaseRead.promise;
+  return mockFetch(url,options);
+ });
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'resume regression ready');
+ phone.window.document.querySelector('[data-tab="settings"]').click();
+ assert.ok(phone.window.document.querySelector('.header-sync'),'header visible by default');
+ const toggle=phone.window.document.querySelector('#show-sync-status');
+ assert.ok(toggle&&toggle.checked);
+ toggle.click();
+ assert.equal(phone.window.document.querySelector('.header-sync'),null);
+ toggle.click();
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期済み');
+ let release;
+ releaseRead={promise:new Promise(resolve=>{release=resolve;})};
+ const loading=phone.window.KurashiLive.load();
+ await waitFor(()=>phone.window.KurashiLive.state().busy,'resume read in progress');
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期中・同期待ち');
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'同期中…');
+ release();releaseRead=null;await loading;
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'未反映の操作なし');
+ abortRead=true;assert.equal(await phone.window.KurashiLive.load(),false);
+ assert.match(phone.window.KurashiLive.state().error,/通信が中断/);
+ assert.equal(phone.window.document.querySelector('#settings-sync-status')?.textContent,'同期できません');
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期中・同期待ち');
+ assert.match(phone.window.document.querySelector('.settings-sync-note')?.textContent,/再試行/);
+ abortRead=false;assert.equal(await phone.window.KurashiLive.retry(),true);
+ assert.equal(phone.window.document.querySelector('.header-sync')?.getAttribute('aria-label'),'同期済み');
+ phone.window.document.querySelector('#show-sync-status').click();
+ assert.equal(phone.window.document.querySelector('.header-sync'),null);
+ assert.equal(phone.window.document.querySelector('.tab-sync-warning').hidden,true);
+ phone.window.close();
+}
+
  // Exercise retry from a device with a durable operation held by a server fault,
  // and bootstrap recovery from a separate device without a pending local queue.
 {
@@ -364,6 +446,10 @@ async function waitFor(test,description){
   const first=requests.find(x=>x.action==='item.update');
   assert.ok(first);
   assert.equal(phone.window.KurashiLive.state().queued,1);
+  assert.equal(phone.window.document.querySelector('.header-sync')?.classList.contains('is-error'),true);
+  phone.window.document.querySelector('[data-tab="settings"]').click();
+  phone.window.document.querySelector('#show-sync-status').click();
+  assert.equal(phone.window.document.querySelector('.tab-sync-warning')?.hidden,false,'blocked operations show a settings badge when header disabled');
   refuse=false;
   await phone.window.KurashiLive.retry();
   await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'retry test queue drained');
@@ -439,14 +525,17 @@ let a=appSession();
 await waitFor(()=>a.window.KurashiLive.state().loaded&&pill(a)==='あり','first Sheets bootstrap');
 assert.equal(a.window.document.querySelector('[data-act="copyList"]'),null,
  'the inventory header no longer exposes the removed copy action');
-assert.ok(!a.window.document.querySelector('.list-help')?.textContent.includes('左上のコピー'),
- 'inventory help no longer advertises the removed copy action');
+assert.equal(a.window.document.querySelector('.list-help'),null,'inventory help is removed');
+assert.ok(a.window.document.querySelector('.head-scroll-top'),'shared header has scroll-to-top action');
+assert.ok(a.window.document.querySelector('.header-sync'),'header sync defaults on');
 // Each offline tap saves to IndexedDB and flips the same DOM button immediately.
 online=false;
 const sameStockButton=a.window.document.querySelector('[data-stock="'+id+'"]');
+const originalPriceNode=a.window.document.querySelector('[data-item-id="'+id+'"] .list-prices')?.firstElementChild;
 clickStock(a);
 await waitFor(()=>pill(a)==='なし'&&a.window.KurashiLive.state().queued===1,
  'first tap persists, updates visible stock');
+assert.equal(a.window.document.querySelector('[data-item-id="'+id+'"] .list-prices')?.firstElementChild,originalPriceNode,'stock-only notifications preserve price DOM');
 clickStock(a);
 await waitFor(()=>pill(a)==='あり'&&a.window.KurashiLive.state().queued===0,
  'second tap cancels the unsent stock change');
@@ -551,6 +640,7 @@ assert.equal(getVersion(),3,'replay did not toggle again');
 assert.equal(temp.db.processed_operations.length,afterCommit,
  'GAS did not create an extra processed operation');
 assert.equal(pill(c),'なし');
+await waitFor(()=>!c.window.KurashiLive.state().busy,'initial replay settles before settings assertion');
 c.window.document.querySelector('[data-tab="settings"]').click();
 const appVersion=app.match(/^const APP_VERSION='(\d+\.\d+\.\d+)';/m)?.[1];
 assert.ok(appVersion,'app.js declares a semantic app version');
@@ -558,9 +648,10 @@ assert.ok(c.window.document.body.textContent.includes('試作 v'+appVersion),
  'Settings shows the current app version without hard-coding an old release');
 const liveSettings=c.window.document.querySelector('.settings-overview');
 assert.ok(liveSettings,'Live settings uses the new section-based overview');
-assert.equal(liveSettings.querySelectorAll('.settings-overview-section').length,4,
- 'Sync, product master, store master, and OCR alias management are distinct settings sections');
+assert.equal(liveSettings.querySelectorAll('.settings-overview-section').length,3,
+ 'Sync, registered products, and store display names remain in settings');
 assert.ok(liveSettings.querySelector('[data-act="storeMasters"]'));
+assert.deepEqual(Array.from(liveSettings.querySelectorAll('.settings-link-row button'),el=>el.dataset.act),['storeMasters','masterProducts']);
 assert.equal(liveSettings.querySelectorAll('.panel').length,0,
  'Settings content is not wrapped in decorative cards');
 assert.equal(liveSettings.querySelector('#settings-sync-status')?.textContent,'未反映の操作なし',
@@ -573,9 +664,8 @@ assert.ok(!liveSettings.querySelector('.tag'),
  'Old connected-state badge no longer contradicts current errors or cache');
 assert.ok(!liveSettings.textContent.includes('Googleログイン一時停止中'),
  'The live settings screen still communicates temporary authentication mode');
-assert.ok(liveSettings.querySelector('[data-act="masterProducts"]')&&
- liveSettings.querySelector('[data-act="aliasManage"]'),
- 'Both pre-existing management routes remain reachable');
+assert.ok(liveSettings.querySelector('[data-act="masterProducts"]'));
+assert.equal(liveSettings.querySelector('[data-act="aliasManage"]'),null,'Alias management is no longer exposed in settings');
 assert.ok(liveSettings.querySelector('.settings-version-row'),
  'Version is moved to the bottom of the overview');
 
@@ -904,12 +994,20 @@ let productSession=appSession();
 await waitFor(()=>productSession.window.KurashiLive.state().loaded,
  'product queue ready');
 online=false;
+const beforeInvalid=productSession.window.KurashiLive.state().queued;
+await assert.rejects(productSession.window.KurashiLive.save('item.create',{name:'+洗剤'}),/日用品名/);
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'<商品>',package_quantity:null,package_unit:null,household_item_id:null}),/商品名/);
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'容量不正',package_quantity:100001,package_unit:'g',household_item_id:null}),/内容量/);
+assert.equal(productSession.window.KurashiLive.state().queued,beforeInvalid,'Invalid input must not become a durable queued operation');
 const localItem=await productSession.window.KurashiLive.save('item.create',
  {name:'仮ID商品用日用品'});
 const localProduct=await productSession.window.KurashiLive.save('product.create',
  {name:'テスト商品',package_quantity:3,package_unit:'本',
  household_item_id:localItem.household_item_id});
 assert.match(localProduct.product_id,/^local-/);
+const beforeDuplicate=productSession.window.KurashiLive.state().queued;
+await assert.rejects(productSession.window.KurashiLive.save('product.create',{name:'テスト商品',package_quantity:3,package_unit:'本',household_item_id:null}),/同じ商品/);
+assert.equal(productSession.window.KurashiLive.state().queued,beforeDuplicate);
 const localEdited=await productSession.window.KurashiLive.save('product.update',
  {product_id:localProduct.product_id,name:'テスト商品改',
  package_quantity:4,package_unit:'本',version:1});
@@ -934,6 +1032,13 @@ assert.equal(savedProduct.household_item_id,savedItem.household_item_id,
 assert.equal(Number(savedProduct.version),4,'create, edit, unlink, relink all persisted');
 assert.equal(productRestart.window.KurashiLive.catalogueOf(
  temp.call('bootstrap').data).products.find(x=>x.id===savedProduct.product_id).version,4);
+// A stale temporary group ID captured before acknowledgement is still valid
+// for creating or assigning a product after the parent has been synchronized.
+const staleGroupProduct=await productRestart.window.KurashiLive.save('product.create',{
+ name:'正式ID切替後の仮ID商品',package_quantity:null,package_unit:null,
+ household_item_id:localItem.household_item_id});
+assert.equal(staleGroupProduct.household_item_id,savedItem.household_item_id);
+await waitFor(()=>productRestart.window.KurashiLive.state().queued===0,'stale group ID creation synchronized');
 productRestart.window.close();
 
 /* Exercise product management via the original v46 DOM instead of only direct
@@ -954,6 +1059,22 @@ productNameInput.value='UI連携商品80g×3袋';
 productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 assert.equal(productQuantityInput.value,'240','multipack size autofills in the live form');
 assert.equal(productForm.querySelector('[name="unit"]').value,'g');
+const clearProductName=productForm.querySelector('[data-search-clear="new-product-name"]');
+const clearPackage=productForm.querySelector('[data-search-clear="new-product-quantity"]');
+assert.ok(clearProductName&&!clearProductName.hidden&&clearPackage&&!clearPackage.hidden,'name and inferred package share clear controls');
+productNameInput.focus();
+productNameInput.dispatchEvent(new productUI.window.CompositionEvent('compositionstart',{bubbles:true}));
+clearProductName.click();
+assert.equal(productNameInput.value,'UI連携商品80g×3袋','clear must not destroy active IME composition');
+productNameInput.dispatchEvent(new productUI.window.CompositionEvent('compositionend',{bubbles:true}));
+clearProductName.click();
+assert.equal(productNameInput.value,'');
+assert.equal(productQuantityInput.value,'','clearing automatic name also clears inferred capacity');
+assert.equal(productUI.window.document.activeElement,productNameInput,'clear preserves native focus');
+assert.ok(clearProductName.hidden&&clearPackage.hidden);
+productNameInput.value='UI連携商品80g×3袋';
+productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
+assert.equal(productQuantityInput.value,'240','inference continues after clear');
 productQuantityInput.focus();
 assert.equal(productUI.window.document.activeElement,productQuantityInput,'The native capacity input accepts focus');
 assert.equal(productForm.querySelector('.product-package-details input[name="quantity"]'),productQuantityInput,'Capacity remains in its original form location');
@@ -962,6 +1083,12 @@ productQuantityInput.value='250';
 productQuantityInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 assert.equal(new productUI.window.FormData(productForm).get('quantity'),'250');
 assert.equal(productForm.querySelector('.product-package-details').dataset.packageMode,'manual');
+clearPackage.click();
+assert.equal(new productUI.window.FormData(productForm).get('quantity'),'');
+assert.equal(productForm.querySelector('.product-package-details').dataset.packageMode,'manual','explicitly cleared capacity stays unset');
+assert.equal(productUI.window.document.activeElement,productQuantityInput);
+productQuantityInput.value='250';
+productQuantityInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
 productQuantityInput.blur();
 productNameInput.value='UI連携商品90g×3袋';
 productNameInput.dispatchEvent(new productUI.window.Event('input',{bubbles:true}));
@@ -1003,6 +1130,37 @@ await waitFor(()=>productUI.window.KurashiLive.state().queued===0 &&
  'v46 picker relink persists to Sheets');
 productUI.window.close();
 console.log('v54: product API + durable offline queue + actual v46 create/edit/unlink/relink UI: OK');
+
+// Regression: create a household offline, open its product editor before
+// its ID is acknowledged, then submit via the real button after acknowledgement.
+let newParentUI=appSession();
+await waitFor(()=>newParentUI.window.KurashiLive.state().loaded&&!newParentUI.window.KurashiLive.state().busy,'new household ID test ready');
+online=false;
+newParentUI.window.document.querySelector('[data-act="add"]').click();
+const newParentForm=newParentUI.window.document.getElementById('itemForm');
+newParentForm.querySelector('#name').value='新規日用品ID切替検証';
+newParentForm.querySelector('[type="submit"]').click();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===1&&!!newParentUI.window.document.querySelector('[data-act="productPick"]'),'temporary household comparison opens');
+newParentUI.window.document.querySelector('[data-act="productPick"]').click();
+const newParentProductForm=newParentUI.window.document.getElementById('productCreateForm');
+const newParentProductName=newParentProductForm.querySelector('#new-product-name');
+newParentProductName.value='読み取り名なしの商品ID切替検証';
+newParentProductName.dispatchEvent(new newParentUI.window.Event('input',{bubbles:true}));
+online=true;
+await newParentUI.window.KurashiLive.retry();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.household_items.some(x=>x.name==='新規日用品ID切替検証'),'parent ID acknowledged while editor open');
+assert.equal(newParentUI.window.document.getElementById('productCreateForm'),newParentProductForm,'acknowledgement preserves open form');
+assert.equal(newParentProductName.value,'読み取り名なしの商品ID切替検証');
+newParentProductForm.querySelector('[type="submit"]').click();
+await waitFor(()=>newParentUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(x=>x.name==='読み取り名なしの商品ID切替検証'),'product without receipt alias saves after ID acknowledgement');
+const parentSnapshot=temp.call('bootstrap').data;
+const newParent=parentSnapshot.household_items.find(x=>x.name==='新規日用品ID切替検証');
+const newChild=parentSnapshot.products.find(x=>x.name==='読み取り名なしの商品ID切替検証');
+assert.equal(newChild.household_item_id,newParent.household_item_id);
+assert.ok(!parentSnapshot.receipt_name_mappings.some(x=>x.auto_match_product_id===newChild.product_id));
+assert.ok(newParentUI.window.document.querySelector('[data-pedit="'+newChild.product_id+'"]'),'comparison shows the newly registered product');
+newParentUI.window.close();
+console.log('v99.58: temporary household ID reconciled during open product editor; no receipt alias required');
 
 // Product ordering uses the same transaction queue and idempotent GAS journal.
 const orderServer=fixture(api);
@@ -1077,10 +1235,14 @@ newOrder.splice(newOrder.indexOf(dragA.product_id),0,dragB.product_id);
 assert.deepEqual(shown(prodApp),newOrder,'product order instantly visible offline');
 prodApp.window.close();online=true;
 let restartedProd=appSession();
-await waitFor(()=>restartedProd.window.KurashiLive.state().queued===0&&
+// Server success and an empty queue can be observed before the restarted
+// application's cached inventory has loaded and its click target is rendered.
+await waitFor(()=>restartedProd.window.KurashiLive.state().loaded&&
+ restartedProd.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.products.find(x=>x.product_id===dragB.product_id)
- .household_item_order===newOrder.indexOf(dragB.product_id)+1,
- 'product reorder reaches Sheets on PWA restart');
+ .household_item_order===newOrder.indexOf(dragB.product_id)+1&&
+ !!restartedProd.window.document.querySelector('[data-open="'+id+'"]'),
+ 'product reorder reaches Sheets and inventory row renders on PWA restart');
 restartedProd.window.document.querySelector('[data-open="'+id+'"]').click();
 assert.deepEqual(shown(restartedProd),newOrder);
 loseOneWriteResponse=true;
@@ -1175,6 +1337,10 @@ assert.equal(recordFixture.db.record_items.length,3,'no duplicate receipt rows')
 assert.equal(recordFixture.call('record.create',{...receiptPayload,
  record_date:'2026-02-31'},'op-record-bad-date-abcdef12345').error.code,
  'BAD_REQUEST','invalid calendar dates cannot be saved');
+for(const [suffix,changes] of [['fraction',{quantity:.35}],['blank',{line_total_tax_included:''}],['zero',{quantity:0}]]){
+ const result=recordFixture.call('record.create',{...receiptPayload,items:[{...receiptLine,...changes}]},'op-record-invalid-'+suffix+'-123456789');
+ assert.equal(result.error.code,'BAD_REQUEST','Invalid receipt data is refused by the real API');
+}
 const unlinkedShelfFixture=fixture(api);
 const unlinkedShelfStore=unlinkedShelfFixture.call('store.create',{name:'商品未設定値札店舗'},
  'op-shelf-unlinked-store-abcdef12345').data.entity.chain_id;
@@ -1328,10 +1494,9 @@ let recordStoreSheet=recordUI.window.document.querySelector('.store-picker-overl
 assert.ok(recordStoreSheet,'manual receipt opens a single shared store selection sheet');
 assert.equal(recordUI.window.document.body.style.position,'fixed',
  'Store picker locks a full-page editor while it is open');
-assert.ok(recordStoreSheet.querySelector('.store-picker-create>.tertiary>span'),
- 'new store uses the common tertiary action');
-recordStoreSheet.querySelector('[data-act="storePickerShowNew"]').click();
-recordStoreSheet.querySelector('#store-picker-new-name').value='アプリ実機試験用チェーン';
+assert.ok(recordStoreSheet.querySelector('#storePickerNewForm .formactions>.primary'),
+ 'new store uses the common registration action');
+recordStoreSheet.querySelector('#store-picker-search').value='アプリ実機試験用チェーン';
 recordStoreSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.equal(recordForm.querySelector('[name="chain_name"]').value,'アプリ実機試験用チェーン',
@@ -1351,6 +1516,13 @@ recordForm.querySelector('[name="name-1"]').value='手入力統合試験100g';
 assert.equal(recordForm.querySelector('[name="qty-1"]').value,'1');
 assert.equal(recordForm.querySelector('[name="category"]'),null,'budget category is retired');
 online=false;
+const beforeInvalidReceipt=recordUI.window.KurashiLive.state().queued;
+for(const [field,bad,good] of [['qty-0','0.35','2'],['amount-0','','340']]){
+ recordForm.querySelector('[name="'+field+'"]').value=bad;
+ recordForm.dispatchEvent(new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
+ assert.equal(recordUI.window.KurashiLive.state().queued,beforeInvalidReceipt,'Invalid receipt input does not enter the durable queue');
+ recordForm.querySelector('[name="'+field+'"]').value=good;
+}
 recordForm.dispatchEvent(new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>recordUI.window.KurashiLive.state().queued===3,
  'store, one deduplicated product and multi-line receipt queued atomically while offline');
@@ -1438,7 +1610,7 @@ assert.equal(recordReopened.window.document.querySelector('[data-tab="budget"]')
 recordReopened.window.close();
 
 // A previously saved draft must be protected when opening manual input
-// or editing an existing saved record. No photo data is persisted.
+// or editing an existing saved record. Recovery photos are separate from structured drafts.
 let draftSeed=appSession();
 await waitFor(()=>draftSeed.window.KurashiLive.state().loaded,'draft fixture startup');
 await draftSeed.window.KurashiLive.saveReceiptDraft({
@@ -1700,6 +1872,29 @@ assert.equal(resumedForm.querySelector('#scan-count-warning').hidden,true,
 await resumedScan.window.KurashiLive.saveReceiptDraft(null);
 resumedScan.window.close();
 
+// Independent recovery session: a closed document can reopen its selected
+// photo without sending photo bytes to GAS or creating a structured draft.
+const photoDb=new IDBFactory();
+let photoSeed=appSession(photoDb);
+await waitFor(()=>photoSeed.window.KurashiLive.state().loaded,'photo recovery household');
+const recoveryFile=new photoSeed.window.File(['local-photo-test'],'receipt-recovery.png',{type:'image/png'});
+await photoSeed.window.KurashiLive.saveReceiptScanPhotos([recoveryFile]);
+assert.equal(await photoSeed.window.KurashiLive.loadReceiptDraft(),null);
+photoSeed.window.close();
+const photoRestart=appSession(photoDb);
+await waitFor(()=>photoRestart.window.KurashiLive.state().loaded,'photo restart household');
+photoRestart.window.document.querySelector('[data-tab="receipt"]').click();
+await waitFor(()=>!!photoRestart.window.document.querySelector('[data-act="resumeScanDraft"]'),'photo-only recovery row');
+photoRestart.window.document.querySelector('[data-act="resumeScanDraft"]').click();
+await waitFor(()=>!!photoRestart.window.document.querySelector('[data-act="scanStart"]'),'restored scan retry action');
+assert.equal(photoRestart.window.document.querySelectorAll('.scan-photo-tile').length,1);
+assert.equal((await photoRestart.window.KurashiLive.loadReceiptScanPhotos())[0].size,recoveryFile.size);
+photoRestart.window.document.querySelector('[data-act="back"]').click();
+await pause(100);
+assert.equal((await photoRestart.window.KurashiLive.loadReceiptScanPhotos()).length,0,'discard deletes local photo recovery');
+photoRestart.window.close();
+console.log('Local-only photo recovery and discard OK');
+
 console.log('v59: PaddleOCR main entry, original queue, budget placeholder: OK');
 
 
@@ -1893,10 +2088,11 @@ const bulkReview=bulkUI.window.document.getElementById('scanConfirmForm');
 bulkReview.dispatchEvent(new bulkUI.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!bulkUI.window.document.querySelector('[data-act="recordProductOpen"]'),
  'saved receipt opens its detail where individual product operations live');
-assert.match(bulkUI.window.document.body.textContent,/商品未設定/);
+assert.match(bulkUI.window.document.body.textContent,/商品候補|商品未特定/);
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const individualForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.ok(individualForm,'product editor uses one shared half sheet');
+assert.ok(individualForm.closest('.saved-product-editor')&&individualForm.querySelector('#record-product-entry-heading'),'Same sheet separates registration controls');
 assert.equal(individualForm.querySelector('[name="group"]'),null,'Household setup is separate from receipt product registration');
 assert.ok(individualForm.querySelector('[name="quantity"]'),
  'receipt product registration offers optional package capacity');
@@ -1926,11 +2122,39 @@ bulkUI.window.document.querySelector('.receipt-stock-offer:not(.is-leaving) [dat
 await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.household_items.find(x=>x.household_item_id===linkedHousehold.household_item_id).in_stock===true,'Snackbar confirms the stock change');
 assert.equal(bulkUI.window.document.querySelector('.household-setup-offer:not(.is-leaving)'),null,'Offer is dismissed after setting');
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const changedProductForm=bulkUI.window.document.getElementById('recordProductCreateForm');
+assert.equal(changedProductForm.querySelector('[name="name"]').value,individualProduct.name,'Change initializes from the selected master');
+assert.match(changedProductForm.querySelector('.saved-product-current').textContent,/現在の設定/);
+assert.ok(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change.tertiary'),'Matched card uses the standard tertiary action');
+assert.equal(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change').classList.contains('ui-action-compact'),false,'Change uses normal rather than supporting-text typography');
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Unchanged product cannot be registered again');
+assert.equal(changedProductForm.querySelector('[data-act="recordProductChoose"][data-product-id="'+individualProduct.product_id+'"]'),null,'Current product is not offered as a change target');
+const changeName=changedProductForm.querySelector('[name="name"]');
+changeName.value='別の商品候補';
+changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,false,'Changing product fields enables creation');
+assert.equal(changedProductForm.querySelector('#record-product-entry-heading').textContent,'新しい商品として登録');
+changeName.value=individualProduct.name;
+changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring identical fields disables creation');
+const changedCapacity=changedProductForm.querySelector('[name="quantity"]'),originalCapacity=changedCapacity.value;
+changedCapacity.value='123';
+changedCapacity.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,false,'Changing only capacity enables a new product');
+changedCapacity.value=originalCapacity;
+changedCapacity.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring capacity disables the button again');
 bulkUI.window.document.querySelector('[data-act="recordProductUnlink"]').click();
 await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>aliasText(temp,x)==='レシート個別登録テスト固有'&&!x.linked_product_id),
  'unlink affects only the saved receipt item');
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const initialCandidateForm=bulkUI.window.document.getElementById('recordProductCreateForm');
+assert.equal(initialCandidateForm.querySelector('[name="name"]').value,individualProduct.name,'The best existing candidate is preselected after unlink');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').textContent,'新規登録する');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').disabled,true,'Unchanged existing candidate must be tapped, not registered again');
+assert.ok(initialCandidateForm.querySelector('[data-act="recordProductChoose"] .catalogue-candidate-end'),'Existing candidate has navigation affordance');
+assert.ok(!temp.call('bootstrap').data.record_items.find(x=>aliasText(temp,x)==='レシート個別登録テスト固有')?.linked_product_id,'Opening the editor never writes the link');
 {const x=bulkUI.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));}
 const productChoice=bulkUI.window.document.querySelector('[data-act="recordProductChoose"]');
 assert.ok(productChoice,'registered products are available through the common picker');
@@ -1983,11 +2207,13 @@ const receiptButton=bulkBatchSession.window.document.querySelector(
  '[data-act="recordDetail"][data-record-id="'+bulkRecordId+'"]');
 assert.ok(receiptButton,'saved bulk receipt is listed on another device');
 receiptButton.click();
-assert.ok(bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"]'));
+assert.ok(bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"].tertiary.scan-ai-entry'),'Bulk AI candidate registration uses the same AI action color class');
+const aiCandidateName=bulkBatchSession.window.document.querySelector('.saved-receipt-card .scan-review-primary.scan-proposed-name:has(.scan-candidate-mark)');
+assert.ok(aiCandidateName&&!aiCandidateName.classList.contains('scan-matched-product'),'AI candidate and confirmed product use distinct shared typography classes');
 bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"]').click();
 const bulkDialog=bulkBatchSession.window.document.querySelector('.dialog-receipt-bulk');
 assert.ok(bulkDialog&&bulkDialog.textContent.includes('一括新規商品テスト')&&
- bulkDialog.textContent.includes('一括既存商品テスト'));
+ bulkDialog.textContent.includes('一括既存商品テスト')&&bulkDialog.textContent.includes('1440g'));
 assert.ok(!bulkDialog.textContent.includes('一括対応先不明'),
  'ambiguous existing-name guess is not offered for batch registration');
 bulkBatchSession.window.document.querySelector('[data-dialog="confirmRecordBulk"]').click();
@@ -2299,7 +2525,7 @@ console.log('v61: KitKat canonical master, chocolate item link, original receipt
 /* v62: Product masters can exist without household_items, and a recognized
  * chain + the explicitly confirmed receipt alias links on re-import, even
  * when the initial receipt was never saved. */
-const standaloneName='キットカット濃い抹茶10袋（単独マスタ試験）';
+const standaloneName='キットカット濃い抹茶10袋限定'; // Two added characters remain above the 85% similarity threshold.
 const standaloneRaw='キットカットコイマッチャ10フクロ試験';
 const standaloneChain=temp.call('store.create',{name:'コストコ'},
  'op-v62-costco-chain-create-abcdefghijklmn');
@@ -2353,6 +2579,9 @@ assert.ok(standaloneProductForm&&!standaloneProductForm.querySelector('[name="gr
 standaloneProductForm.querySelector('[name="name"]').value=standaloneName;
 standaloneProductForm.dispatchEvent(new standaloneSession.window.Event(
  'submit',{bubbles:true,cancelable:true}));
+const standaloneWarning=standaloneSession.window.document.querySelector('[data-dialog="confirmSimilarProduct"]');
+assert.ok(standaloneWarning,'A similar existing product requires explicit new-registration confirmation');
+standaloneWarning.click();
 await waitFor(()=>standaloneSession.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.products.some(x=>x.name===standaloneName&&!x.household_item_id),
  'product.create with null household group syncs from saved receipt');
@@ -2381,7 +2610,7 @@ assert.equal(matchedReview.querySelector('[name="chain"]').value,standaloneChain
 assert.equal(matchedReview.querySelector('[name="product-0"]'),null,
  'automatic matching is deferred until after saving');
 const totalText=matchedReview.querySelector('#scan-sum-text').textContent;
-assert.match(totalText,/合計金額：/);
+assert.match(totalText,/税込合計：/);
 matchedReview.dispatchEvent(new readAgain.window.Event('submit',{
  bubbles:true,cancelable:true
 }));
@@ -2433,10 +2662,26 @@ reviewField('chain').dispatchEvent(new relinkSession.window.Event('change',{bubb
 assert.equal(relinkSession.window.document.querySelector('[name="name-0"]'),null);
 assert.equal(relinkSession.window.document.querySelector('.scan-ocr-name').textContent,
  standaloneRaw,'OCR name remains immutable after retailer changes');
+const priorRelinkIds=new Set(temp.call('bootstrap').data.record_items.map(x=>x.record_item_id));
 relinkSession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new relinkSession.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>!!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]'),
- 'saved receipt exposes common registered-product picker');
+await waitFor(()=>!!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]')&&
+ relinkSession.window.KurashiLive.state().queued===0&&
+ temp.call('bootstrap').data.record_items.some(x=>!priorRelinkIds.has(x.record_item_id)&&aliasText(temp,x)===standaloneRaw),
+ 'new saved receipt exposes common registered-product picker');
+const relinkLine=temp.call('bootstrap').data.record_items.find(x=>!priorRelinkIds.has(x.record_item_id)&&aliasText(temp,x)===standaloneRaw);
+assert.equal(relinkLine.linked_product_id,standaloneProduct.product_id,'Returning to the original retailer preserves exact automatic association');
+relinkSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const originalChangeForm=relinkSession.window.document.getElementById('recordProductCreateForm');
+assert.ok(originalChangeForm,'Change uses the common sheet');
+assert.equal(originalChangeForm.querySelector('[type="submit"]').disabled,true,'Unchanged product is not actionable');
+assert.equal(originalChangeForm.querySelector('[data-act="recordProductChoose"][data-product-id="'+standaloneProduct.product_id+'"]'),null,'Currently linked product is excluded from change choices');
+relinkSession.window.document.querySelector('[data-act="recordProductUnlink"]').click();
+await waitFor(()=>!relinkSession.window.document.getElementById('recordProductCreateForm')&&
+ !!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]')&&
+ relinkSession.window.KurashiLive.state().queued===0&&
+ !temp.call('bootstrap').data.record_items.find(x=>x.record_item_id===relinkLine.record_item_id)?.linked_product_id,
+ 'current association is explicitly removed before testing manual reselection');
 relinkSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=relinkSession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new relinkSession.window.Event('input',{bubbles:true}));}
 const manualChoice=relinkSession.window.document.querySelector(
@@ -2445,8 +2690,8 @@ assert.ok(manualChoice,'previously saved product is available for explicit selec
 manualChoice.click();
 await waitFor(()=>relinkSession.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>
-  aliasText(temp,x)===standaloneRaw&&x.linked_product_id===standaloneProduct.product_id),
- 'manual saved-receipt product choice persists after retailer edit');
+  x.record_item_id===relinkLine.record_item_id&&aliasText(temp,x)===standaloneRaw&&x.linked_product_id===standaloneProduct.product_id),
+ 'manual saved-receipt product choice persists on the new receipt after retailer edit');
 relinkSession.window.close();
 console.log('v63: retailer change and saved-receipt manual product association OK');
 
@@ -2504,7 +2749,7 @@ historySession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new historySession.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!historySession.window.document.querySelector('[data-act="recordProductOpen"]'),
  'similar but unconfirmed spelling can be linked after receipt save');
-assert.match(historySession.window.document.body.textContent,/商品未設定/,
+assert.match(historySession.window.document.body.textContent,/商品候補|商品未特定/,
  'near-name candidates are not automatically confirmed');
 historySession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=historySession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new historySession.window.Event('input',{bubbles:true}));}
@@ -2582,7 +2827,7 @@ conflictSession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new conflictSession.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>!!conflictSession.window.document.querySelector('[data-act="recordProductOpen"]'),
  'unknown retailer receipt can be saved without assigning an ambiguous product');
-assert.match(conflictSession.window.document.body.textContent,/商品未設定/);
+assert.match(conflictSession.window.document.body.textContent,/商品候補|商品未特定/);
 conflictSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=conflictSession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new conflictSession.window.Event('input',{bubbles:true}));}
 assert.ok(conflictSession.window.document.querySelectorAll(
@@ -2620,14 +2865,7 @@ const masterAdd=masterUI.window.document.querySelector('[data-act="masterProduct
 const masterResults=masterUI.window.document.querySelector('#master-product-results');
 assert.ok(masterSearch?.closest('.ui-search')&&masterClear,
  'Master search is the common searchable field with clear control');
-assert.ok(masterAdd?.classList.contains('tertiary'),
- 'Master add action uses the shared tertiary button');
-assert.ok(masterSearch.compareDocumentPosition(masterAdd)&
- masterUI.window.Node.DOCUMENT_POSITION_FOLLOWING,
- 'Master add action remains above the scrollable product list');
-assert.ok(masterAdd.compareDocumentPosition(masterResults)&
- masterUI.window.Node.DOCUMENT_POSITION_FOLLOWING,
- 'Master add action appears before product cards');
+assert.equal(masterAdd,null,'Standalone master creation is removed');
 const masterOriginalCount=masterResults.querySelectorAll('[data-act="masterProductEdit"]').length;
 assert.ok(masterOriginalCount>0,'Master catalogue starts with existing rows');
 masterSearch.dispatchEvent(new masterUI.window.Event('compositionstart',{bubbles:true}));
@@ -2645,17 +2883,11 @@ masterClear.click();
 assert.equal(masterSearch.value,'','Common clear resets the native search field');
 assert.equal(masterResults.querySelectorAll('[data-act="masterProductEdit"]').length,
  masterOriginalCount,'Common clear reretail_chains all master product rows');
-masterUI.window.document.querySelector('[data-act="masterProductNew"]').click();
-const masterForm=masterUI.window.document.querySelector('#masterProductForm');
-assert.ok(masterForm,'independent new product form');
-assert.equal(masterForm.querySelector('[name="group"]'),null,'New product form does not contain household candidates');
-masterForm.querySelector('[name="name"]').value='マスタ単独登録テストC';
-masterForm.dispatchEvent(new masterUI.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>temp.call('bootstrap').data.products.some(p=>
- p.name==='マスタ単独登録テストC'&&!p.household_item_id),
- 'standalone product was created through IndexedDB queue and Sheets');
-const createdMaster=temp.call('bootstrap').data.products.find(p=>
- p.name==='マスタ単独登録テストC');
+// Seed a legacy unlinked master to exercise management without offering standalone creation.
+const seededMaster=temp.call('product.create',{household_item_id:null,name:'マスタ単独登録テストC',package_quantity:null,package_unit:null},'op-master-legacy-fixture-abcdefghijklmn');
+assert.equal(seededMaster.ok,true);
+const createdMaster=seededMaster.data.entity;
+await masterUI.window.KurashiLive.load();
 await waitFor(()=>!!masterUI.window.document.querySelector(
  '[data-act="masterProductEdit"][data-product-id="'+createdMaster.product_id+'"]'),
  'newly created product appears in searchable master list');
@@ -2714,17 +2946,7 @@ masterUI.window.document.querySelector('.master-group-picker-overlay [data-ui-ch
 masterUI.window.document.querySelector('[data-dialog="confirmMasterGroupChange"]').click();
 await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.product_id===createdMaster.product_id&&!p.household_item_id),'Unlink preserves master ID');
 assert.equal(temp.call('bootstrap').data.record_items.map(x=>x.linked_product_id).join('|'),historyBeforeMasterLink,'Relinking does not rewrite history');
-masterUI.window.document.querySelector('[data-act="masterProductNew"]').click();
-const linkedNewForm=masterUI.window.document.getElementById('masterProductForm');
-linkedNewForm.querySelector('[name="name"]').value='紐付け新規作成テストC';
-linkedNewForm.dispatchEvent(new masterUI.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.name==='紐付け新規作成テストC'&&!p.household_item_id),'New master saves before optional setup');
-await waitFor(()=>!!masterUI.window.document.querySelector('.household-setup-offer [data-act="receiptHouseholdLink"]'),'New master offer visible');
-masterUI.window.document.querySelector('.household-setup-offer [data-act="receiptHouseholdLink"]').click();
-masterUI.window.document.querySelector('.master-group-picker-overlay [data-ui-choice="'+chocId+'"]').click();
-masterUI.window.document.querySelector('[data-dialog="confirmMasterGroupChange"]').click();
-await waitFor(()=>masterUI.window.KurashiLive.state().queued===0&&temp.call('bootstrap').data.products.some(p=>p.name==='紐付け新規作成テストC'&&p.household_item_id===chocId),'New master optional setup succeeds separately');
-assert.ok(!app.includes('product.delete'),'No product-delete action is introduced');
+assert.equal(masterUI.window.document.querySelector('[data-act="masterProductNew"]'),null);
 masterUI.window.close();
 console.log('v86: master create/edit, searchable item links, confirmations, unlink and history preservation OK');
 
@@ -2744,7 +2966,11 @@ assert.ok(alternateMaster,'at least two registered products for linking test');
 const originalLinkedId=chosenAlias.auto_match_product_id;
 const historicalLineIds=JSON.stringify(aliasSnapshot.record_items.map(line=>[line.record_item_id,line.linked_product_id,line.receipt_name_id]));
 aliasUI.window.document.querySelector('[data-tab="settings"]').click();
-aliasUI.window.document.querySelector('[data-act="aliasManage"]').click();
+// Retain regression coverage of the internal legacy alias route, no longer exposed in settings.
+const legacyAliasAction=aliasUI.window.document.createElement('button');
+legacyAliasAction.dataset.act='aliasManage';
+aliasUI.window.document.getElementById('app').appendChild(legacyAliasAction);
+legacyAliasAction.click();
 const aliasList=aliasUI.window.document.querySelector('#alias-results');
 const aliasSearch=aliasUI.window.document.querySelector('#alias-query');
 const aliasClear=aliasUI.window.document.querySelector('[data-search-clear="alias-query"]');
@@ -3014,7 +3240,7 @@ assert.equal(storeSheet.querySelectorAll('.store-picker-results .ui-menu-item').
 assert.ok(storeSheet.querySelector('.store-picker-results .ui-choice-row'),
  'store candidates use the common selection-row UI');
 let storeSearch=storeSheet.querySelector('#store-picker-search');
-assert.ok(storeSearch?.closest('.ui-search'),'store search uses shared search field');
+assert.ok(storeSearch?.closest('.ui-text-input'),'store search uses shared search field');
 storeSearch.value='該当しない店舗名xyz';
 storeSearch.dispatchEvent(new reviewFlow.window.Event('input',{bubbles:true}));
 assert.equal(storeSheet.querySelectorAll('.store-picker-results [data-ui-choice]').length,0,
@@ -3038,14 +3264,13 @@ assert.equal(flowForm.querySelector('#scan-chain').value,differentStore.dataset.
  'chosen retailer remains in receipt FormData');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
-storeSheet.querySelector('[data-act="storePickerShowNew"]').click();
 assert.ok(storeSheet.querySelector('#storePickerNewForm'),
  'new retailer form reuses common form field inside the half sheet');
-assert.ok(storeSheet.querySelector('#storePickerNewForm>.formfield>input'),
+assert.ok(storeSheet.querySelector('#storePickerNewForm>.formfield>.ui-text-input>input'),
  'the new store form uses one full-width shared form field');
-assert.ok(storeSheet.querySelector('#storePickerNewForm>.primary>span')?.textContent.includes('この店舗名で決定'),
+assert.ok(storeSheet.querySelector('#storePickerNewForm .formactions>.primary>span')?.textContent.includes('新しい店舗を登録'),
  'new store confirmation uses a common primary action builder');
-let newStoreInput=storeSheet.querySelector('#store-picker-new-name');
+let newStoreInput=storeSheet.querySelector('#store-picker-search');
 storeSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new reviewFlow.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.ok(newStoreInput.closest('.formfield').classList.contains('ui-field-error'),
@@ -3055,8 +3280,10 @@ storeSheet.querySelector('#storePickerNewForm').dispatchEvent(
  new reviewFlow.window.Event('submit',{bubbles:true,cancelable:true}));
 assert.match(storeSheet.querySelector('[data-field-hint="store_name"]').textContent,
  /登録済み店舗を選択/,'duplicate retailer names are rejected in the new-store sheet');
-storeSheet.querySelector('[data-act="storePickerShowList"]').click();
-assert.ok(storeSheet.querySelector('#store-picker-search'),'back to existing retail_chains without committing new');
+newStoreInput.dispatchEvent(new reviewFlow.window.Event('input',{bubbles:true}));
+assert.ok(storeSheet.querySelector('#store-picker-results .ui-choice-row'),'matching retailer remains selectable without switching screens');
+storeSheet.querySelector('[data-search-clear="store-picker-search"]').click();
+assert.equal(newStoreInput.value,'','clear uses the same native input');
 storeSheet.querySelector('.sheet-close').click();
 flowForm=reviewFlow.window.document.getElementById('scanConfirmForm');
 assert.equal(flowForm.querySelector('#scan-chain').value,differentStore.dataset.uiChoice,
@@ -3065,8 +3292,7 @@ assert.equal(flowForm.querySelector('[name="date"]').value,'',
  'store picker does not restore an invalid date');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
-storeSheet.querySelector('[data-act="storePickerShowNew"]').click();
-newStoreInput=storeSheet.querySelector('#store-picker-new-name');
+newStoreInput=storeSheet.querySelector('#store-picker-search');
 assert.equal(newStoreInput.value,'','cancelled new-store text is not resurrected');
 newStoreInput.value='新しい店舗登録動作テスト';
 storeSheet.querySelector('#storePickerNewForm').dispatchEvent(
@@ -3080,6 +3306,11 @@ assert.equal(flowForm.querySelector('.ui-picker-value').textContent,'新しい�
  'receipt review shows new store without adding a second visible field');
 flowForm.querySelector('[data-act="storePickerOpen"]').click();
 storeSheet=reviewFlow.window.document.querySelector('.store-picker-overlay');
+assert.equal(storeSheet.querySelector('#store-picker-search').value,'新しい店舗登録動作テスト',
+ 'the pending store name is retained when reopening the unified picker');
+storeSheet.querySelector('[data-search-clear="store-picker-search"]').click();
+assert.ok(storeSheet.querySelector('.store-picker-results [data-ui-choice]'),
+ 'clearing the pending name restores the registered store list');
 storeSheet.querySelector('.store-picker-results [data-ui-choice]').click();
 flowForm=reviewFlow.window.document.getElementById('scanConfirmForm');
 assert.notEqual(flowForm.querySelector('#scan-chain').value,'__new__',
@@ -3845,3 +4076,141 @@ assert.equal(renameFixture.call('store.delete',deletePayload,'op-delete-store-sa
 assert.ok(renameFixture.call('bootstrap').data.retail_chains.find(c=>c.chain_id===renameStore.chain_id).deleted_at);
 
 assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:renameStore.chain_id,record_date:'2026-11-27',items:[{raw_name:'テスト',quantity:1,line_total_tax_included:100}]},'op-deleted-store-record-abcdef').ok,false,'Deleted store cannot be used in a new receipt');
+
+// A single opt-in bootstrap performs an authoritative server-side sweep.
+// Plain bootstrap stays read-only, including deploy verification.
+{
+ const f=fixture(api);
+ const group=f.call('item.create',{name:'整理テスト日用品'},'op-clean-group-abcdefghijkl').data.entity;
+ const chain=f.call('store.create',{name:'整理テスト店舗'},'op-clean-chain-abcdefghijkl').data.entity;
+ const make=(name,groupId=null)=>{
+  const result=f.call('product.create',{name,household_item_id:groupId,package_quantity:null,package_unit:null},'op-clean-create-'+name+'-abcdefghijkl');
+  assert.equal(result.ok,true,JSON.stringify(result));return result.data.entity;
+ };
+ const unused=make('unused'),free=make('free'),linked=make('linked'),alias=make('alias'),grouped=make('grouped',group.household_item_id);
+ assert.equal(f.call('record.create',{record_type:'receipt',chain_id:chain.chain_id,record_date:'2026-11-30',items:[{raw_name:'',linked_product_id:linked.product_id,quantity:1,line_total_tax_included:100}]},'op-clean-record-abcdefghijkl').ok,true);
+ assert.equal(f.call('alias.upsert',{chain_id:chain.chain_id,raw_alias:'alias fixture',auto_match_product_id:alias.product_id},'op-clean-alias-abcdefghijkl').ok,true);
+ const sweep=()=>f.call('bootstrap',{cleanup_unused_products:true});
+ const present=()=>f.call('bootstrap').data.products.map(p=>p.product_id);
+ const journal=()=>f.db.processed_operations.length;
+ const initial=journal();
+ assert.ok(present().includes(unused.product_id),'Normal bootstrap is read-only');
+ assert.equal(journal(),initial);
+ const swept=sweep();
+ assert.equal(swept.ok,true,JSON.stringify(swept));
+ assert.equal(journal(),initial+1,'One journal entry for both unused products');
+ assert.deepEqual(swept.data.products.map(p=>p.product_id).sort(),[linked.product_id,alias.product_id,grouped.product_id].sort());
+ assert.equal(sweep().ok,true);
+ assert.equal(journal(),initial+1,'No unused products: no additional writes');
+ const deletedCol=f.db.products[0].indexOf('deleted_at'),idCol=f.db.products[0].indexOf('product_id');
+ for(const p of [unused,free])assert.ok(f.db.products.find(row=>row[idCol]===p.product_id)[deletedCol],'Rows retained as tombstones');
+ // Simulate a partial batch write and recover through the existing journal.
+ const partialA=make('partial-a'),partialB=make('partial-b');
+ f.failProductWriteAfter(1);
+ assert.equal(sweep().ok,false);
+ assert.equal(f.call('bootstrap').error.code,'RECOVERY_REQUIRED');
+ const recovered=f.call('sync.recover');
+ assert.equal(recovered.ok,true,JSON.stringify(recovered));
+ assert.equal(recovered.data.recovered,1);
+ assert.ok(!present().includes(partialA.product_id)&&!present().includes(partialB.product_id));
+ assert.equal(f.call('sync.recover').data.recovered,0);
+ // Old clients with a persisted conditional deletion remain recoverable.
+ const legacy=make('legacy-cleanup');
+ const legacyPayload={product_id:legacy.product_id,version:legacy.version};
+ const legacyId='op-clean-legacy-abcdefghijkl';
+ const legacyResult=f.call('product.delete_unused',legacyPayload,legacyId);
+ assert.equal(legacyResult.ok,true);assert.ok(legacyResult.data.entity.deleted_at);
+ assert.equal(f.call('product.delete_unused',legacyPayload,legacyId).data.entity.deleted_at,legacyResult.data.entity.deleted_at);
+ const sent=[];
+ const cleanupFetcher=async(_url,opts)=>{const input=JSON.parse(opts.body);sent.push(input);const result=f.call(input.action,input.payload,input.operation_id);return {ok:true,text:async()=>JSON.stringify(result)};};
+ const local=make('local-draft'),another=make('another');
+ const cleanupUI=appSession(new IDBFactory(),cleanupFetcher);
+ await waitFor(()=>cleanupUI.window.KurashiLive.state().loaded&&!cleanupUI.window.KurashiLive.state().busy,'cleanup fixture sync');
+ const live=cleanupUI.window.KurashiLive;
+ live.setCleanupGuard(()=>true);
+ await live.saveReceiptDraft({source:'manual',recordType:'receipt',items:[{productId:local.product_id}]});
+ sent.length=0;
+ assert.equal(await live.load(),true);
+ assert.equal(sent.length,1);
+ assert.deepEqual(sent[0].payload,{});
+ assert.ok(present().includes(local.product_id)&&present().includes(another.product_id));
+ await live.saveReceiptDraft(null);
+ sent.length=0;
+ live.setCleanupGuard(()=>false);
+ assert.equal(await live.load(),true);
+ assert.deepEqual(sent[0].payload,{},'Active UI blocks cleanup');
+ assert.ok(present().includes(local.product_id));
+ sent.length=0;
+ live.setCleanupGuard(()=>true);
+ assert.equal(await live.load(),true);
+ assert.equal(sent.length,1,'Cleanup and refresh share one existing bootstrap request');
+ assert.equal(sent[0].action,'bootstrap');
+ assert.deepEqual(sent[0].payload,{cleanup_unused_products:true});
+ assert.equal(live.state().queued,0,'No client-side deletion queue');
+ assert.ok(!present().includes(local.product_id)&&!present().includes(another.product_id));
+ assert.ok(present().includes(linked.product_id)&&present().includes(alias.product_id)&&present().includes(grouped.product_id));
+ cleanupUI.window.close();
+ console.log('Server-only batch cleanup, read-only default, partial recovery and one-round-trip guarded bootstrap: OK');
+}
+
+ // Managed storage migration and restart use the real fake-indexeddb engine.
+{
+ const f=fixture(api,2);
+ const seed=f.call('item.create',{name:'分割保存テスト'},'op-idb-entity-seed-123456789').data.entity;
+ const generation='idb-managed-generation',factory=new IDBFactory();
+ let managed=false,online=true;
+ const requests=[];
+ const full=()=>({...f.call('bootstrap').data,...(managed?{generation_id:generation,delta_floor:0}:{})});
+ const fetcher=async(_url,opts)=>{
+  const req=JSON.parse(opts.body);requests.push(req);
+  if(!online)throw Error('SIMULATED_OFFLINE');
+  const base=full();
+  const delta=cursor=>({status:'delta',household_id:base.household_id,generation_id:generation,
+   from_sequence:cursor.sequence_no,sequence_no:base.sequence_no,
+   changes:cursor.sequence_no===base.sequence_no?{}:{household_items:base.household_items},deleted:{},replace_record_items:[]});
+  let result;
+  if(req.action==='bootstrap')result={ok:true,data:full()};
+  else if(req.action==='sync.delta')result={ok:true,data:delta(req.payload)};
+  else{
+   result=f.call(req.action,req.payload,req.operation_id);
+   if(result.ok&&req.sync_cursor){const now=full();result.data.sync={status:'delta',household_id:now.household_id,generation_id:generation,
+    from_sequence:req.sync_cursor.sequence_no,sequence_no:now.sequence_no,changes:{household_items:now.household_items},deleted:{},replace_record_items:[]}}
+  }
+  return {ok:true,text:async()=>JSON.stringify(result)};
+ };
+ const open=()=>new Promise((resolve,reject)=>{const r=factory.open('kurashi-stock-operations-v1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+ const read=async()=>{
+  const db=await open();return new Promise((resolve,reject)=>{
+   const tx=db.transaction('workspace','readonly'),s=tx.objectStore('workspace'),primary=s.get('primary'),entities=s.getAll(IDBKeyRange.bound('entity-v2:','entity-v2:\uffff'));
+   tx.oncomplete=()=>{db.close();resolve({primary:primary.result,entities:entities.result})};tx.onerror=()=>reject(tx.error);
+  });
+ };
+ let phone=appSession(factory,fetcher);
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'legacy storage ready');
+ await phone.window.KurashiLive.saveReceiptDraft({source:'manual',items:[]});
+ assert.ok(Array.isArray((await read()).primary.base.household_items));
+ managed=true;
+ assert.equal(await phone.window.KurashiLive.load(),true);
+ let state=await read();
+ assert.equal(state.primary.storage_format,2);
+ assert.equal(Object.hasOwn(state.primary.base,'household_items'),false);
+ assert.ok(state.entities.some(x=>x.table==='household_items'&&x.row.household_item_id===seed.household_item_id));
+ const revision=state.primary.entity_revision;
+ assert.equal(await phone.window.KurashiLive.load(),true);
+ assert.equal((await read()).primary.entity_revision,revision);
+ online=false;
+ await phone.window.KurashiLive.toggleStock(seed.household_item_id);
+ await waitFor(()=>phone.window.KurashiLive.state().queued===1&&!phone.window.KurashiLive.state().busy,'offline split queue retained');
+ state=await read();assert.equal(state.primary.queue.length,1);
+ const pendingId=state.primary.queue[0].id;
+ phone.window.close();
+ online=true;phone=appSession(factory,fetcher);
+ await waitFor(()=>phone.window.KurashiLive.state().loaded&&phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'split snapshot restart and queue replay');
+ state=await read();
+ assert.equal(state.primary.queue.length,0);
+ assert.ok(requests.some(r=>r.operation_id===pendingId));
+ assert.ok(state.entities.some(x=>x.table==='household_items'&&x.row.household_item_id===seed.household_item_id&&x.row.in_stock===true));
+ assert.equal((await phone.window.KurashiLive.loadReceiptDraft()).source,'manual');
+ phone.window.close();
+ console.log('Managed IndexedDB migration, offline queue and draft preservation: OK');
+}

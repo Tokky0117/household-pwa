@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
+const inputCode=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8');
+const packageCode=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const gas=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 
-assert.match(app,/^const APP_VERSION='0\.99\.\d+';/,'Household-first preview version family');
+assert.match(app,/^const APP_VERSION='(?:0\.99\.\d+|1\.0\.0)';/,'Household-first preview or formal release version');
 assert.match(app,/const key='household_pwa_v99_household_items'/);
 assert.match(app,/const catalogueKey='household_pwa_v99_products'/);
 assert.match(app,/householdFirstPreview\?'household_pwa_v99_preview_records'/);
@@ -19,7 +21,7 @@ assert.match(app,/householdFirstPreview\?\[\]:makeSeed\(\)/);
 assert.match(app,/window\.location\?\.pathname\?\.includes\('\/previews\/preview-v99-household-first\/'\)/);
 assert.match(html,/<script[^>]+src="live-client\.js/);
 assert.doesNotMatch(html,/accounts\.google\.com\/gsi\/client/);
-assert.match(app,/selected=entity\.household_item_id/);
+assert.match(app,/selected=window\.KurashiLive\.resolveHouseholdItemId\(entity\.household_item_id\)/);
 assert.match(app,/selected=newId/);
 assert.match(app,/page=editing\?editReturnPage:'compare'/);
 assert.match(app,/const registerAction=UI.button/);
@@ -28,7 +30,13 @@ assert.match(app,/productCreateOrigin=page==='productPick'\?'productPick':'compa
 assert.match(app,/else if\(page==='productCreate'\)page=productCreateOrigin/);
 assert.doesNotMatch(app,/skipProductSetup/);
 assert.match(app,/const emptyProducts=products\.length===0/);
-assert.match(app,/canCompare\?unitControls:''/);
+assert.match(app,/const unitControls=basis\?/,'Comparison controls require a common capacity basis');
+assert.match(app,/products\.every\(p=>convertQuantity\(p\.packageQuantity,p\.packageUnit,basis\[0\]\)>0\)/,'All registered products must share compatible capacity');
+assert.match(app,/class="normalized-price-slot"\>\$\{normalizedPriceSummary\(products,period\)\}<\/div>\$\{unitControls\}<\/section>/,'Comparison controls are inside the price overview');
+assert.match(app,/const single=products\.length===1/);
+assert.match(app,/\$\{single\?'':`<section class="normalized-price-summary"/,'Single product omits redundant overview');
+assert.match(app,/\$\{single\?unitControls:''\}/,'Single product keeps conversion in its card');
+assert.match(app,/if\(singleControls&&replacement\?\.querySelector\('#shop-compare-fields'\)\)/,'Single product conversion does not replace the focused input');
 assert.match(app,/const registeredProducts=itemId=>catalogue\.products\.filter\(p=>p\.householdItemId===itemId\)/);
 assert.match(app,/function scanMatchProduct\(raw,chainId=null\)/);
 assert.match(app,/for\(const a of catalogue\.receiptNameMappings\|\|\[\]\)/);
@@ -67,42 +75,59 @@ assert.ok(context.dragScrollSpeed(590,50,600)>0);
 // Validate transfer payloads independently of the phone-specific paste destination.
 const transferCode=app.slice(app.indexOf('function receiptAiPrompt(){'),app.indexOf('function receiptChatGptView(){'));
 const photos=[1,2,3].map(i=>new Blob([String(i)],{type:'image/png'}));
-let copied=null,shared=null,notice='';
+let copied=null,shareCalls=0,notice='';
 const transferContext={Blob,scanPhotos:photos,scanDraft:{source:'ocr'},catalogue:{products:[]},
  receiptOcrReference:()=>'',window:{KurashiReceiptImport:{makeChatGptOcrAssistPrompt:()=> 'prompt'}},
  ClipboardItem:class {constructor(data){this.data=data;}},
- navigator:{clipboard:{write:items=>{copied=items;return Promise.resolve()}},canShare:()=>true,share:data=>{shared=data;return Promise.resolve()}},
+ navigator:{clipboard:{write:items=>{copied=items;return Promise.resolve()}},canShare:()=>true,share:()=>{shareCalls++;return Promise.resolve()}},
  say:text=>{notice=text}};
 vm.createContext(transferContext);
 vm.runInContext(transferCode,transferContext);
 for(const count of [1,3]){
  transferContext.scanPhotos=photos.slice(0,count);
- vm.runInContext("transferReceiptPhotos('copy')",transferContext);
+ vm.runInContext("transferReceiptPhotos()",transferContext);
  assert.equal(copied.length,count+1,'Prompt is a separate item from each receipt photo');
  assert.equal(await copied[0].data['text/plain'].text(),'prompt');
  for(let i=0;i<count;i++)assert.equal(await copied[i+1].data['image/png'],photos[i]);
 }
-vm.runInContext("transferReceiptPhotos('share')",transferContext);
-assert.equal(shared.text,'prompt');
-assert.equal(shared.files.length,3);
-transferContext.navigator.canShare=()=>false;
-vm.runInContext("transferReceiptPhotos('share')",transferContext);
-assert.match(notice,/一括共有を利用できません/);
-console.log('v99.9 photo transfer payload checks: OK');
+assert.equal(shareCalls,0,'the photo transfer never opens a share sheet');
+assert.doesNotMatch(app,/chatGptSharePhotos|navigator\.share\(/,'the retired share action must not return');
+transferContext.scanPhotos=[];
+vm.runInContext("transferReceiptPhotos()",transferContext);
+assert.match(notice,/写真がありません/);
+console.log('AI photo copy payload and removed share action: OK');
 
-// Candidate-only ranking includes numbered household alternatives.
-const rankContext={norm:v=>String(v||'').normalize('NFKC').toLowerCase().trim(),scanVariantKey:v=>String(v||'').normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu,''),scanVoicingKey:v=>String(v||''),scanOcrCandidateKey:v=>String(v||''),scanNumericTokens:v=>(v.match(/\d+/g)||[]).join('|'),scanNearVariant:()=>false};
-vm.createContext(rankContext);
-vm.runInContext(app.slice(app.indexOf('function nameSearchRank('),app.indexOf('function searchName(')),rankContext);
-assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ','トイレクイックル詰替用 20')));
-assert.ok(Number.isFinite(rankContext.nameSearchRank('トイレ2','トイレクイックル詰替用 20')));
-assert.equal(rankContext.nameSearchRank('キッチン2','トイレクイックル詰替用 20'),Infinity);
-assert.match(app,/function registrationCandidates\(raw,limit=Infinity,maxScore=SEARCH_LIMITS.householdProduct\)/);
+// A hidden scan may continue, finish, or stall. Only a still-active scan
+// from the same token may offer restart, and never while still hidden.
+{
+ const listeners={},timers=new Map();let seq=0,renders=0;
+ const ctx=vm.createContext({document:{hidden:false,addEventListener:(n,fn)=>{listeners[n]=fn}},
+ window:{addEventListener:(n,fn)=>{listeners[n]=fn}},
+ scanBusy:true,scanWasHidden:false,scanResumeTimer:null,scanResumeStalled:false,scanToken:1,page:'recordScan',
+ setTimeout:(fn,ms)=>{assert.equal(ms,15000);timers.set(++seq,fn);return seq},
+ clearTimeout:id=>timers.delete(id),render:()=>renders++});
+ vm.runInContext(app.slice(app.indexOf('function resumeScanVisibility(){'),app.indexOf('// New OCR merchandise names only.')),ctx);
+ ctx.document.hidden=true;listeners.visibilitychange();
+ assert.equal(ctx.scanWasHidden,true);assert.equal(timers.size,0);
+ ctx.document.hidden=false;listeners.pageshow();
+ assert.equal(timers.size,1);
+ ctx.scanBusy=false;[...timers.values()][0]();assert.equal(renders,0,'completed scan is not interrupted');
+ ctx.scanBusy=true;ctx.document.hidden=true;listeners.visibilitychange();
+ ctx.document.hidden=false;listeners.visibilitychange();
+ ctx.scanToken++;[...timers.values()][0]();assert.equal(renders,0,'stale callback cannot interrupt a later scan');
+ ctx.document.hidden=true;listeners.visibilitychange();
+ ctx.document.hidden=false;listeners.visibilitychange();
+ [...timers.values()][0]();assert.equal(renders,1);assert.equal(ctx.scanResumeStalled,true);
+}
+console.log('Scan resume watchdog checks: OK');
+
+// Shared continuous score contract; no old ordinal ranker.
+assert.match(app,/const SEARCH_THRESHOLD=\.85;/);
+assert.match(app,/function registrationCandidates\(raw,limit=Infinity,minRate=SEARCH_LIMITS.householdProduct/);
+assert.doesNotMatch(app,/\bnameSearchRank\b|\bmaxScore\b/);
 assert.match(app,/setTimeout\(\(\)=>dismissActionSnackbar\(\),10000\)/);
 assert.match(app,/const stableTop=productRegistration\?top:tall\?top\+offset:/);
 assert.doesNotMatch(app,/packageInputEdit|startPackageInputEdit/);
-
-assert.equal(rankContext.nameSearchRank('テスト印字名119','テスト印字名120'),Infinity);
 
 // Product registration uses a fixed high position; other editors preserve their geometry.
 for(const variant of ['product-registration-sheet','master-group-picker-modal','item-editor-sheet']){
@@ -132,16 +157,15 @@ console.log('v99.17 product registration and shared editor geometry: OK');
 
 const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
 // Capacity keyboard retains its original layout; name keyboard overlays
-// a full-size form and only moves the submit button.
+// a full-size form, including the submit button in its natural position.
 const keyboardRules=editorCss.match(/\.product-registration-sheet\.editor-keyboard-open[^{}]*\{[^{}]*\}/g)||[];
 assert.deepEqual(keyboardRules,[
  '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .current-product-setting{display:none;}',
  '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .product-registration-page>button.ui-text-action{display:none;}'
  ],'General keyboard state preserves capacity entry layout');
 assert.doesNotMatch(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-package-details\{[^}]*display:none/);
-assert.match(editorCss,/\.product-registration-sheet \.formactions>button\{[^}]*transform:translateY\(var\(--editor-submit-shift,0px\)\)/);
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.registration-candidates:not\(:empty\)\{max-height:var\(--editor-candidate-visible,254px\);margin-bottom:max/);
-assert.match(app,/delta>=80\?'250ms':'80ms'/);
+assert.doesNotMatch(editorCss,/--editor-submit-|--editor-candidate-(?:visible|natural)/,'No keyboard-following submit or linked candidate sizing');
+assert.doesNotMatch(app,/--editor-submit-|--editor-candidate-(?:visible|natural)|submitShift/,'Retired keyboard-following logic');
 assert.doesNotMatch(editorCss,/--wheel-compress/);
 assert.doesNotMatch(app,/--wheel-compress/);
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);
@@ -248,8 +272,8 @@ for(const name of ["recordProductMode","changeRecordProductMode","recordProductS
 }
 assert.doesNotMatch(editorCss,/\.placeholder\b/);
 {
- const context=vm.createContext({recordProductItemId:null,page:'recordDetail',liveMode:true,recordProductQuery:'',recordProductSaving:false,
-  allPreviewItems:()=>[{record_item_id:'line',record_id:'receipt',product_name_candidate:'候補'}],
+ const context=vm.createContext({recordProductItemId:null,page:'recordDetail',liveMode:true,recordProductQuery:'',recordProductInitialQuery:'',recordProductSelectedId:null,recordProductSaving:false,
+  savedReceiptProductState:line=>({name:line.product_name_candidate,productId:line.linked_product_id}),catalogue:{products:[{id:'saved',name:'設定済み商品'}]},allPreviewItems:()=>[{record_item_id:'line',record_id:'receipt',product_name_candidate:'候補'},{record_item_id:'linked',record_id:'receipt',linked_product_id:'saved',product_name_candidate:'候補'}],
   allPreviewRecords:()=>[{record_id:'receipt'}],aliasNameFor:()=>'',render(){},flushDeferredRender(){}});
  const start=app.indexOf('function openRecordProductPicker('),end=app.indexOf('function learnSavedReceiptAlias(',start);
  assert.ok(start>=0&&end>start);
@@ -257,44 +281,51 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  context.openRecordProductPicker('missing');assert.equal(context.recordProductItemId,null);
  context.openRecordProductPicker('line');assert.equal(context.recordProductItemId,'line');assert.equal(context.page,'recordProduct');assert.equal(context.recordProductQuery,'候補');
  context.closeRecordProductPicker();assert.equal(context.recordProductItemId,null);assert.equal(context.page,'recordDetail');assert.equal(context.recordProductQuery,'');assert.equal(context.recordProductSaving,false);
+ context.openRecordProductPicker('linked');assert.equal(context.recordProductQuery,'設定済み商品');assert.equal(context.recordProductSelectedId,'saved');
+ context.closeRecordProductPicker();
  console.log('Unified saved-line picker lifecycle: OK');
 }
 
-// Product registration helper parity, including intentionally different legacy
-// validation policies, missing capacity and self-exclusion on edit.
+// Shared validation and equivalent-capacity duplicate policy, with legacy
+// server compatibility and unchanged product payloads.
 {
- const norm=value=>String(value).normalize('NFKC').toLowerCase().trim();
- const ctx=vm.createContext({norm});
+ const ctx=vm.createContext({window:{}});
+ vm.runInContext(inputCode+'\n'+packageCode,ctx);
+ const validation=ctx.window.KurashiInputValidation,pack=ctx.window.KurashiProductPackage;
+ ctx.norm=validation.nameKey;
  const from=app.indexOf('function validProductName('),to=app.indexOf('function submitScanProduct(',from);
  assert.ok(from>=0&&to>from);
  vm.runInContext(app.slice(from,to),ctx);
- for(const name of ['', '牛乳', 'a'.repeat(80), 'a'.repeat(81), '=milk','+milk','@milk','-milk','<milk>','a\u0000b','a\u007fb']){
-  assert.equal(ctx.validProductName(name),!!name&&name.length<=80);
-  assert.equal(ctx.validProductName(name,{limit:false}),!!name);
-  assert.equal(ctx.validProductName(name,{strict:true}),!!name&&name.length<=80&&!/^[=+@\-]/.test(name)&&!/[\x00-\x1f\x7f<>]/.test(name));
- }
- const rows=[
-  {id:'a',name:'MILK',packageQuantity:1,packageUnit:'L'},
-  {id:'b',name:'milk',packageQuantity:null,packageUnit:null},
-  {id:'c',name:'milk'},
-  {id:'d',name:'other',packageQuantity:1,packageUnit:'L'}
- ];
- for(const products of [rows,rows.slice(0,1),rows.slice(1,2),rows.slice(2,3),[]])
- for(const name of ['milk','ＭＩＬＫ','other','none'])
- for(const pack of [{quantity:null,unit:null},{quantity:1,unit:'L'},{quantity:1000,unit:'mL'}])
- for(const exclude of [false,true])
- for(const excludeId of [undefined,'a','b','c'])
- for(const strictCapacity of [false,true]){
-  const expected=products.some(p=>(!exclude||p.id!==excludeId)&&norm(p.name)===norm(name)&&
-    (strictCapacity?p.packageQuantity:p.packageQuantity??null)===pack.quantity&&
-    (strictCapacity?p.packageUnit:p.packageUnit??null)===pack.unit);
-  assert.equal(ctx.hasDuplicateProduct(products,name,pack,{exclude,excludeId,strictCapacity}),expected);
- }
+ for(const name of ['牛乳','a'.repeat(80),' Milk '])assert.equal(ctx.validProductName(name),true);
+ for(const name of ['', ' ', 'a'.repeat(81), '=milk','+milk','@milk','-milk','<milk>','a\u0000b','a\u007fb'])assert.equal(ctx.validProductName(name),false);
+ assert.equal(validation.validText('',{max:120,allowEmpty:true}),true);
+ assert.equal(validation.validText('a'.repeat(121),{max:120}),false);
+ assert.equal(validation.validDate('2024-02-29'),true);
+ for(const date of ['2026-02-29','1999-12-31','2101-01-01','2026-04-31','2026-2-01'])assert.equal(validation.validDate(date),false);
+ assert.equal(validation.nameKey(' ＭＩＬＫ　　茶 '),'milk 茶');
+ assert.equal(pack.valid(100000,'g'),true);
+ assert.equal(pack.valid(100001,'g'),false);
+ assert.equal(pack.valid(1.0001,'g'),false);
+ assert.equal(pack.convert(1,'kg','g'),1000);
+ assert.equal(pack.convert(1,'L','g'),null);
+ const rows=[{id:'a',name:'ＭＩＬＫ',packageQuantity:1,packageUnit:'L'},{id:'b',name:'milk',packageQuantity:null,packageUnit:null},{id:'c',name:'milk'}];
+ assert.equal(ctx.hasDuplicateProduct(rows,' milk ',{quantity:1000,unit:'mL'}),true);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:1000,unit:'mL'},{exclude:true,excludeId:'a'}),false);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:null,unit:null}),true);
+ assert.equal(ctx.hasDuplicateProduct(rows,'milk',{quantity:2,unit:'L'}),false);
+ assert.equal(ctx.sameProductFields(rows[0],'milk',{quantity:1000,unit:'mL'}),true);
+ const gasCtx=vm.createContext({});
+ vm.runInContext(gas,gasCtx);
+ const g1={name:'ＭＩＬＫ',package_quantity:1,package_unit:'L'},g2={name:' milk ',package_quantity:1000,package_unit:'mL'};
+ assert.equal(gasCtx.kurashiDuplicateProductFields_(g1,g2,true),true);
+ assert.equal(gasCtx.kurashiDuplicateProductFields_(g1,g2,false),false);
+ assert.throws(()=>gasCtx.kurashiProductFields_({...g1,package_quantity:100001},true),e=>e.kurashiCode==='BAD_REQUEST');
+ assert.equal(gasCtx.kurashiProductFields_({...g1,package_quantity:100001},false).package_quantity,100001);
  const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:null,unit:null})),{household_item_id:null,name:'milk',package_quantity:null,package_unit:null});
  assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},null,'h1')),{household_item_id:'h1',name:'milk',package_quantity:1,package_unit:'L'});
- assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3},'h1')),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
- console.log('Product registration helpers preserve validation, duplicate and payload policies: OK');
+ assert.deepEqual(plain(ctx.productSavePayload('milk',{quantity:1,unit:'L'},{id:'p1',version:3})),{product_id:'p1',version:3,name:'milk',package_quantity:1,package_unit:'L'});
+ console.log('Shared input validation, equivalent capacity, and legacy compatibility: OK');
 }
 
 // Shared dropdown selection must preserve the differences between automatic
@@ -375,11 +406,12 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 // Search rendering must preserve input focus, lazy rendering when the result
 // region is missing, and the per-search state and post-render behavior.
 {
- const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart'",from);
+ const from=app.indexOf('function updateResultRegion('),to=app.indexOf("app.addEventListener('compositionstart',e=>{if(searchBindings",from);
  assert.ok(from>=0&&to>from);
  const cases=[["store-master-query","storeMasterQuery","store-master-results","storeMasterRows"],["store-picker-search","storePickerQuery","store-picker-results","storePickerChoices"],["search","query","item-results","listResults"],["alias-query","aliasQuery","alias-results","aliasManageRows"],["alias-product-search","aliasPickerQuery","alias-product-results","aliasProductPickerRows"],["master-group-search","masterGroupQuery","master-group-results","masterGroupPickerRows"],["master-product-query","masterQuery","master-product-results","masterProductRows"]];
  const calls=[],regions=new Map(),ctx=vm.createContext({
   document:{getElementById:id=>regions.get(id)||null},
+  app:{addEventListener(){}},syncEditorViewport(){},
   openSwipeId:'swiped',setOpenSwipe:id=>calls.push(['swipe',id]),aliasVisibleLimit:200
  });
  for(const [,state,target,renderer] of cases){
@@ -389,7 +421,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  ctx.page='masterProductNew';ctx.candidateRows=(v,action)=>{calls.push(['candidate',v,action]);return v;};
  vm.runInContext(app.slice(from,to),ctx);
  for(const [id,state,target,renderer] of cases){
-  const input={id,value:'milk',closest:()=>({querySelector:()=>({toggleAttribute:(attr,on)=>calls.push(['clear',attr,on])})})};
+  const input={id,value:'milk',closest:selector=>selector==='.product-registration-sheet'?null:({querySelector:q=>q==='input'?input:({toggleAttribute:(attr,on)=>calls.push(['clear',attr,on])})})};
   calls.length=0;
   ctx.syncSearch(input,false);
   assert.equal(ctx[state],'milk');
@@ -476,34 +508,35 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  console.log('Picker overlay lifecycle order and missing-overlay handling: OK');
 }
 
- // Japanese dictionary and manual-only score boundaries.
+ // Japanese reading graphs and continuous candidate thresholds.
 {
  const dictionary=readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8');
  const ctx=vm.createContext({window:{},norm:v=>String(v).normalize('NFKC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ja')});
  vm.runInContext(dictionary,ctx);
- const keyStart=app.indexOf('const scanVariantKey='),keyEnd=app.indexOf('function scanNameEvidence()',keyStart);
- vm.runInContext(app.slice(keyStart,keyEnd),ctx);
- vm.runInContext(app.slice(app.indexOf('function scanNearVariant('),app.indexOf('const scanDate=')),ctx);
- vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
- const rank=ctx.nameSearchRank;
- for(const [name,q,expected] of [["牛乳","牛乳",0],["おいしい牛乳","牛乳",1],["ティッシュ","てぃっしゅ",2],["牛乳","ぎゅうにゅう",3],["洗濯洗剤","せんたく",3],["トイレ2","トイレクイックル20",4],["トイレ","トイレクイックル",4],["ティッシュ","ティッシユ",5],["テスト印字名119","テスト印字名120",Infinity],["牛乳119","ぎゅうにゅう120",Infinity],["無関係","ティッシュ",Infinity]])
-  assert.equal(rank(name,q),expected,name+' / '+q);
- assert.equal(ctx.searchName('ティッシュ','ティッシユ',4),false);
- assert.equal(ctx.searchName('ティッシュ','ティッシユ',5),true);
- assert.equal(ctx.searchName('牛乳','',4),true);
+ vm.runInContext(app.slice(app.indexOf('const scanVariantKey='),app.indexOf('function scanNameEvidence()')),ctx);
+ vm.runInContext(app.slice(app.indexOf('const SEARCH_THRESHOLD='),app.indexOf('function householdMatches(')),ctx);
+ for(const [a,b] of [['牛乳','ぎゅうにゅう'],['洗濯洗剤','せんたくせんざい'],['鍋焼うどん','なべやきうどん'],['金ちやん','金ちゃん'],['アタク','アタック'],['キュキュト','キュキュット'],['金ちゃん 鍋焼天ぶらうと','金ちゃん 鍋焼天ぷらうどん']])
+  assert.ok(ctx.nameSearchMatch(a,b).rate>=.85,a+' / '+b);
+ assert.equal(ctx.nameSearchMatch('鍋焼うどん','なべやきうどん').rate,1);
+ assert.equal(ctx.nameSearchMatch('牛乳','豆乳').rate<.85,true);
+ assert.equal(ctx.nameSearchMatch('金ちゃん 鍋焼肉うどん','金ちゃん 鍋焼天ぷらうどん').rate<.85,true);
+ assert.equal(ctx.searchName('食器用洗剤','洗剤'),true);
+ assert.equal(ctx.searchName('洗濯洗剤','せんたく'),true);
+ assert.equal(ctx.searchName('牛乳',''),true);
+ assert.equal(ctx.searchName('牛乳','豆'),false);
  assert.match(html,/japanese-reading\.js/);
  assert.match(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),/japanese-reading\.js/);
- console.log('Japanese reading search, score boundaries and numeric guards: OK');
+ console.log('Japanese reading graph, continuous rate and directional partial search: OK');
 }
 
 // Similar household names: warn but do not block; exact matches retain their
 // previous handling and a confirmation cannot silently bypass an exact match.
 {
  const calls=[],ctx=vm.createContext({
-  items:[{id:'a',name:'牛乳'},{id:'b',name:'おいしい牛乳'},{id:'c',name:'ぎゅうにゅう'},{id:'d',name:'牛乳2',hidden:true},{id:'e',name:'別物'}],
+  window:{},items:[{id:'a',name:'牛乳'},{id:'b',name:'おいしい牛乳'},{id:'c',name:'ぎゅうにゅう'},{id:'d',name:'牛乳2',hidden:true},{id:'e',name:'別物'}],
   norm:v=>String(v).trim(),itemLabel:i=>i.name,
-  nameSearchRank:(a,b)=>a===b?0:a.includes(b)?1:
-   (a==='牛乳'&&b==='ぎゅうにゅう'||a==='ぎゅうにゅう'&&b==='牛乳')?3:Infinity,
+  SEARCH_THRESHOLD:.85,scanVariantKey:v=>v,
+  nameSearchMatch:(a,b)=>({rate:a===b||a==='牛乳'&&b==='ぎゅうにゅう'||a==='ぎゅうにゅう'&&b==='牛乳'?1:0,partial:a.includes(b)}),
   page:'add',selected:null,dialog:null,duplicateItemId:null,
   document:{getElementById:()=>null},fieldNotice:()=>calls.push('invalid'),
   duplicateItemNotice:(i,hidden)=>calls.push(['duplicate',i.id,hidden]),
@@ -511,10 +544,12 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   commitItem:(...args)=>calls.push(['commit',...args])
  });
  const from=app.indexOf('function similarHouseholdNames('),to=app.indexOf('let scrollToId=',from);
+ vm.runInContext(inputCode,ctx);
  vm.runInContext(app.slice(from,to),ctx);
  const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'牛乳','b')),['ぎゅうにゅう']);
  assert.deepEqual(plain(ctx.similarHouseholdNames(ctx.items,'特選牛乳')),['牛乳']);
+ ctx.saveItem('+洗剤');assert.equal(calls.pop(),'invalid');
  ctx.saveItem('牛乳');assert.deepEqual(calls.pop(),['duplicate','a',false]);
  ctx.saveItem('牛乳2');assert.deepEqual(calls.pop(),['duplicate','d',true]);
  ctx.saveItem('特選牛乳');assert.equal(calls.pop(),'dialog');assert.match(ctx.dialog.message,/牛乳/);
@@ -537,8 +572,8 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   assert.doesNotMatch(app,new RegExp('\\b'+name+'\\b'),'Retired code: '+name);
  const calls=[],listeners={},hint={textContent:'固定説明'},details={dataset:{},querySelector:()=>hint};
  const ctx=vm.createContext({Event:class{constructor(type){this.type=type;}},
-  app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',
-  updateComparisonPrices:()=>calls.push('prices')});
+  app:{addEventListener:(type,fn)=>{listeners[type]=fn;}},period:'1y',compareUnit:'g',selected:'item-a',
+  savePricePeriod:(id,value)=>calls.push('period:'+id+':'+value),updateComparisonPrices:()=>calls.push('prices')});
  vm.runInContext(app.slice(app.indexOf('function wheelLabelWidth('),app.indexOf('function refreshAutoPackage(')),ctx);
  function fixture(id,values,index,packageForm=false){
   const hidden={value:values[index],dispatchEvent:e=>calls.push(e.type)},attrs={},styles={};
@@ -578,7 +613,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  listeners.wheel({target:w.options[5],deltaX:-29,deltaY:0,deltaMode:0,timeStamp:1,cancelable:true,preventDefault(){}});
  assert.equal(w.hidden.value,'kg');
  const p=fixture('price-period',['3m','1y','3y'],1);
- ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-1),'prices');
+ ctx.setWheelIndex(p.wheel,2,{manual:true});assert.equal(ctx.period,'3y');assert.equal(calls.at(-2),'period:item-a:3y');assert.equal(calls.at(-1),'prices');
  const c=fixture('compare-unit',['g','kg'],0);
  ctx.setWheelIndex(c.wheel,1,{manual:true});assert.equal(ctx.compareUnit,'kg');assert.equal(calls.at(-1),'prices');
  console.log('Shared wheel selection, drag, tap, boundaries and price callbacks: OK');
@@ -597,14 +632,14 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   ],receiptNameMappings:[{productId:'alias',ocrName:'テスト読み取り名',chainId:'store'}]},liveMode:true});
  vm.runInContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
  vm.runInContext('let scanMatchCache=null;'+app.slice(app.indexOf('const scanVariantKey='),app.indexOf('const scanDate=')),ctx);
- vm.runInContext(app.slice(app.indexOf('const SEARCH_LIMITS='),app.indexOf('function householdMatches(')),ctx);
- vm.runInContext(app.slice(app.indexOf('function registrationCandidates('),app.indexOf('function pickerResults(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('const SEARCH_THRESHOLD='),app.indexOf('function householdMatches(')),ctx);
+ vm.runInContext(app.slice(app.indexOf('function rankedProductCandidates('),app.indexOf('function pickerResults(')),ctx);
  for(const [query,id] of [['はん','bread'],['金ちやん鍋焼肉うどむ','noodle'],['チャルメラ バリカ夕豚骨','shape']]){
   assert.ok(ctx.registrationCandidates(query).some(p=>p.id===id),query);
-  assert.ok(!ctx.registrationCandidates(query,Infinity,4).some(p=>p.id===id),query);
+  assert.ok(ctx.receiptProductCandidates(query).some(p=>p.id===id),query);
   assert.equal(ctx.scanMatchProduct(query,'store'),'');
  }
- assert.ok(!ctx.registrationCandidates('記号テスト11袋').some(p=>p.id==='size'));
+ assert.ok(ctx.registrationCandidates('記号テスト11袋').some(p=>p.id==='size'),'Numbers are ordinary characters in name similarity, not a package veto');
  assert.equal(ctx.scanMatchProduct('テスト読み取り名','store'),'alias');
  assert.ok(ctx.registrationCandidates('テスト読み取り名').some(p=>p.id==='alias'));
  assert.doesNotMatch(app,/\bscanSimilarProducts\b/);
@@ -617,6 +652,8 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const context=vm.createContext({window:{KurashiProductPackage:{infer:()=>({quantity:100,unit:'g'})}},
   confirmedProductId:id=>id,project:doc=>({products:[existing,...doc.queue.map(op=>({product_id:op.clientId,name:op.name}))]}),
   makeProductOperation:(action,payload,doc)=>({kind:'product-create',clientId:'local-'+doc.queue.length,...payload})});
+ vm.runInContext(inputCode,context);
+ context.storeNameKey=context.window.KurashiInputValidation.nameKey;
  vm.runInContext(live.slice(live.indexOf('function prepareManualRecordProducts('),live.indexOf('function makeRecordDraft(')),context);
  const input={record_type:'receipt',manual_products:true,items:[{product_name:'牛乳',quantity:1,line_total_tax_included:200},{product_name:'新商品100g',quantity:2,line_total_tax_included:300},{product_name:'新商品100g',quantity:1,line_total_tax_included:150}]};
  const prepared=context.prepareManualRecordProducts(input,doc);
@@ -627,4 +664,52 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.throws(()=>context.prepareManualRecordProducts({record_type:'price_tag',manual_products:true,items:input.items},doc));
  assert.match(live,/const prepared=prepareManualRecordProducts\(input,doc\);\s*const op=makeRecordDraft\(prepared,doc,chainId\);/);
  console.log('Manual product queue preparation: OK');
+}
+
+
+// Transport regression: GAS doGet returns POST_ONLY. A cache-busting retry
+// must retain the exact immutable envelope, and must never loop indefinitely.
+{
+ const endpoint='https://script.google.com/macros/s/test/exec';
+ const start=live.indexOf(' async function request(action,'),end=live.indexOf(' // If another device has left a prepared operation',start);
+ assert.ok(start>=0&&end>start);
+ const code=live.slice(start,end);
+ async function transport(responses,action='bootstrap',payload={},id=null,cursor=null,validationVersion=null){
+  const calls=[];
+  const ctx=vm.createContext({ENDPOINT:endpoint,uid:()=>'unique-retry',AbortController,
+   setTimeout,clearTimeout,fetch:async(url,options)=>{
+    calls.push({url,method:options.method,cache:options.cache,body:options.body});
+    const result=responses.shift();
+    if(!result)throw Error('unexpected extra retry');
+    return {ok:true,text:async()=>JSON.stringify(result)};
+   }});
+  vm.runInContext(code,ctx);
+  return {calls,result:ctx.request(action,payload,id,cursor,validationVersion)};
+ }
+ const rejection={ok:false,error:{code:'POST_ONLY',message:'POSTのみ利用できます'}};
+ const success={ok:true,data:{status:'ready'}};
+ const read=await transport([rejection,success]);
+ assert.equal((await read.result).status,'ready');
+ assert.equal(read.calls.length,2);
+ assert.equal(read.calls[0].url,endpoint);
+ assert.equal(read.calls[1].url,endpoint+'?kurashi_retry=unique-retry');
+ assert.ok(read.calls.every(x=>x.method==='POST'&&x.cache==='no-store'));
+ assert.equal(read.calls[0].body,read.calls[1].body);
+ const write=await transport([rejection,success],'item.update',{household_item_id:'item-1',version:2,in_stock:true},'op-unchanged',{generation_id:'g',sequence_no:8});
+ assert.equal((await write.result).status,'ready');
+ assert.equal(write.calls[0].body,write.calls[1].body);
+ assert.equal(JSON.parse(write.calls[1].body).operation_id,'op-unchanged');
+ assert.equal(JSON.parse(write.calls[1].body).product_validation_version,undefined);
+ const newProduct=await transport([rejection,success],'product.create',{name:'商品'},'op-new-product',null,1);
+ await newProduct.result;
+ assert.equal(newProduct.calls[0].body,newProduct.calls[1].body);
+ assert.equal(JSON.parse(newProduct.calls[1].body).product_validation_version,1);
+ assert.equal(JSON.parse(write.calls[1].body).sync_cursor.sequence_no,8);
+ const failed=await transport([rejection,rejection]);
+ await assert.rejects(failed.result,e=>e.code==='POST_ONLY');
+ assert.equal(failed.calls.length,2,'Only one retry on POST_ONLY');
+ const other=await transport([{ok:false,error:{code:'BAD_REQUEST',message:'invalid'}}]);
+ await assert.rejects(other.result,e=>e.code==='BAD_REQUEST');
+ assert.equal(other.calls.length,1,'Other errors retain existing handling');
+ console.log('POST_ONLY recovery: fresh URL, unchanged operation ID, bounded retry OK');
 }
