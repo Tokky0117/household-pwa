@@ -17,7 +17,14 @@ function kurashiBackupProductionV1(){
    return [s.getName(),{values:range.getValues(),formulas:range.getFormulas(),formats:range.getNumberFormats(),lastRow:s.getLastRow(),lastColumn:s.getLastColumn()}];
   }).sort((a,b)=>a[0].localeCompare(b[0])));
   const before=capture(book);
-  requireOk(eq(Object.keys(before).sort(),Object.keys(schema).sort()),'SHEET_SET_MISMATCH');
+  const missing=Object.keys(schema).filter(k=>!Object.hasOwn(before,k));
+  const extras=Object.keys(before).filter(k=>!Object.hasOwn(schema,k));
+  const recognized=extras.filter(k=>k==='_schema_audit'&&before[k].values[1]?.[0]==='KURASHI_SCHEMA_AUDIT_V1');
+  const unknown=extras.filter(k=>!recognized.includes(k));
+  console.log(JSON.stringify({status:'PRODUCTION_V1_SHEET_INVENTORY',activeSheets:Object.keys(schema).length,physicalSheets:Object.keys(before).length,missing,recognizedExtras:recognized,unknownExtras:unknown}));
+  requireOk(!missing.length&&!unknown.length,'SHEET_SET_MISMATCH: see inventory above');
+  // Audit sheets are not application tables. Preserve them in the full copy.
+
   const rows={},entries={};
   for(const [name,cols] of Object.entries(schema)){
    const t=before[name];
@@ -68,7 +75,7 @@ function kurashiBackupProductionV1(){
   SpreadsheetApp.flush();
   requireOk(eq(tab.getRange(2,1,parts.length,2).getValues(),parts.map((p,i)=>[i+1,p])),'PROPERTY_BACKUP_VERIFY_FAILED');
   requireOk(eq(capture(book),before)&&eq(sorted(service.getProperties()),sorted(props)),'SOURCE_CHANGED_DURING_BACKUP');
-  const report={status:'PRODUCTION_V1_BACKUP_VERIFIED',workbookBackupVerified:true,propertiesBackupVerified:true,sheets:9,columns:76,rows,sequence_no:journal.size,prepared:0,previousDeploymentVersion:6,workbookBackupName:backup.getName(),propertiesBackupName:meta.getName()};
+  const report={status:'PRODUCTION_V1_BACKUP_VERIFIED',workbookBackupVerified:true,propertiesBackupVerified:true,sheets:9,physicalSheets:Object.keys(before).length,preservedExtraSheets:recognized,columns:76,rows,sequence_no:journal.size,prepared:0,previousDeploymentVersion:6,workbookBackupName:backup.getName(),propertiesBackupName:meta.getName()};
   console.log(JSON.stringify(report));return report;
  }finally{lock.releaseLock()}
 }

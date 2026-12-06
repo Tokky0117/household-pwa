@@ -119,6 +119,11 @@ jobs:
           check(!editor.unknown&&!deployed.unknown,'UNMATCHED_ADDITIONAL_SOURCE_REVIEW_REQUIRED');
           check(JSON.stringify(editor.manifest)===JSON.stringify(deployed.manifest),'MANIFEST_DIFFERS');
           check(JSON.stringify(editor.selected)===JSON.stringify(deployed.selected),'EDITOR_CORE_DIFFERS_FROM_DEPLOYED');
+          const helperName='ProductionV1Backup.js';
+          check(!Object.hasOwn(deployed.extras,helperName),'BACKUP_HELPER_UNEXPECTEDLY_DEPLOYED');
+          const oldHelper=norm(git(['show','ce5e6ae333058169a4f39e7dc45a0a01d1a34cbe:diagnostics/ProductionV1Backup.gs']));
+          check(editor.extras[helperName]===createHash('sha256').update(oldHelper).digest('hex'),'EDITOR_BACKUP_HELPER_NOT_EXPECTED_PREVIOUS_VERSION');
+          delete editor.extras[helperName];
           check(JSON.stringify(editor.extras)===JSON.stringify(deployed.extras),'EDITOR_EXTRA_SOURCE_DIFFERS_FROM_DEPLOYED');
           console.log('PRODUCTION_SOURCE_AND_VERSION_VERIFIED');
           NODE
@@ -147,7 +152,7 @@ jobs:
           node --check "$root/backup-helper.js"
           cp -a "$root/editor" "$root/stage"
           cd "$root/stage"
-          test ! -e ProductionV1Backup.js
+          test -f ProductionV1Backup.js
           test ! -e ProductionV1Backup.gs
           cp "$root/backup-helper.js" ProductionV1Backup.js
           npx --yes @google/clasp@3 push --force > "$root/push.log" 2>&1 || { echo 'Editor-only push failed'; exit 1; }
@@ -163,8 +168,8 @@ jobs:
           const read=f=>fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n').trim();
           const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
           const before=list(root+'/editor'),after=list('.');
-          if(JSON.stringify(after)!==JSON.stringify([...before,'ProductionV1Backup.js'].sort()))throw Error('EDITOR_FILE_SET_CHANGED');
-          for(const f of before)if(read(f)!==read(path.join(root,'editor',f)))throw Error('PREVIOUS_SOURCE_CHANGED:'+f);
+          if(JSON.stringify(after)!==JSON.stringify(before))throw Error('EDITOR_FILE_SET_CHANGED');
+          for(const f of before)if(f!=='ProductionV1Backup.js'&&read(f)!==read(path.join(root,'editor',f)))throw Error('PREVIOUS_SOURCE_CHANGED:'+f);
           if(read('ProductionV1Backup.js')!==read(root+'/backup-helper.js'))throw Error('BACKUP_HELPER_MISMATCH');
           if(read(root+'/deployments.txt')!==read(root+'/deployments-after.txt'))throw Error('DEPLOYMENT_CHANGED');
           console.log('PRODUCTION_BACKUP_HELPER_INSTALLED_EDITOR_ONLY');
