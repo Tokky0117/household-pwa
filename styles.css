@@ -2217,31 +2217,18 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 }
 .item-editor-sheet .ui-select:has(.ui-menu:not([hidden])){z-index:70}
 
-/* Fixed, nonmodal store-quantity comparison: price rows remain scrollable. */
-.comparison-main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}
+/* Inline optional store-quantity comparison. */
+.comparison-main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .price-purpose{margin:2px 0 12px;font-size:13px;line-height:1.4;color:var(--muted)}
-.shop-compare-dock{
- position:fixed;z-index:35;left:max(8px,env(safe-area-inset-left));
- right:max(8px,env(safe-area-inset-right));bottom:calc(8px + env(safe-area-inset-bottom));
- background:var(--card);border:1px solid var(--line);border-radius:12px;
- box-shadow:0 5px 24px #0002;overflow:visible;
-}
-.shop-compare-toggle{
- display:flex;align-items:center;justify-content:space-between;
- gap:12px;width:100%;min-height:56px;padding:9px 14px;
- background:transparent;border:0;color:var(--ink);text-align:left;
-}
-.shop-compare-heading{display:flex;flex-direction:column;gap:3px;min-width:0}
-.shop-compare-heading strong{font-size:14px}
-.shop-compare-heading small{font-size:12px;line-height:1.35;color:var(--muted)}
-.shop-compare-toggle .ui-chevron{width:18px;flex-shrink:0}
-#shop-compare-fields{padding:0 14px 13px}
+.shop-compare-inline{margin:0 0 10px;border-bottom:1px solid var(--line)}
+.shop-compare-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;padding:4px 0;background:transparent;border:0;color:var(--accent);text-align:left;font-size:var(--ui-action-font-size);font-weight:var(--ui-action-font-weight)}
+.shop-compare-heading{min-width:0}
+.shop-compare-toggle .ui-chevron{width:17px;flex-shrink:0}
+#shop-compare-fields{padding:0 0 10px}
 #shop-compare-fields[hidden]{display:none}
-.shop-compare-instruction{margin:1px 0 8px;font-size:13px;color:var(--ink)}
-
+.shop-compare-instruction{margin:6px 0 0;font-size:12px;color:var(--muted)}
 #shop-compare-fields .formfield{min-width:0;margin:0}
 #shop-compare-fields input{font-size:16px}
-@media(max-height:530px){.shop-compare-dock{bottom:env(safe-area-inset-bottom)}}
 
 /* Shared functional UI contracts: composition, not per-screen copies. */
 .ui-quantity-unit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,124px);gap:10px;align-items:end}
@@ -2762,10 +2749,7 @@ html,body{touch-action:pan-x pan-y}
 
 /* v99.4: one registration action, compact comparison dock, explicit capacity editing. */
 .comparison-empty-note{margin:12px 0 4px;color:var(--muted);font-size:14px;line-height:1.65}
-.comparison-main:not(:has(+ .shop-compare-dock)){padding-bottom:24px}
-.shop-compare-toggle{min-height:44px;padding:8px 14px}
-.comparison-main:has(+ .shop-compare-dock){padding-bottom:calc(76px + env(safe-area-inset-bottom))}
-.comparison-main:has(+ .shop-compare-dock.expanded){padding-bottom:calc(165px + env(safe-area-inset-bottom))}
+/* Inline comparison needs no fixed bottom reservation. */
 .comparison-capacity{display:block;line-height:1.45;}
 .capacity-setting{position:relative;display:inline-block;background:transparent;border:0;color:var(--accent);font:inherit;line-height:inherit;padding:0;margin:0;min-height:0;text-align:left;cursor:pointer;}
 .capacity-setting::after{content:"";position:absolute;left:0;right:0;top:50%;height:44px;transform:translateY(-50%);}
@@ -3003,11 +2987,23 @@ html,body,.shell{overflow-anchor:none}
 .scan-candidate-mark{display:inline-flex;vertical-align:middle;color:var(--muted)}
 .scan-candidate-mark svg{width:13px;height:13px}
 
-/* v0.99.59: price pages have no bottom tab bar; reserve only the actual dock. */
+/* Price pages have no bottom tab bar. */
 .shell.is-compare{padding-bottom:0;}
 .scan-file-input{position:fixed;top:0;left:0;margin:0;padding:0;border:0;}
 .saved-receipt-card.scan-review-item{padding:12px;}
-.saved-receipt-card .scan-item-head{display:flex;align-items:center;justify-content:space-between;gap:6px;}
-.saved-receipt-card .scan-item-tools{flex:none;}
+.saved-receipt-card .scan-item-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.saved-receipt-card .saved-receipt-name{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px;}
+.saved-receipt-card .saved-receipt-name .scan-review-primary,
+.saved-receipt-card .saved-receipt-name .scan-raw-secondary{margin:0;}
+.saved-receipt-card>.scan-raw-secondary{margin:5px 0 0;}
+.saved-receipt-card .scan-item-tools{flex:0 0 auto;}
 .saved-receipt-card .scan-item-tools .record-product-setting-button{margin:0;min-height:44px;}
-.saved-receipt-card .detail-record-product-row{margin-top:4px;align-items:center;justify-content:space-between;}
+.saved-receipt-card .record-product-change{color:var(--muted);font-size:13px;font-weight:500;padding:4px 6px;}
+.saved-receipt-card .detail-record-product-row{margin-top:6px;align-items:center;justify-content:space-between;}
+.saved-product-editor .saved-product-current{display:flex;align-items:baseline;gap:8px;flex:0 0 auto;margin:0 0 10px;min-width:0;line-height:1.4;}
+.saved-product-current>span{font-size:12px;color:var(--muted);flex:none;}
+.saved-product-current>strong{font-size:14px;font-weight:600;overflow-wrap:anywhere;min-width:0;}
+.saved-product-editor .saved-product-entry-heading{flex:0 0 auto;margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:13px;font-weight:600;color:var(--muted);}
+.saved-product-editor .saved-product-entry-heading+.product-package-details{margin-top:6px;}
+.saved-product-editor .current-product-setting{margin-top:8px;padding-top:4px;}
+.saved-product-editor.editor-keyboard-open:not(.editor-name-keyboard) .saved-product-current{display:none;}

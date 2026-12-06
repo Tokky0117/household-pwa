@@ -454,7 +454,8 @@ assert.ok(!view.includes('商品ごと・記録済みチェーン別の税込価
 assert.ok(!view.includes('割引時')&&!view.includes('>最安値</span>'),'Old two-column UI removed');
 assert.ok(view.includes('data-product-id="p-milk-1"')&&view.includes('data-pedit="p-milk-1"')&&view.includes('data-premove="p-milk-1"'),'Product swipe preserved');
 assert.ok(view.includes('class="tertiary manage-add product-register-action"'),'Tertiary add action preserved');
-assert.ok(view.includes('shop-compare-dock')&&view.includes('data-act="shopToggle"'),'Fixed comparison trigger visible');
+assert.ok(view.includes('shop-compare-inline')&&view.includes('data-act="shopToggle"'),'Inline comparison trigger visible');
+assert.ok(view.indexOf('shop-compare-inline')<view.indexOf('normalized-price-slot')&&view.indexOf('normalized-price-slot')<view.indexOf('comparison-list'),'Controls precede affected prices');
 assert.ok(!view.includes('目の前の商品と同じ内容量で価格を比較'),'Redundant dock description removed');
 assert.ok(!view.includes('data-scope="product"'),'Comparison tabs removed');
 assert.ok(view.includes('id="shop-compare-fields" hidden'),'Dock collapsed initially');
@@ -471,9 +472,9 @@ assert.equal(ui.convertQuantity(2,'個','本'),null);
 assert.ok(view.includes('placeholder="例：1100"')&&view.includes('inputmode="decimal"'),'Comparison uses numeric keyboard');
 ui.setUnit('g');view=ui.priceCompareView();
 assert.ok(view.includes('比較不可'),'Incompatible measurement families cannot be compared');
-assert.ok(view.includes('298円'),'Original purchase price remains visible for incompatible units');
+assert.ok(view.includes('298円')&&view.includes('購入価格（単位が異なるため比較不可）'),'Original price remains explicitly identified');
 ui.setUnit('mL');view=ui.priceCompareView();
-assert.ok(css.includes('.shop-compare-dock{')&&css.includes('position:fixed'),'Dock remains fixed');
+assert.ok(css.includes('.shop-compare-inline{')&&!css.includes('.shop-compare-dock'),'Comparison no longer fixed');
 const picker=ui.pickerView();
 assert.ok(picker.includes('product-registration-sheet')&&picker.includes('id="new-product-name"'));
 assert.ok(picker.includes('sheet-subtitle')&&!picker.includes('product-editor-context'),'Context is grouped in the sheet heading');
@@ -632,6 +633,7 @@ assert.ok(savedReceiptDetail.includes('class="detail-record-info"')&&
  savedReceiptDetail.indexOf('class="detail-record-info"')<savedReceiptDetail.indexOf('class="panel detail-record-line scan-review-item saved-receipt-card"')&&
  savedReceiptDetail.indexOf('class="detail-record-line"')<savedReceiptDetail.indexOf('class="detail-record-total"'),
  'Purchase metadata has no card, each detail keeps a card, total stays outside');
+assert.ok(savedReceiptDetail.includes('saved-receipt-name')&&css.includes('.saved-receipt-card .saved-receipt-name'),'Status and name share the action height');
 assert.ok(savedReceiptDetail.includes('>購入日</span>')&&savedReceiptDetail.includes('>税込合計</strong>'),
  'Receipt date and tax-inclusive total retain clear labels');
 assert.ok(!savedReceiptDetail.includes('ChatGPT推測名：')&&

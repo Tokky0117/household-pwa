@@ -2053,6 +2053,7 @@ assert.match(bulkUI.window.document.body.textContent,/商品候補|商品未特�
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const individualForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.ok(individualForm,'product editor uses one shared half sheet');
+assert.ok(individualForm.closest('.saved-product-editor')&&individualForm.querySelector('#record-product-entry-heading'),'Same sheet separates registration controls');
 assert.equal(individualForm.querySelector('[name="group"]'),null,'Household setup is separate from receipt product registration');
 assert.ok(individualForm.querySelector('[name="quantity"]'),
  'receipt product registration offers optional package capacity');
@@ -2084,11 +2085,14 @@ assert.equal(bulkUI.window.document.querySelector('.household-setup-offer:not(.i
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const changedProductForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.equal(changedProductForm.querySelector('[name="name"]').value,individualProduct.name,'Change initializes from the selected master');
+assert.match(changedProductForm.querySelector('.saved-product-current').textContent,/現在の設定/);
+assert.ok(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change.ui-text-action'),'Matched card uses a subdued text action');
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Unchanged product cannot be registered again');
 const changeName=changedProductForm.querySelector('[name="name"]');
 changeName.value='別の商品候補';
 changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,false,'Changing product fields enables creation');
+assert.equal(changedProductForm.querySelector('#record-product-entry-heading').textContent,'新しい商品として登録');
 changeName.value=individualProduct.name;
 changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring identical fields disables creation');
