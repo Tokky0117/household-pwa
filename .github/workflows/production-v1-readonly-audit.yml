@@ -1,0 +1,112 @@
+name: Audit production v1.0.0 prerequisites (read only)
+on:
+  push:
+    branches: [release-v1.0.0-preparation]
+    paths: ['.github/workflows/production-v1-readonly-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+      PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare approved baseline and authenticate privately
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = 8f69a03cf00ba4d2683d74d1daf2757cad4459fa
+          root="$RUNNER_TEMP/prod-audit"
+          mkdir -p "$root"/{baseline,editor,deployed}
+          git archive 8f69a03cf00ba4d2683d74d1daf2757cad4459fa gas scripts/build-production-gas.mjs | tar -x -C "$root/baseline"
+          node "$root/baseline/scripts/build-production-gas.mjs" "$root/baseline/bundle"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const auth=process.env.CLASPRC_JSON,url=process.env.PROD_GAS_EXEC_URL||'';
+          if(!auth||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url))throw Error('PRODUCTION_CONFIG_REQUIRED');
+          JSON.parse(auth);
+          fs.writeFileSync(path.join(process.env.HOME,'.clasprc.json'),auth,{mode:0o600});
+          const root=path.join(process.env.RUNNER_TEMP,'prod-audit');
+          for(const folder of ['editor','deployed'])fs.writeFileSync(path.join(root,folder,'.clasp.json'),JSON.stringify({scriptId:'1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn',rootDir:'.'}));
+          NODE
+      - name: Read production editor and pinned deployed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/prod-audit"
+          cd "$root/editor"
+          npx --yes @google/clasp@3 pull > "$root/pull.log" 2>&1 || { echo 'Editor pull failed'; exit 1; }
+          npx --yes @google/clasp@3 list-deployments > "$root/deployments.txt" 2>"$root/list-error.log" || { echo 'Deployment list failed'; exit 1; }
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          const id=process.env.PROD_GAS_EXEC_URL.match(/\/s\/([A-Za-z0-9_-]+)\/exec$/)[1];
+          const lines=fs.readFileSync(root+'/deployments.txt','utf8').split(/\r?\n/).filter(l=>l.includes(id));
+          if(lines.length!==1)throw Error('PRODUCTION_DEPLOYMENT_NOT_UNIQUE');
+          const version=lines[0].match(/@\s*(\d+)\b/)?.[1];
+          if(!version||Number(version)<1)throw Error('DEPLOYMENT_VERSION_NOT_IDENTIFIED');
+          fs.writeFileSync(root+'/version',version);
+          console.log('Existing deployment version: '+version);
+          NODE
+          cd "$root/deployed"
+          npx --yes @google/clasp@3 pull --versionNumber "$(cat "$root/version")" > "$root/version-pull.log" 2>&1 || { echo 'Version pull failed'; exit 1; }
+      - name: Verify source baseline and rollback version
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          const root=process.env.RUNNER_TEMP+'/prod-audit';
+          const norm=s=>s.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trim();
+          const read=f=>norm(fs.readFileSync(f,'utf8'));
+          const readProject=folder=>{
+            const dir=path.join(root,folder),files=fs.readdirSync(dir).filter(f=>!f.startsWith('.')).sort();
+            const manifest=JSON.parse(read(path.join(dir,'appsscript.json')));
+            assert.ok(!manifest.runtimeVersion||manifest.runtimeVersion==='V8','Unexpected runtime');
+            const selected={};
+            for(const name of ['Api','Setup']){
+              const matches=files.filter(f=>f===name+'.gs'||f===name+'.js');
+              assert.equal(matches.length,1,'Missing or ambiguous '+name);
+              const actual=read(path.join(dir,matches[0]));
+              assert.ok(['gas','bundle'].some(d=>actual===read(path.join(root,'baseline',d,name+'.gs'))),'Unreviewed source: '+folder+'/'+name);
+              selected[name]=actual;
+            }
+            assert.equal(files.length,3,'Additional GAS source requires manual review; file count='+files.length);
+            return {manifest,selected};
+          };
+          assert.deepEqual(readProject('editor'),readProject('deployed'),'Editor differs from deployed version');
+          console.log('PRODUCTION_SOURCE_AND_VERSION_VERIFIED');
+          NODE
+      - name: Verify existing v2 bootstrap without cleanup or logging data
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/prod-audit"
+          curl --fail --silent --location --max-time 90 --header 'Content-Type: text/plain;charset=utf-8' --data '{"action":"bootstrap","payload":{},"client_schema_version":2,"schema_version":2}' "$PROD_GAS_EXEC_URL" > "$root/bootstrap.json"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const x=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/prod-audit/bootstrap.json','utf8'));
+          const d=x.data;
+          if(x.ok!==true)throw Error('BOOTSTRAP_REJECTED:'+String(x.error?.code||'UNKNOWN'));
+          if(d?.schema_version!==2||d.household_flat_ready!==true||!d.household_id||!Number.isSafeInteger(d.sequence_no)||d.sequence_no<0||d.categories!==undefined)throw Error('UNEXPECTED_V2_STATE');
+          for(const k of ['retail_chains','household_items','products','receipt_name_mappings','records','record_items'])if(!Array.isArray(d[k]))throw Error('MISSING_TABLE:'+k);
+          console.log('PRODUCTION_BOOTSTRAP_READONLY_OK');
+          NODE
+      - name: Remove temporary source and credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/prod-audit" "$HOME/.clasprc.json"
