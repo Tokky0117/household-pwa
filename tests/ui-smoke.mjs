@@ -34,7 +34,7 @@ const ui=vm.runInNewContext(source+`
  getItems(){return items},setItems(v){items=v},orderedItemIds,
  chainMinima,priceCandidates,standardizedMinima,savePreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
  demoRecords,demoRecordItems,allPreviewRecords,allPreviewItems,
- setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setMode(v){priceScope=v},setDock(v){shopExpanded=v},
+ setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setDock(v){shopExpanded=v},
  setPeriod(v){period=v},setQty(v){compareQuantity=v},setUnit(v){compareUnit=v},
  createManualRecord,scanDate,
   detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
@@ -458,10 +458,10 @@ assert.ok(view.includes('shop-compare-inline')&&view.includes('data-act="shopTog
 assert.ok(view.indexOf('shop-compare-inline')<view.indexOf('normalized-price-slot')&&view.indexOf('normalized-price-slot')<view.indexOf('comparison-list'),'Controls precede affected prices');
 assert.ok(!view.includes('目の前の商品と同じ内容量で価格を比較'),'Redundant dock description removed');
 assert.ok(!view.includes('data-scope="product"'),'Comparison tabs removed');
-assert.ok(view.includes('id="shop-compare-fields" hidden'),'Dock collapsed initially');
-ui.setDock(true);ui.setMode('unit');view=ui.priceCompareView();
+assert.ok(view.includes('id="shop-compare-fields" hidden'),'Inline comparison collapsed initially');
+ui.setDock(true);view=ui.priceCompareView();
 assert.ok(view.includes('税込・店舗別最安値')&&view.includes('298円'),'No conversion before valid input');
-assert.ok(view.includes('id="compare-quantity"')&&view.includes('id="compare-unit"'),'Comparison fields exist in dock');
+assert.ok(view.includes('id="compare-quantity"')&&view.includes('id="compare-unit"'),'Inline comparison fields exist');
 assert.ok(!view.includes('店頭商品の内容量を入力'),'Redundant input instruction removed');
 ui.setQty(900);view=ui.priceCompareView();
 assert.ok(view.includes('900mLあたりの換算価格'),'Comparison basis is displayed');
@@ -1466,6 +1466,7 @@ ui.setScanExistingQuery('');
 ui.catalogue().products=beforeOcrCandidates;
 ui.setScanDraft(null);
 
+assert.doesNotMatch(source,/\b(?:priceScope|scanNearVariant|packageCandidateText)\b/,'Retired comparison state and obsolete candidate helpers stay removed');
 const declaredVersion=source.match(/^const APP_VERSION='([^']+)';/m);
 const versionParts=declaredVersion?.[1]?.split('.').map(Number)||[];
 assert.ok(versionParts.length===3&&versionParts.every(Number.isInteger)&&
@@ -2214,7 +2215,7 @@ assert.equal(standardizedWakame.find(x=>x.label==='100g').price,300,
  '120g at 360 yen wins normalized 100g comparison over 50g at 180 yen');
 assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame120',
  'unknown-capacity 80-yen product cannot be the normalized-price winner');
-ui.setSelected('demo-wakame');ui.setPage('compare');ui.setMode('product');ui.setDock(false);
+ui.setSelected('demo-wakame');ui.setPage('compare');ui.setDock(false);
 const wakameView=ui.priceCompareView();
 assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="capacity-setting"')&&
  wakameView.includes('商品間の最安値')&&

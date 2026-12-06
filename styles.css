@@ -2720,9 +2720,6 @@ html,body{touch-action:pan-x pan-y}
 .detail-record-product-row .detail-record-line-meta{
  min-width:0;flex:1 1 auto;margin-top:0
 }
-.detail-record-product-row .record-product-setting-button{
- flex:none;min-height:var(--ui-touch-size);padding:8px 2px;white-space:nowrap
-}
 
 /* Shared optional per-package capacity editor, not a purchase-quantity field. */
 .product-package-details{margin:6px 0 12px;min-width:0}

@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.63';
+const APP_VERSION='0.99.64';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -220,7 +220,7 @@ function initializeCompare(){
  const first=registeredProducts(selected).find(p=>p.packageQuantity>0&&p.packageUnit);
  compareQuantity=null;
  compareUnit=first?.packageUnit||'';
- priceScope='product';shopExpanded=false;
+ shopExpanded=false;
 }
 
 const yen=v=>v===null?'—':Number(v).toLocaleString('ja-JP',{maximumFractionDigits:2})+'円';
@@ -236,7 +236,7 @@ function load(){if(liveMode)return [];
   return Array.isArray(d)?d.map(({subName,category,...row})=>({...row,name:row.name+(subName?' ／ '+subName:'')})):(householdFirstPreview?[]:makeSeed());}
  catch{return householdFirstPreview?[]:makeSeed();}
 }
-let items=load(),tab='items',page='list',selected=null,query='',onlyOut=false,menu=false,dialog=null,toast='',period='1y',priceScope='product';
+let items=load(),tab='items',page='list',selected=null,query='',onlyOut=false,menu=false,dialog=null,toast='',period='1y';
 let productCreateOrigin='productPick';
 let pendingDrag=null,activeDrag=null,suppressClick=false,dragScrollFrame=null,syncRenderDeferred=false;
 const app=document.getElementById('app');
@@ -847,17 +847,6 @@ function scanMatchProduct(raw,chainId=null){
  const ids=new Set(entries.map(e=>e.productId));
  return ids.size===1?[...ids][0]:'';
 }
-// One OCR character difference is a suggestion, never an automatic product link.
-function scanNearVariant(a,b){
- if(Math.abs(a.length-b.length)>1)return false;
- let i=0,j=0,n=0;
- while(i<a.length&&j<b.length){
-  if(a[i]===b[j]){i++;j++;continue}
-  if(++n>1)return false;
-  if(a.length>b.length)i++;else if(a.length<b.length)j++;else{i++;j++}
- }
- return n+Number(i<a.length||j<b.length)<=1;
-}
 const scanDate=text=>{
  // Only explicit printed dates are evidence; no current-date fallback.
  const source=String(text||'').normalize('NFKC');
@@ -1460,12 +1449,6 @@ const UI={
 
 };
 // Shared product form helper. A package size is never the receipt purchase count.
-function packageCandidateText(name,suggestion){
- const model=window.KurashiProductPackage;
- if(!model?.valid(suggestion?.packageQuantity,suggestion?.packageUnit))return '';
- const value=String(suggestion.packageQuantity)+suggestion.packageUnit;
- return model.assess(name,suggestion).conflict?value+'（商品名の推定値と不一致）':value;
-}
 function packageConflictMessage(name,suggestion){
  const model=window.KurashiProductPackage;
  if(!model?.assess(name,suggestion).conflict)return '';
@@ -1765,9 +1748,8 @@ function promptStockForSavedLine(line,groupId){
  const recordId=window.KurashiLive.resolveRecordId(line.record_id);
  if(groupId&&allPreviewRecords().some(r=>window.KurashiLive.resolveRecordId(r.record_id)===recordId&&r.record_type==='receipt'&&!r.deleted_at))promptStockIds([groupId]);
 }
-// Manual search only: smaller scores are stronger. Exact automatic matching
-// and exact duplicate prevention remain independent.
-// One continuous similarity metric. Exact auto-linking remains independent.
+// One continuous similarity rate: higher is stronger. Approximate search,
+// exact duplicate prevention and automatic linking are independent.
 const SEARCH_THRESHOLD=.85;
 const SEARCH_LIMITS=Object.freeze({
  householdList:SEARCH_THRESHOLD,householdPicker:SEARCH_THRESHOLD,householdProduct:SEARCH_THRESHOLD,recordProduct:SEARCH_THRESHOLD,
@@ -3581,7 +3563,7 @@ if(el.dataset.tab){document.activeElement?.blur?.();tab=el.dataset.tab;page='lis
       : err.message||'在庫を保存できませんでした';
     inlineActionNotice(document.querySelector('[data-stock="'+i.id+'"]')||el,cause);
    });return}
-  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;document.activeElement?.blur?.();selected=el.dataset.open;page='compare';period=savedPricePeriod(selected);priceScope='product';initializeCompare();menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
+  i.inStock=!i.inStock;i.version++;persist();render();return}if(el.dataset.open){if(openSwipeId){setOpenSwipe(null);return}listScrollPosition=window.scrollY;document.activeElement?.blur?.();selected=el.dataset.open;page='compare';period=savedPricePeriod(selected);initializeCompare();menu=false;openSwipeId=null;render();return}if(el.dataset.pedit){openSwipeId=null;const p=catalogue.products.find(x=>x.id===el.dataset.pedit);if(p&&p.householdItemId===selected){editingProductId=p.id;page='productEdit';render()}return}
 if(el.dataset.premove){openSwipeId=null;
  const p=catalogue.products.find(x=>x.id===el.dataset.premove);
  if(p&&p.householdItemId===selected){dialog={title:'商品の登録解除',message:`「${productTitle(p)}」の登録を解除します。過去の最安値集計対象からも外れます。`,buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmProductUnlink',label:'解除する',critical:true}],pending:{productId:p.id}};renderDialogOnly()}return;
@@ -3877,7 +3859,7 @@ if(action==='productCreate'){
  document.activeElement?.blur?.(); // dismiss search keyboard before leaving picker
  page='productCreate';openSwipeId=null;
 }
-if(action==='shopToggle'){shopExpanded=!shopExpanded;priceScope='product';if(!shopExpanded)compareQuantity=null;render();return}
+if(action==='shopToggle'){shopExpanded=!shopExpanded;if(!shopExpanded)compareQuantity=null;render();return}
 if(action==='hide'){menu=false;dialog={title:'日用品を削除',message:'日用品リストから削除します',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmHide',label:'削除',primary:true}]}}if(action==='receiptScan'){
  beginRecordEntry('photo');return;
 }
