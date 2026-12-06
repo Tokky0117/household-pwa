@@ -2220,13 +2220,10 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 /* Inline optional store-quantity comparison. */
 .comparison-main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .price-purpose{margin:2px 0 12px;font-size:13px;line-height:1.4;color:var(--muted)}
-.shop-compare-inline{margin:0 0 10px;border-bottom:1px solid var(--line)}
-.shop-compare-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;padding:4px 0;background:transparent;border:0;color:var(--accent);text-align:left;font-size:var(--ui-action-font-size);font-weight:var(--ui-action-font-weight)}
-.shop-compare-heading{min-width:0}
+.shop-compare-toggle{display:inline-flex;align-items:center;justify-content:flex-start;gap:4px;min-height:44px;padding:0;background:transparent;border:0;color:var(--accent);text-align:left;font-size:inherit;font-weight:var(--ui-action-font-weight);width:max-content;max-width:100%}
 .shop-compare-toggle .ui-chevron{width:17px;flex-shrink:0}
-#shop-compare-fields{padding:0 0 10px}
+#shop-compare-fields{padding:8px 0 0;border-top:1px solid var(--line);margin-top:6px}
 #shop-compare-fields[hidden]{display:none}
-.shop-compare-instruction{margin:6px 0 0;font-size:12px;color:var(--muted)}
 #shop-compare-fields .formfield{min-width:0;margin:0}
 #shop-compare-fields input{font-size:16px}
 
@@ -2635,7 +2632,8 @@ html,body{touch-action:pan-x pan-y}
 .normalized-price-summary{margin:6px 0 12px;padding:12px 13px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
 .normalized-price-summary h3{font-size:13px;margin:0 0 8px;font-weight:700;color:var(--ink)}
 .normalized-price-row{display:grid;grid-template-columns:minmax(74px,1fr) auto;column-gap:8px;row-gap:2px;padding:5px 0;border-top:1px solid var(--line);font-size:13px}
-.normalized-price-row strong{font-size:16px;justify-self:end;font-variant-numeric:tabular-nums}
+.normalized-price-row strong{font-size:16px;justify-self:end;align-self:center;font-variant-numeric:tabular-nums}
+.normalized-price-row:has(.shop-compare-toggle){align-items:center;row-gap:0;padding:0 0 5px}
 .normalized-price-row small{grid-column:1/-1;color:var(--muted);font-size:11px}
 .normalized-price-exclusion{font-size:11px;color:var(--muted);margin:8px 0 0}
 .chain-price-pair{grid-area:value;display:flex;flex-direction:column;align-items:flex-end;gap:2px;min-width:0}
@@ -2995,12 +2993,12 @@ html,body,.shell{overflow-anchor:none}
 .saved-receipt-card>.scan-raw-secondary{margin:5px 0 0;}
 .saved-receipt-card .scan-item-tools{flex:0 0 auto;}
 .saved-receipt-card .scan-item-tools .record-product-setting-button{margin:0;min-height:44px;}
-.saved-receipt-card .record-product-change{color:var(--muted);font-size:13px;font-weight:500;padding:4px 6px;}
+.saved-receipt-card .record-product-change{color:var(--muted);font-size:13px;font-weight:500;padding:4px 10px;border:1px solid var(--line);background:var(--card);border-radius:var(--ui-radius-control);}
 .saved-receipt-card .detail-record-product-row{margin-top:6px;align-items:center;justify-content:space-between;}
 .saved-product-editor .saved-product-current{display:flex;align-items:baseline;gap:8px;flex:0 0 auto;margin:0 0 10px;min-width:0;line-height:1.4;}
 .saved-product-current>span{font-size:12px;color:var(--muted);flex:none;}
 .saved-product-current>strong{font-size:14px;font-weight:600;overflow-wrap:anywhere;min-width:0;}
 .saved-product-editor .saved-product-entry-heading{flex:0 0 auto;margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:13px;font-weight:600;color:var(--muted);}
 .saved-product-editor .saved-product-entry-heading+.product-package-details{margin-top:6px;}
-.saved-product-editor .current-product-setting{margin-top:8px;padding-top:4px;}
+.saved-product-editor .current-product-setting{margin-top:8px;padding-top:4px;display:flex;justify-content:center;}
 .saved-product-editor.editor-keyboard-open:not(.editor-name-keyboard) .saved-product-current{display:none;}

@@ -430,11 +430,15 @@ assert.equal(ui.getCompare()[0],null,'Empty initial compare quantity');
 assert.equal(ui.getCompare()[1],'mL','First product unit preselected');
 let view=ui.priceCompareView();
 assert.ok(view.includes('登録商品')&&view.includes('税込・店舗別最安値'));
-assert.ok(view.includes('商品間の最安値')&&view.includes('100mLあたり')&&!view.includes('100mLあたり '),'Different-size products compare in summary only');
+assert.ok(view.includes('aria-label="最安値"')&&view.includes('商品価格')&&view.includes('100mLあたり'),'Compatible products show purchase and normalized minima');
 const milk2=ui.catalogue().products.find(p=>p.id==='p-milk-2');
 const milkCapacity=milk2.packageQuantity,milkUnit=milk2.packageUnit;
 milk2.packageQuantity=900;milk2.packageUnit='mL';
-assert.ok(!ui.priceCompareView().includes('商品間の最安値'),'Equal-size products require no unit comparison summary');
+assert.ok(ui.priceCompareView().includes('100mLあたり'),'Equal-size products retain the unified comparison summary');
+milk2.packageQuantity=.9;milk2.packageUnit='L';
+assert.ok(ui.priceCompareView().includes('100mLあたり'),'L and mL belong to the same comparison family');
+milk2.packageUnit='g';
+assert.ok(!ui.priceCompareView().includes('data-act="shopToggle"'),'Mixed unit families suppress normalized comparison');
 milk2.packageQuantity=milkCapacity;milk2.packageUnit=milkUnit;
 const winners=ui.standardizedMinima(ui.catalogue().products.filter(p=>p.householdItemId==='demo-1'),'1y');
 assert.ok(winners.some(w=>w.label==='100mL'&&w.price>0&&w.productName),
@@ -451,11 +455,11 @@ assert.ok(view.includes('class="chain-price-date" datetime="'),'Accessible full 
 assert.ok(css.includes('grid-template-areas:"name value date"'),'Store, price and date share one line');
 assert.ok(css.includes('border-radius:11px;')&&css.includes('.comparison-main .comparison-product{'),'Grouped product cards have clear swipe surface');
 assert.ok(!view.includes('商品ごと・記録済みチェーン別の税込価格'),'Old verbose subtitle removed');
-assert.ok(!view.includes('割引時')&&!view.includes('>最安値</span>'),'Old two-column UI removed');
+assert.ok(!view.includes('割引時')&&!view.includes('>割引最安値</span>'),'Old two-column UI removed');
 assert.ok(view.includes('data-product-id="p-milk-1"')&&view.includes('data-pedit="p-milk-1"')&&view.includes('data-premove="p-milk-1"'),'Product swipe preserved');
 assert.ok(view.includes('class="tertiary manage-add product-register-action"'),'Tertiary add action preserved');
-assert.ok(view.includes('shop-compare-inline')&&view.includes('data-act="shopToggle"'),'Inline comparison trigger visible');
-assert.ok(view.indexOf('shop-compare-inline')<view.indexOf('normalized-price-slot')&&view.indexOf('normalized-price-slot')<view.indexOf('comparison-list'),'Controls precede affected prices');
+assert.ok(view.includes('data-act="shopToggle"')&&!view.includes('店頭の商品と比較'),'Unit price is the comparison trigger');
+assert.ok(view.indexOf('normalized-price-slot')<view.indexOf('shop-compare-fields')&&view.indexOf('shop-compare-fields')<view.indexOf('comparison-list'),'Controls are inside the minimum-price card');
 assert.ok(!view.includes('目の前の商品と同じ内容量で価格を比較'),'Redundant dock description removed');
 assert.ok(!view.includes('data-scope="product"'),'Comparison tabs removed');
 assert.ok(view.includes('id="shop-compare-fields" hidden'),'Inline comparison collapsed initially');
@@ -471,10 +475,9 @@ assert.equal(ui.convertQuantity(1,'L','mL'),1000);
 assert.equal(ui.convertQuantity(2,'個','本'),null);
 assert.ok(view.includes('placeholder="例：1100"')&&view.includes('inputmode="decimal"'),'Comparison uses numeric keyboard');
 ui.setUnit('g');view=ui.priceCompareView();
-assert.ok(view.includes('比較不可'),'Incompatible measurement families cannot be compared');
-assert.ok(view.includes('298円')&&view.includes('購入価格（単位が異なるため比較不可）'),'Original price remains explicitly identified');
+assert.ok(!view.includes('900gあたりの換算価格')&&view.includes('298円'),'Invalid comparison unit cannot replace actual prices');
 ui.setUnit('mL');view=ui.priceCompareView();
-assert.ok(css.includes('.shop-compare-inline{')&&!css.includes('.shop-compare-dock'),'Comparison no longer fixed');
+assert.ok(css.includes('.shop-compare-toggle{')&&!css.includes('.shop-compare-dock')&&!css.includes('.shop-compare-inline'),'Comparison lives in the existing summary');
 const picker=ui.pickerView();
 assert.ok(picker.includes('product-registration-sheet')&&picker.includes('id="new-product-name"'));
 assert.ok(picker.includes('sheet-subtitle')&&!picker.includes('product-editor-context'),'Context is grouped in the sheet heading');
@@ -2218,8 +2221,8 @@ assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame
 ui.setSelected('demo-wakame');ui.setPage('compare');ui.setDock(false);
 const wakameView=ui.priceCompareView();
 assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="capacity-setting"')&&
- wakameView.includes('商品間の最安値')&&
- wakameView.includes('80円')&&wakameView.includes('300円')&&
+ wakameView.includes('aria-label="最安値"')&&!wakameView.includes('data-act="shopToggle"')&&
+ wakameView.includes('80円')&&!wakameView.includes('100gあたり')&&
  wakameView.includes('data-pedit="test-wakame-unknown"')&&
  wakameView.includes('class="swipe-unlink"')&&
  !wakameView.includes('class="swipe-delete" data-premove="test-wakame-unknown"'),

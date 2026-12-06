@@ -2090,7 +2090,7 @@ bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const changedProductForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.equal(changedProductForm.querySelector('[name="name"]').value,individualProduct.name,'Change initializes from the selected master');
 assert.match(changedProductForm.querySelector('.saved-product-current').textContent,/現在の設定/);
-assert.ok(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change.ui-text-action'),'Matched card uses a subdued text action');
+assert.ok(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change.tertiary'),'Matched card uses a subdued outlined button');
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Unchanged product cannot be registered again');
 const changeName=changedProductForm.querySelector('[name="name"]');
 changeName.value='別の商品候補';
@@ -2107,8 +2107,9 @@ await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&
 bulkUI.window.document.querySelector('[data-act="recordProductOpen"]').click();
 const initialCandidateForm=bulkUI.window.document.getElementById('recordProductCreateForm');
 assert.equal(initialCandidateForm.querySelector('[name="name"]').value,individualProduct.name,'The best existing candidate is preselected after unlink');
-assert.equal(initialCandidateForm.querySelector('[type="submit"]').textContent,'設定する');
-assert.equal(initialCandidateForm.querySelector('[type="submit"]').disabled,false,'Initial selection requires an explicit submit');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').textContent,'新規登録する');
+assert.equal(initialCandidateForm.querySelector('[type="submit"]').disabled,true,'Unchanged existing candidate must be tapped, not registered again');
+assert.ok(initialCandidateForm.querySelector('[data-act="recordProductChoose"] .catalogue-candidate-end'),'Existing candidate has navigation affordance');
 assert.ok(!temp.call('bootstrap').data.record_items.find(x=>aliasText(temp,x)==='レシート個別登録テスト固有')?.linked_product_id,'Opening the editor never writes the link');
 {const x=bulkUI.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));}
 const productChoice=bulkUI.window.document.querySelector('[data-act="recordProductChoose"]');
