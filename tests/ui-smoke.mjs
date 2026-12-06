@@ -337,9 +337,13 @@ assert.equal(ui.settingsLastSyncText(0),'','No invented last-sync time');
 assert.equal(ui.settingsLastSyncText(NaN),'','Invalid timestamps are omitted');
 assert.match(ui.settingsLastSyncText(Date.UTC(2026,10,8,9,0)),/2026/,
  'Successful contact timestamp is formatted for users');
-assert.ok(source.includes("UI.textAction({label:'登録商品の管理',action:'masterProducts'})")&&
- source.includes("UI.textAction({label:'店舗表示名の変更',action:'storeMasters'})")&&
- !source.includes("UI.textAction({label:'読み取り名の紐付けを管理',action:'aliasManage'})"),
+// Settings navigation is a user-visible contract, not a particular renderer
+// or ordering of its object arguments. The live DOM test in
+// no-login-household.mjs independently checks the exact rendered routes.
+const settingsSource=source.slice(source.indexOf('function settingsView(){'),source.indexOf('function dialogView(){'));
+assert.ok(settingsSource.includes("action:'masterProducts'")&&
+ settingsSource.includes("action:'storeMasters'")&&
+ !settingsSource.includes("action:'aliasManage'"),
  'Settings retains product/store routes and hides alias management');
 assert.ok(css.includes('.settings-overview-section{')&&
  css.includes('.settings-data-row{')&&
