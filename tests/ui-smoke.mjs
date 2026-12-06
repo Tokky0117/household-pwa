@@ -111,6 +111,9 @@ assert.ok(source.includes('class="scan-candidate-mark" role="img" aria-label="�
  'Saved and draft receipt AI attribution share a single name renderer');
 assert.ok(source.includes("label:'候補をまとめて登録（'")&&source.includes("icon:'sparkles'"),
  'Bulk product candidate registration uses the shared sparkle icon');
+assert.ok(ruleBody('.scan-candidate-mark').some(body=>body.includes('color:var(--ui-ai-action)')),'AI candidate mark uses shared AI green');
+assert.ok(ruleBody('.scan-review-item .scan-review-primary').some(body=>body.includes('font-size:var(--ui-value-font-size)')&&body.includes('font-weight:400')),'Unconfirmed candidate name uses regular weight');
+assert.ok(ruleBody('.scan-review-item .scan-review-primary.scan-matched-product').some(body=>body.includes('font-weight:700')),'Confirmed product name alone uses bold weight');
 assert.ok(!css.includes('grid-template-areas:"name value" "name date"'),'Obsolete two-row price CSS removed');
 assert.ok(ui.listView().includes('data-stock=')&&ui.listView().includes('data-list-edit='),'Stock and swipe list preserved');
 // v0.89.7: OCR-only rule-based normalization. No word/product dictionary,
@@ -501,7 +504,7 @@ const milk1=ui.catalogue().products.find(p=>p.id==='p-milk-1');
 const oldMilk1Capacity=milk1.packageQuantity;
 milk1.packageQuantity=null;
 singleView=ui.priceCompareView();
-assert.ok(!singleView.includes('data-act="shopToggle"')&&!singleView.includes('normalized-price-slot')&&singleView.includes('内容量を設定'),'Unknown single-product capacity offers setup, not conversion');
+assert.ok(!singleView.includes('data-act="shopToggle"')&&!singleView.includes('normalized-price-slot')&&singleView.includes('<small class="comparison-capacity">内容量未設定</small>')&&!singleView.includes('capacity-setting')&&singleView.includes('class="swipe-edit" data-pedit="p-milk-1"'),'Unknown single-product capacity is plain supporting text; use swipe edit');
 milk1.packageQuantity=oldMilk1Capacity;
 milk2.householdItemId=milkGroup;
 ui.initializeCompare();
@@ -534,10 +537,8 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Keyboard does not move the sheet top');
  assert.equal(props.get('--editor-sheet-height'),'773px','Name keyboard overlays the full sheet');
- assert.equal(props.get('--editor-submit-shift'),'-140px');
- assert.equal(props.get('--editor-submit-duration'),'250ms');
- assert.equal(candidateStyle.get('--editor-candidate-natural'),'254px');
- assert.equal(candidateStyle.get('--editor-candidate-visible'),'182px');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Submit button stays in the form without keyboard tracking');
+ assert.equal(candidateStyle.size,0,'Candidate viewport is not adjusted to the submit button');
  assert.ok(classes.has('editor-keyboard-open'));
   assert.ok(classes.has('editor-name-keyboard'),'Name keyboard overlays the preserved capacity form');
   focused=null;sync();
@@ -546,14 +547,14 @@ assert.ok(css.includes('top:var(--editor-sheet-top,24px)')&&css.includes('.produ
  sync();
  assert.equal(props.get('--editor-sheet-top'),'24px','Native iOS pan is not compensated by moving the product sheet');
  assert.equal(props.get('--editor-sheet-height'),'773px');
- assert.equal(props.get('--editor-submit-shift'),'-76px');
- assert.equal(props.get('--editor-submit-duration'),'80ms');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Native pan does not translate the submit button');
+ assert.equal(candidateStyle.size,0,'Native pan does not change the candidate viewport');
  ctx.window.visualViewport.height=797;
  ctx.window.visualViewport.offsetTop=0;
  sync();
  assert.equal(props.get('--editor-sheet-height'),'773px');
  assert.ok(!classes.has('editor-keyboard-open'));
- assert.equal(props.get('--editor-submit-shift'),'0px');
+ assert.ok(![...props.keys()].some(k=>k.startsWith('--editor-submit-')),'Keyboard dismissal does not require restoring a shifted submit');
   assert.ok(!classes.has('editor-name-keyboard'),'Closing keyboard restores the form');
   focused='capacity';sync();ctx.window.visualViewport.height=420;sync();
   assert.ok(classes.has('editor-keyboard-open'));
@@ -696,7 +697,7 @@ assert.ok(ruleBody('.ui-text-action').every(body=>!/(?:color|font-size|font-weig
  ruleBody('.tertiary').some(body=>body.includes('font-size:var(--ui-action-font-size)')&&body.includes('font-weight:var(--ui-action-font-weight)')),
  'Former text actions inherit shared tertiary visual styling');
 assert.doesNotMatch(source,/UI\.textAction\(/,'Separate text-action renderer retired');
-const compactAction=ui.UI.button({label:'内容量を設定',compact:true,arrow:'down',expanded:false,controls:'fields',data:{'data-pedit':'p1'}});
+const compactAction=ui.UI.button({label:'100gあたり',compact:true,arrow:'down',expanded:false,controls:'fields',data:{'data-pedit':'p1'}});
 assert.match(compactAction,/class="tertiary ui-action-compact"/);
 assert.match(compactAction,/aria-expanded="false"/);
 assert.match(compactAction,/aria-controls="fields"/);
@@ -2258,7 +2259,7 @@ assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame
  'unknown-capacity 80-yen product cannot be the normalized-price winner');
 ui.setSelected('demo-wakame');ui.setPage('compare');ui.setDock(false);
 const wakameView=ui.priceCompareView();
-assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="tertiary ui-action-compact capacity-setting"')&&
+assert.ok(wakameView.includes('<small class="comparison-capacity">内容量未設定</small>')&&!wakameView.includes('capacity-setting')&&
  wakameView.includes('aria-label="最安値"')&&!wakameView.includes('data-act="shopToggle"')&&
  wakameView.includes('80円')&&!wakameView.includes('100gあたり')&&
  wakameView.includes('data-pedit="test-wakame-unknown"')&&

@@ -2172,7 +2172,9 @@ const receiptButton=bulkBatchSession.window.document.querySelector(
  '[data-act="recordDetail"][data-record-id="'+bulkRecordId+'"]');
 assert.ok(receiptButton,'saved bulk receipt is listed on another device');
 receiptButton.click();
-assert.ok(bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"]'));
+assert.ok(bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"].tertiary.scan-ai-entry'),'Bulk AI candidate registration uses the same AI action color class');
+const aiCandidateName=bulkBatchSession.window.document.querySelector('.saved-receipt-card .scan-review-primary.scan-proposed-name:has(.scan-candidate-mark)');
+assert.ok(aiCandidateName&&!aiCandidateName.classList.contains('scan-matched-product'),'AI candidate and confirmed product use distinct shared typography classes');
 bulkBatchSession.window.document.querySelector('[data-act="recordBulkPreview"]').click();
 const bulkDialog=bulkBatchSession.window.document.querySelector('.dialog-receipt-bulk');
 assert.ok(bulkDialog&&bulkDialog.textContent.includes('一括新規商品テスト')&&

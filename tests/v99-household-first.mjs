@@ -155,16 +155,15 @@ console.log('v99.17 product registration and shared editor geometry: OK');
 
 const editorCss=readFileSync(new URL('../styles.css',import.meta.url),'utf8');
 // Capacity keyboard retains its original layout; name keyboard overlays
-// a full-size form and only moves the submit button.
+// a full-size form, including the submit button in its natural position.
 const keyboardRules=editorCss.match(/\.product-registration-sheet\.editor-keyboard-open[^{}]*\{[^{}]*\}/g)||[];
 assert.deepEqual(keyboardRules,[
  '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .current-product-setting{display:none;}',
  '.product-registration-sheet.editor-keyboard-open:not(.editor-name-keyboard) .product-registration-page>button.ui-text-action{display:none;}'
  ],'General keyboard state preserves capacity entry layout');
 assert.doesNotMatch(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.product-package-details\{[^}]*display:none/);
-assert.match(editorCss,/\.product-registration-sheet \.formactions>button\{[^}]*transform:translateY\(var\(--editor-submit-shift,0px\)\)/);
-assert.match(editorCss,/\.product-registration-sheet\.editor-name-keyboard \.registration-candidates:not\(:empty\)\{max-height:var\(--editor-candidate-visible,254px\);margin-bottom:max/);
-assert.match(app,/delta>=80\?'250ms':'80ms'/);
+assert.doesNotMatch(editorCss,/--editor-submit-|--editor-candidate-(?:visible|natural)/,'No keyboard-following submit or linked candidate sizing');
+assert.doesNotMatch(app,/--editor-submit-|--editor-candidate-(?:visible|natural)|submitShift/,'Retired keyboard-following logic');
 assert.doesNotMatch(editorCss,/--wheel-compress/);
 assert.doesNotMatch(app,/--wheel-compress/);
 assert.doesNotMatch(editorCss,/package-input-editor|package-input-placeholder/);

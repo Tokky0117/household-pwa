@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.68';
+const APP_VERSION='0.99.69';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -534,7 +534,7 @@ function recordDetailView(){
    </div>
   </section>
 
- ${bulkCandidates.length?'<div class="record-detail-bulk">'+UI.button({label:'候補をまとめて登録（'+bulkCandidates.length+'件）',icon:'sparkles',variant:'tertiary',action:'recordBulkPreview',disabled:recordBulkSaving})+'</div>':''}
+ ${bulkCandidates.length?'<div class="record-detail-bulk">'+UI.button({label:'候補をまとめて登録（'+bulkCandidates.length+'件）',icon:'sparkles',variant:'tertiary',action:'recordBulkPreview',disabled:recordBulkSaving,className:'scan-ai-entry'})+'</div>':''}
   <section class="detail-record-lines" aria-label="${isShelf?'価格情報':'購入明細'}">
    ${UI.sectionHeading({title:isShelf?'価格情報':'購入明細',subtitle:detail.length+'件'})}
    ${!isShelf&&detail.some(line=>!line.linked_product_id)?'<p class="record-detail-benefit">商品を紐付けると、購入履歴を価格比較に活用できます。</p>':''}
@@ -1957,7 +1957,7 @@ function priceCompareView(){
  const productRows=products.map(p=>{
   const sub='<small class="comparison-capacity">'+(p.packageQuantity&&p.packageUnit?
    (single&&basis?comparisonToggle(p.packageQuantity+p.packageUnit,'single-product-compare'):esc(p.packageQuantity+p.packageUnit)):
-   UI.button({label:'内容量を設定',variant:'tertiary',compact:true,className:'capacity-setting',data:{'data-pedit':p.id}}))+'</small>';
+   '内容量未設定')+'</small>';
   const chains=chainMinima(p.id,period);
   const priceRows=chains.map(r=>{
    const display=comparisonPriceDisplay(p,r);
@@ -2540,7 +2540,7 @@ function syncEditorViewport(){
  // Other editor sheets keep their existing viewport behavior.
  const stableTop=productRegistration?top:tall?top+offset:keyboard?offset+Math.min(24,Math.max(0,visibleHeight-240)):top;
  // Name entry keeps the whole sheet in layout coordinates. The keyboard
- // covers it, and only the real submit button gets a visual translation.
+ // may cover the submit button; neither the button nor candidate list follows it.
  const reduction=Math.max(0,editorSheetGeometry.layout-visibleHeight);
  if(productRegistration){
   if(sheet.matches?.(':has(.product-name-field input:focus)'))editorSheetGeometry.inputMode='name';
@@ -2552,32 +2552,7 @@ function syncEditorViewport(){
  sheet.style.setProperty('--editor-sheet-top',stableTop+'px');
  sheet.style.setProperty('--editor-sheet-height',available+'px');
  sheet.classList.toggle('editor-keyboard-open',keyboard);
- if(productRegistration){
-  sheet.classList.toggle('editor-name-keyboard',nameKeyboard);
-  const actions=sheet.querySelector?.('.product-registration-page form>.formactions');
-  const candidates=sheet.querySelector?.('.registration-candidates');
-  let shift=0;
-  if(nameKeyboard&&actions){
-   const rect=actions.getBoundingClientRect(),bottom=(vv?.offsetTop||0)+visibleHeight;
-   shift=Math.min(0,bottom-12-rect.bottom);
-   if(candidates&&candidates.scrollHeight>0){
-    const natural=Math.min(254,candidates.scrollHeight);
-    const visible=Math.max(0,Math.min(natural,rect.top+shift-8-candidates.getBoundingClientRect().top));
-    // Reserve the original candidate space; shrinking its scroll viewport
-    // must not pull the capacity fields or the submit anchor upward.
-    candidates.style.setProperty('--editor-candidate-natural',natural+'px');
-    candidates.style.setProperty('--editor-candidate-visible',visible+'px');
-   }
-  }
-  const delta=Math.abs(shift-(editorSheetGeometry.submitShift||0));
-  if(delta>0){
-   // Small viewport animation steps follow promptly; a single large iOS
-   // resize notification is eased rather than jumping to its final position.
-   sheet.style.setProperty('--editor-submit-duration',delta>=80?'250ms':'80ms');
-   editorSheetGeometry.submitShift=shift;
-  }
-  sheet.style.setProperty('--editor-submit-shift',shift+'px');
- }
+ if(productRegistration)sheet.classList.toggle('editor-name-keyboard',nameKeyboard);
 }
 window.visualViewport?.addEventListener('resize',syncEditorViewport);
 window.visualViewport?.addEventListener('scroll',syncEditorViewport);
