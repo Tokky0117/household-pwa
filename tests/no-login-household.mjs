@@ -1211,10 +1211,14 @@ newOrder.splice(newOrder.indexOf(dragA.product_id),0,dragB.product_id);
 assert.deepEqual(shown(prodApp),newOrder,'product order instantly visible offline');
 prodApp.window.close();online=true;
 let restartedProd=appSession();
-await waitFor(()=>restartedProd.window.KurashiLive.state().queued===0&&
+// Server success and an empty queue can be observed before the restarted
+// application's cached inventory has loaded and its click target is rendered.
+await waitFor(()=>restartedProd.window.KurashiLive.state().loaded&&
+ restartedProd.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.products.find(x=>x.product_id===dragB.product_id)
- .household_item_order===newOrder.indexOf(dragB.product_id)+1,
- 'product reorder reaches Sheets on PWA restart');
+ .household_item_order===newOrder.indexOf(dragB.product_id)+1&&
+ !!restartedProd.window.document.querySelector('[data-open="'+id+'"]'),
+ 'product reorder reaches Sheets and inventory row renders on PWA restart');
 restartedProd.window.document.querySelector('[data-open="'+id+'"]').click();
 assert.deepEqual(shown(restartedProd),newOrder);
 loseOneWriteResponse=true;
