@@ -121,7 +121,7 @@ jobs:
           check(JSON.stringify(editor.selected)===JSON.stringify(deployed.selected),'EDITOR_CORE_DIFFERS_FROM_DEPLOYED');
           const helperName='ProductionV1Backup.js';
           check(!Object.hasOwn(deployed.extras,helperName),'BACKUP_HELPER_UNEXPECTEDLY_DEPLOYED');
-          const oldHelper=norm(git(['show','ce5e6ae333058169a4f39e7dc45a0a01d1a34cbe:diagnostics/ProductionV1Backup.gs']));
+          const oldHelper=norm(git(['show','bd5284d261b1205ee13705f59cb589a57f0d345c:diagnostics/ProductionV1Backup.gs']));
           check(editor.extras[helperName]===createHash('sha256').update(oldHelper).digest('hex'),'EDITOR_BACKUP_HELPER_NOT_EXPECTED_PREVIOUS_VERSION');
           delete editor.extras[helperName];
           check(JSON.stringify(editor.extras)===JSON.stringify(deployed.extras),'EDITOR_EXTRA_SOURCE_DIFFERS_FROM_DEPLOYED');

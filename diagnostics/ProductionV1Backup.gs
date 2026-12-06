@@ -14,16 +14,36 @@ function kurashiBackupProductionV1(){
   const sorted=o=>Object.fromEntries(Object.keys(o).sort().map(k=>[k,o[k]]));
   const capture=b=>Object.fromEntries(b.getSheets().map(s=>{
    const range=s.getDataRange();
-   return [s.getName(),{values:range.getValues(),formulas:range.getFormulas(),formats:range.getNumberFormats(),lastRow:s.getLastRow(),lastColumn:s.getLastColumn()}];
+   return [s.getName(),{values:range.getValues(),formulas:range.getFormulas(),formats:range.getNumberFormats(),lastRow:s.getLastRow(),lastColumn:s.getLastColumn(),hidden:s.isSheetHidden()}];
   }).sort((a,b)=>a[0].localeCompare(b[0])));
   const before=capture(book);
   const missing=Object.keys(schema).filter(k=>!Object.hasOwn(before,k));
   const extras=Object.keys(before).filter(k=>!Object.hasOwn(schema,k));
-  const recognized=extras.filter(k=>k==='_schema_audit'&&before[k].values[1]?.[0]==='KURASHI_SCHEMA_AUDIT_V1');
+  // Historical v88 archive contract from scripts/production-v94-converter.gs.
+  const legacy={
+   households:['household_id','display_name','version','updated_at'],
+   users:['user_id','household_id','display_name','auth_subject'],
+   categories:['category_id','name','fixed_order'],
+   stores:['chain_id','household_id','canonical_name','normalized_name','aliases','version','updated_at'],
+   item_groups:['item_group_id','household_id','category_id','name','normalized_name','in_stock','sort_order','is_hidden','version','created_at','updated_at','deleted_at'],
+   products:['product_id','household_id','item_group_id','name','normalized_name','package_quantity','package_unit','item_group_order','version','created_at','updated_at','deleted_at'],
+   product_aliases:['alias_id','product_id','chain_id','normalized_alias','version','updated_at','ocr_name'],
+   records:['record_id','household_id','record_type','chain_id','branch_name','raw_store_name','record_date','created_at','updated_at','version','deleted_at'],
+   record_items:['record_item_id','record_id','line_order','raw_name','product_id','quantity','amount_tax_included','category_id','price_eligible','created_at','updated_at','version','deleted_at','alias_id','confirmed_name','inferred_name'],
+   change_log:['change_id','sequence_no','household_id','entity_type','entity_id','action','occurred_at'],
+   processed_operations:['household_id','operation_id','request_hash','result','processed_at'],
+   receipt_rules:['rule_id','chain_id','pattern','priority','enabled','version','updated_at']
+  };
+  const archives=Object.fromEntries(Object.entries(legacy).map(([k,v])=>['__v88_archive_'+k,v]));
+  const recognized=extras.filter(k=>
+   (k==='_schema_audit'&&before[k].values[1]?.[0]==='KURASHI_SCHEMA_AUDIT_V1')||
+   (Object.hasOwn(archives,k)&&eq(before[k].values[0],archives[k])));
+
   const unknown=extras.filter(k=>!recognized.includes(k));
   console.log(JSON.stringify({status:'PRODUCTION_V1_SHEET_INVENTORY',activeSheets:Object.keys(schema).length,physicalSheets:Object.keys(before).length,missing,recognizedExtras:recognized,unknownExtras:unknown}));
   requireOk(!missing.length&&!unknown.length,'SHEET_SET_MISMATCH: see inventory above');
-  // Audit sheets are not application tables. Preserve them in the full copy.
+  // Audit and verified legacy archive sheets are not application tables.
+  // Preserve their data, formulas, number formats and visibility in the full copy.
 
   const rows={},entries={};
   for(const [name,cols] of Object.entries(schema)){
@@ -66,7 +86,7 @@ function kurashiBackupProductionV1(){
   requireOk(backup.getId()!==id&&backup.getSpreadsheetTimeZone()===book.getSpreadsheetTimeZone()&&eq(capture(backup),before),'WORKBOOK_BACKUP_MISMATCH');
   const meta=SpreadsheetApp.create('くらしストック_本番_Ver1.0.0設定バックアップ_'+stamp);
   const tab=meta.getSheets()[0];tab.setName('migration_backup');
-  const data=JSON.stringify({format:1,sourceWorkbookId:id,backupWorkbookId:backup.getId(),sourceDeploymentVersion:6,sourceMainCommit:'8f69a03cf00ba4d2683d74d1daf2757cad4459fa',properties:sorted(props),rows,sequence_no:journal.size});
+  const data=JSON.stringify({format:1,sourceWorkbookId:id,backupWorkbookId:backup.getId(),sourceDeploymentVersion:6,sourceMainCommit:'8f69a03cf00ba4d2683d74d1daf2757cad4459fa',properties:sorted(props),rows,preservedExtraSheets:recognized,sequence_no:journal.size});
   const encoded=Utilities.base64EncodeWebSafe(data,Utilities.Charset.UTF_8);
   const parts=encoded.match(/.{1,30000}/g)||[];
   tab.getRange(1,1,1,2).setValues([['part','base64url_utf8']]);
