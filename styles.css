@@ -308,36 +308,10 @@ main {
   line-height: 1.6;
 }
 
-.pricegrid {
-  display: grid;
-  grid-template-columns: repeat(2,minmax(0,1fr));
-  gap: 10px;
-}
 
-.pricebox {
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 12px;
-  padding: 13px;
-}
 
-.pricebox .label {
-  font-size: 13px;
-  color: var(--muted);
-}
 
-.pricebox strong {
-  display: block;
-  font-size: 24px;
-  margin: 7px 0 5px;
-}
 
-.pricebox small {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.7;
-}
 
 .fav {
   padding: 14px 0;
@@ -628,9 +602,6 @@ main {
     border-color: #3a6e5b;
   }
 
-  .pricebox {
-    background: var(--bg);
-  }
 
   .toast {
     background: #e2ebf5;
@@ -854,27 +825,10 @@ button, a, input, label, select, textarea, [role="button"] {
   font-size: 13px;
 }
 
-.detail-main .pricegrid {
-  gap: 8px;
-}
 
-.detail-main .pricebox {
-  padding: 8px 10px;
-}
 
-.detail-main .pricebox strong {
-  font-size: 21px;
-  margin: 4px 0;
-}
 
-.detail-main .pricebox small {
-  font-size: 11px;
-  line-height: 1.35;
-}
 
-.detail-main .pricebox .label {
-  font-size: 12px;
-}
 
 .detail-main .panel .hint {
   font-size: 12px;
@@ -1227,9 +1181,6 @@ html,body {
     color: var(--ink);
   }
 
-  .pricebox {
-    background: #fafafa;
-  }
 
   .stock,.detail-main .detail-stock-row .stock {
     background: #f5f5f5;
@@ -1434,38 +1385,11 @@ html,body {
   font-size: 12px;
 }
 
-.detail-main .favorite-price {
-  padding: 10px 12px;
-  margin-bottom: 6px;
-}
 
-.favorite-price-title {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
 
-.favorite-price-title strong {
-  flex: 1;
-  font-size: 14px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
 
-.favorite-price-title .tag {
-  margin-right: 0;
-  white-space: nowrap;
-}
 
-.detail-main .favorite-price .pricebox,.detail-main .all-price .pricebox {
-  padding: 8px 10px;
-}
 
-.detail-main .favorite-price .pricebox strong,.detail-main .all-price .pricebox strong {
-  font-size: 20px;
-}
 
 
 
@@ -1532,36 +1456,12 @@ html,body {
   min-width: 0;
 }
 
-.minimum-card,.detail-main .favorite-price,.detail-main .all-price {
-  padding: 10px 12px;
-  margin: 0 0 6px;
-  border-radius: 12px;
-}
 
-.detail-main .minimum-card .pricegrid {
-  gap: 8px;
-}
 
-.detail-main .minimum-card .pricebox {
-  padding: 8px 10px;
-}
 
-.detail-main .minimum-card .pricebox strong {
-  font-size: 20px;
-  margin: 4px 0;
-}
 
-.detail-main .minimum-card .pricebox small {
-  font-size: 11px;
-}
 
-.detail-main .minimum-card .pricebox .label {
-  font-size: 12px;
-}
 
-.detail-main .minimum-all .pricegrid {
-  margin: 0;
-}
 
 .detail-main .detail-stock-row {
   display: flex;
@@ -1678,27 +1578,8 @@ html,body {
   margin-left: 10px;
 }
 
-.detail-main .minimum-card .favorite-price-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 20px;
-  margin-bottom: 8px;
-}
 
-.detail-main .minimum-card .favorite-price-title strong {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
 
-.detail-main .minimum-card .favorite-price-title .tag {
-  flex: none;
-  margin-right: 0;
-}
 
 .setting-label-line .info-anchor {
   position: relative;
@@ -1810,11 +1691,6 @@ html,body {
   box-shadow: none;
 }
 
-.minimum-card {
-  padding: 10px 12px;
-  margin: 0 0 6px;
-  border-radius: var(--ui-radius-card);
-}
 
 .ui-select {
   position: relative;
@@ -1929,11 +1805,6 @@ html,body {
 .catalogue-remove{flex:none;display:grid;place-items:center;width:44px;height:44px;font-size:21px;border-radius:11px}
 .manage-add{display:block;width:100%;margin:12px 0;min-height:44px}
 /* Product master: keep the add action reachable above a long result list. */
-.master-product-add-action{
- display:flex;align-items:center;justify-content:center;gap:8px;
- width:100%;min-height:44px;margin:12px 0 16px;
-}
-.master-product-add-action svg{width:20px;height:20px;flex:none}
 
 
 
@@ -2025,7 +1896,6 @@ html,body {
 .swipe-item.drag-placeholder{opacity:.36!important}
 .comparison-product.product-sort-row{touch-action:pan-y;-webkit-touch-callout:none}
 
-.sample-price-notice{font-size:11px;color:var(--muted);margin:1px 6px 7px;line-height:1.3}
 
 /* v26 compact gesture rows; position:fixed must win over .swipe-item on dragged clones */
 .swipe-item.drag-ghost,.comparison-product.drag-ghost{position:fixed!important;z-index:150;overflow:visible!important;pointer-events:none;transition:none!important}
@@ -2124,7 +1994,7 @@ html,body {
 .comparison-main .product-register-action svg{width:18px;height:18px;flex:none}
 
 /* Price comparison uses one canonical horizontal chain-row layout below. */
-.preview-record-page,.preview-budget-page{padding:15px 16px 110px}
+.preview-record-page{padding:15px 16px 110px}
 .record-entry-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:14px 0 22px}
 .record-entry-actions>.record-entry-button:first-child{grid-row:span 2;}
 .record-entry-actions>.record-entry-button:first-child .record-entry-icons svg:first-child{width:40px;height:40px;}
@@ -2155,13 +2025,6 @@ html,body {
 .detail-record-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:20px 0 0;padding:16px 0 6px;border-top:1px solid var(--line)}
 .detail-record-total-label{font-size:16px;font-weight:600;flex:none}
 .detail-record-total-amount{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;text-align:right;min-width:0;overflow-wrap:anywhere}
-.budget-month{display:flex;align-items:center;justify-content:space-between;margin:8px 0 20px}
-.budget-month .iconbtn{min-width:44px;min-height:44px}
-.budget-total{padding:16px 14px;margin-bottom:12px;border:1px solid var(--line);border-radius:var(--ui-radius-card);display:flex;flex-direction:column;gap:5px}
-.budget-total span{font-size:13px;color:var(--muted)}
-.budget-total strong{font-size:24px;color:var(--ink)}
-.budget-category-row{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line);padding:14px 2px;font-size:14px}
-.budget-category-row strong{font-variant-numeric:tabular-nums}
 
 /* Product information is a static card; only its header is swipeable. */
 .comparison-main .comparison-product-header.swipe-item{

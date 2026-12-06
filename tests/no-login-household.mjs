@@ -1337,6 +1337,10 @@ assert.equal(recordFixture.db.record_items.length,3,'no duplicate receipt rows')
 assert.equal(recordFixture.call('record.create',{...receiptPayload,
  record_date:'2026-02-31'},'op-record-bad-date-abcdef12345').error.code,
  'BAD_REQUEST','invalid calendar dates cannot be saved');
+for(const [suffix,changes] of [['fraction',{quantity:.35}],['blank',{line_total_tax_included:''}],['zero',{quantity:0}]]){
+ const result=recordFixture.call('record.create',{...receiptPayload,items:[{...receiptLine,...changes}]},'op-record-invalid-'+suffix+'-123456789');
+ assert.equal(result.error.code,'BAD_REQUEST','Invalid receipt data is refused by the real API');
+}
 const unlinkedShelfFixture=fixture(api);
 const unlinkedShelfStore=unlinkedShelfFixture.call('store.create',{name:'商品未設定値札店舗'},
  'op-shelf-unlinked-store-abcdef12345').data.entity.chain_id;
@@ -1512,6 +1516,13 @@ recordForm.querySelector('[name="name-1"]').value='手入力統合試験100g';
 assert.equal(recordForm.querySelector('[name="qty-1"]').value,'1');
 assert.equal(recordForm.querySelector('[name="category"]'),null,'budget category is retired');
 online=false;
+const beforeInvalidReceipt=recordUI.window.KurashiLive.state().queued;
+for(const [field,bad,good] of [['qty-0','0.35','2'],['amount-0','','340']]){
+ recordForm.querySelector('[name="'+field+'"]').value=bad;
+ recordForm.dispatchEvent(new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
+ assert.equal(recordUI.window.KurashiLive.state().queued,beforeInvalidReceipt,'Invalid receipt input does not enter the durable queue');
+ recordForm.querySelector('[name="'+field+'"]').value=good;
+}
 recordForm.dispatchEvent(new recordUI.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>recordUI.window.KurashiLive.state().queued===3,
  'store, one deduplicated product and multi-line receipt queued atomically while offline');

@@ -30,16 +30,25 @@ vm.runInNewContext(inputScript,ctx);
 vm.runInNewContext(packageScript,ctx);
 vm.runInNewContext(readFileSync(new URL('../japanese-reading.js',import.meta.url),'utf8'),ctx);
 const packageAPI=ctx.window.KurashiProductPackage;
+// Fixture-only preview records are not a production save route. Seed the same
+// in-memory preview collection to exercise actual price/history rendering.
 const ui=vm.runInNewContext(source+`
+function seedPreviewRecord(input){
+ const record_id=id(),date=input.date;
+ previewRecords.records.push({record_id,household_id:'preview-only',record_type:input.type,chain_id:input.chainId,record_date:date,version:1,deleted_at:null});
+ previewRecords.record_items.push({record_item_id:id(),record_id,line_order:1,receipt_name_id:input.receiptNameId||'',non_ocr_name:input.rawName||'',linked_product_id:input.productId||null,quantity:input.quantity,line_total_tax_included:input.amount,product_name_candidate:input.candidate||'',version:1,deleted_at:null});
+ return record_id;
+}
+
 ({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
  setProductGroup,reorderProducts,registeredProducts,convertQuantity,setOpenSwipe,storePickerChoices,scrollNewItemIfOffscreen,
  getItems(){return items},setItems(v){items=v},orderedItemIds,
- chainMinima,priceCandidates,standardizedMinima,savePreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
+ chainMinima,priceCandidates,standardizedMinima,seedPreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
  demoRecords,demoRecordItems,allPreviewRecords,allPreviewItems,
  setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setDock(v){shopExpanded=v},
  setPeriod(v){period=v},setQty(v){compareQuantity=v},setUnit(v){compareUnit=v},
  createManualRecord,scanDate,
-  detailLineName,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
+  savedReceiptProductState,aliasNameFor,settingsView,settingsSyncSummary,settingsLastSyncText,setRecordDetailId(v){recordDetailId=v},
  setScanDraft(v){scanDraft=v},setScanAiChanges(v){scanAiChanges=v},setScanPhotos(v){scanPhotos=v},setScanState({busy=false,status='',error='',failed=false}){scanBusy=busy;scanStatus=status;scanError=error;scanReadFailed=failed},setScanProductRow(v){scanProductRow=v},setScanExistingQuery(v){scanExistingQuery=v},setOcrLearning(v){ocrLearning=v},getScanDraft(){return scanDraft},
  getCompare(){return [compareQuantity,compareUnit]},getSwipe(){return openSwipeId},
  getPeriod(){return period},savedPricePeriod,savePricePeriod,headerSyncState,scanProductState,showSyncStatus,needsSyncAttention,receiptProductCandidates,searchSimilarity,catalogue:()=>catalogue})
@@ -608,14 +617,11 @@ assert.ok(!source.includes("if(input.type==='price_tag'&&!input.productId)return
  'Unlinked shelf can be recorded without a product in preview validation');
 ui.setScanDraft(null);
 
-const month=ui.demoRecords[0].record_date.slice(0,7);
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:'2026-02-31',quantity:1,amount:123,productId:''}),'Invalid calendar date rejected');
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:1,amount:'',productId:''}),'Empty amount cannot silently become zero');
 assert.ok(!source.includes('const CATS='),'retired category metadata is absent');
-assert.ok(!ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:month+'-01',quantity:.35,amount:123,productId:''}),'Fractional weight not misread as count');
-assert.ok(ui.savePreviewRecord({type:'receipt',chainId:'c-life',date:ui.demoRecords[0].record_date,quantity:2,amount:476,productId:'',category:''}),'Unmatched receipt can be stored locally');
-assert.equal(ui.allPreviewRecords().length,ui.demoRecords.length+1,'Saved header in preview storage');
-assert.equal(ui.allPreviewItems().length,ui.demoRecordItems.length+1,'Saved child with same record');
+assert.ok(!source.includes('function savePreviewRecord('),'No test-only local save route is shipped');
+const unnamedFixtureId=ui.seedPreviewRecord({type:'receipt',chainId:'c-life',date:ui.demoRecords[0].record_date,quantity:2,amount:476});
+assert.equal(ui.allPreviewRecords().length,ui.demoRecords.length+1,'Preview history includes the fixture header');
+assert.equal(ui.allPreviewItems().length,ui.demoRecordItems.length+1,'Preview history includes the fixture line');
 assert.ok(ui.detailHomeView().includes('明細を登録'),'Keep existing registration wording');
 assert.ok(source.includes("UI.button({label:'編集',variant:'tertiary',icon:'pencil',action:'recordEdit'})")&&
  source.includes("UI.button({label:'削除',variant:'tertiary',icon:'trash',action:'recordDelete'})")&&
@@ -646,16 +652,20 @@ assert.ok(source.includes('function detailHomeView(')&&
 // Saved OCR names are dereferenced via receipt_name_mappings, never record_items.raw_name.
 const originalPreviewAliases=ui.catalogue().receiptNameMappings;
 ui.catalogue().receiptNameMappings=[...(originalPreviewAliases||[]),{receiptNameId:'test-ocr-name',ocrName:'OCR原文'}];
-assert.equal(ui.detailLineName({linked_product_id:'p-milk-1',non_ocr_name:'確定した別名',receipt_name_id:'test-ocr-name'}),
- 'おいしい牛乳','Linked product title takes precedence');
-assert.equal(ui.detailLineName({linked_product_id:null,non_ocr_name:'確認した商品名',receipt_name_id:'test-ocr-name'}),
- '確認した商品名','Unlinked confirmed line title takes precedence');
-assert.equal(ui.detailLineName({linked_product_id:null,receipt_name_id:'test-ocr-name',product_name_candidate:'推定候補'}),
- 'OCR原文','OCR title is the fallback when not confirmed');
-assert.equal(ui.detailLineName({linked_product_id:null,product_name_candidate:'未確定の生成AI候補'}),
- '明細名なし','An undecided candidate is never silently promoted to a saved title');
-assert.equal(ui.detailLineName({linked_product_id:'p-milk-2',receipt_name_id:''}),
- '北海道牛乳','A linked item without a printed name still shows its master name');
+const chainForDetail='c-life';
+const matched=ui.savedReceiptProductState({linked_product_id:'p-milk-1',non_ocr_name:'確定した別名',receipt_name_id:'test-ocr-name'},chainForDetail);
+assert.equal(matched.kind,'matched');
+assert.ok(matched.name.includes('おいしい牛乳'),'Actual product state prefers the confirmed master');
+assert.equal(ui.aliasNameFor({non_ocr_name:'確認した商品名',receipt_name_id:'test-ocr-name'}),'確認した商品名');
+assert.equal(ui.aliasNameFor({receipt_name_id:'test-ocr-name'}),'OCR原文');
+const proposed=ui.savedReceiptProductState({linked_product_id:null,receipt_name_id:'test-ocr-name',product_name_candidate:'未確定の生成AI候補'},chainForDetail);
+assert.equal(proposed.kind,'candidate','An AI proposal remains a candidate rather than a confirmed product');
+assert.equal(proposed.origin,'ai');
+const unnamed=ui.savedReceiptProductState({linked_product_id:null},chainForDetail);
+assert.equal(unnamed.kind,'unknown');
+const linkedWithoutRaw=ui.savedReceiptProductState({linked_product_id:'p-milk-2',receipt_name_id:''},chainForDetail);
+assert.equal(linkedWithoutRaw.kind,'matched');
+assert.ok(linkedWithoutRaw.name.includes('北海道牛乳'),'A linked item without a printed name still shows its master');
 ui.catalogue().receiptNameMappings=originalPreviewAliases;
 ui.setRecordDetailId(ui.demoRecords.find(r=>r.record_type==='receipt').record_id);
 const savedReceiptDetail=ui.recordDetailView();
@@ -682,7 +692,7 @@ assert.ok(savedShelfDetail.includes('>値札確認日</span>')&&
  savedShelfDetail.includes('販売個数')&&
  !savedShelfDetail.includes('税込合計'),
  'Shelf history expresses sales conditions, not a completed purchase');
-ui.setRecordDetailId(ui.allPreviewRecords().at(-1).record_id);
+ui.setRecordDetailId(unnamedFixtureId);
 const unnamedReceiptDetail=ui.recordDetailView();
 assert.ok(unnamedReceiptDetail.includes('明細名なし')&&
  unnamedReceiptDetail.includes('商品未特定')&&
@@ -2251,8 +2261,7 @@ ui.catalogue().products.push(
 const wakameDate=ui.demoRecords[0].record_date;
 for(const [productId,amount] of [
  ['test-wakame120',360],['test-wakame50',180],['test-wakame-unknown',80]]){
- assert.equal(ui.savePreviewRecord({type:'price_tag',chainId:'c-life',date:wakameDate,
-  quantity:1,amount,productId,category:''}),true);
+ ui.seedPreviewRecord({type:'price_tag',chainId:'c-life',date:wakameDate,quantity:1,amount,productId});
 }
 const standardizedWakame=ui.standardizedMinima(ui.registeredProducts('demo-wakame'),'1y');
 assert.equal(standardizedWakame.find(x=>x.label==='100g').price,300,

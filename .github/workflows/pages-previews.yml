@@ -220,7 +220,7 @@ jobs:
           base='https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/'
           for attempt in 1 2 3 4 5 6; do
             ok=true
-            for file in index.html app.js live-client.js sw.js styles.css; do
+            for file in index.html app.js live-client.js sw.js styles.css input-validation.js product-package.js receipt-validation.js receipt-review-model.js receipt-chatgpt-import.js japanese-reading.js; do
               if ! curl --fail --silent --show-error --location --max-time 30 \
                 -H 'Cache-Control: no-cache' "$base$file?release-check=$GITHUB_RUN_ID-$attempt" \
                 -o "$RUNNER_TEMP/live-trial-$file" || ! cmp -s "$dir/$file" "$RUNNER_TEMP/live-trial-$file"; then

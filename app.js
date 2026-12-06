@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.70';
+const APP_VERSION='0.99.71';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -93,29 +93,6 @@ const allPreviewRecords=()=>liveMode?liveRecords.records:
  (householdFirstPreview?[]:demoRecords).concat(previewRecords.records);
 const allPreviewItems=()=>liveMode?liveRecords.record_items:
  (householdFirstPreview?[]:demoRecordItems).concat(previewRecords.record_items);
-function savePreviewRecord(input){
- if(liveMode)return false; // Never save locally in the Sheets-connected app.
- const amount=Number(input.amount),quantity=Number(input.quantity);
- const date=String(input.date||'');
- const [yy,mm,dd]=date.split('-').map(Number);
- const validDate=/^\d{4}-\d{2}-\d{2}$/.test(date)&&
-  Number.isInteger(yy)&&Number.isInteger(mm)&&Number.isInteger(dd)&&
-  new Date(yy,mm-1,dd).getFullYear()===yy&&
-  new Date(yy,mm-1,dd).getMonth()===mm-1&&
-  new Date(yy,mm-1,dd).getDate()===dd;
- if(!['receipt','price_tag'].includes(input.type)||
-    !catalogue.chains.some(c=>c.id===input.chainId)||!validDate||
-    String(input.amount??'').trim()===''||!Number.isInteger(amount)||amount<0||
-    !Number.isInteger(quantity)||quantity<=0)return false;
- if(input.productId&&!catalogue.products.some(p=>p.id===input.productId))return false;
- const idValue=id(),now=new Date().toISOString();
- const header={record_id:idValue,household_id:'preview-only',record_type:input.type,chain_id:input.chainId,record_date:input.date,created_at:now,updated_at:now,version:1,deleted_at:null};
- const detail={record_item_id:id(),record_id:idValue,line_order:1,receipt_name_id:'',non_ocr_name:input.rawName||'',
- linked_product_id:input.productId||null,quantity,line_total_tax_included:amount,
- created_at:now,updated_at:now,version:1,deleted_at:null};
- previewRecords.records.push(header);previewRecords.record_items.push(detail);
- localStorage.setItem(previewRecordsKey,JSON.stringify(previewRecords));return true;
-}
 const recordJoin=(records,detail)=>{
  const byId=new Map(records.map(record=>[record.record_id,record]));
  return detail.flatMap(line=>{
@@ -431,11 +408,6 @@ function applyChatGptOcrAssistance(draft,result){
 // Photo-rebuilt rows cannot inherit OCR row IDs or OCR dictionary names.
 function makeChatGptReceiptRebuildDraft(previous,result){
  return window.KurashiReceiptReview.fromChatGptRebuild(previous,result,scanChainForStore);
-}
-// Saved detail uses master, confirmed or OCR names; unconfirmed inferences are not titles.
-function detailLineName(line){
- return catalogue.products.find(p=>p.id===line.linked_product_id)?.name||
-  aliasNameFor(line)||'明細名なし';
 }
 // The same product picker serves every saved receipt line, regardless of ChatGPT.
 function recordProductLine(){

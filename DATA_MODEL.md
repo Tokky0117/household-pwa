@@ -1,6 +1,6 @@
 # くらしストック｜現行データモデル
 
-2026-12-06更新。試作 v0.99.63/64のコードに基づく。列順の正本は [gas/Setup.gs](gas/Setup.gs)。現行機能は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、同期詳細は [OPERATION_QUEUE.md](OPERATION_QUEUE.md)。
+2026-12-06更新。試作 v0.99.71のコードに基づく（物理スキーマ変更なし）。列順の正本は [gas/Setup.gs](gas/Setup.gs)。現行機能は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、同期詳細は [OPERATION_QUEUE.md](OPERATION_QUEUE.md)。
 物理スキーマ2は9シート76列、2-syncは同じ9シート78列。APIのschema_versionは両者とも2。試作は移行済みとの実施記録。本番は旧2を前提とするが、実Sheetは移行前に確認する。
 
 ## 1. 物理スキーマ（2-sync）
@@ -25,6 +25,7 @@
 - record_items.linked_product_idは過去明細の商品確定先。receipt_name_mappings.auto_match_product_idは次回以降の照合先。後者の変更で過去の明細を書き換えない。
 - ocr_nameは読み取り原文。normalized_receipt_nameは照合・重複検知用。record_items.receipt_name_idが参照し、原文がない場合はnon_ocr_nameを使用する。raw_nameはAPI入力・未送信操作用でありrecord_itemsの列ではない。
 - product_name_candidate、candidate_match_type、package_quantity_candidate、package_unit_candidateは未確定候補。existing/new/空は互換上の分類を含む。候補は商品マスタの確定値ではなく、自動的に確定済み商品を変更しない。
+- 新規入力の名称・容量・重複判定は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) に従う。既存商品値は移行のために再正規化・統合・書換えしない。
 - quantityは購入個数、line_total_tax_includedは数量全体の税込明細合計。package_quantityとpackage_unitは1購入単位に含む容量であり、購入数量とは別。価格比較は確定商品ID、金額、数量、店舗、日付から算定する。
 - record_dateはブックのタイムゾーンに基づくYYYY-MM-DD、監査日時はISO UTC。version・deleted_atで競合検知・論理削除を行う。
 
