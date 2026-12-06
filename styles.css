@@ -108,6 +108,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   font-weight: 600;
 }
 
+/* Shared disabled primary action: keep layout, remove active blue affordance. */
+button.primary:disabled{
+  background:var(--line);
+  color:var(--muted);
+  box-shadow:none;
+  cursor:default;
+  opacity:1;
+}
+
 main {
   padding: 18px 16px 22px;
 }
@@ -2629,11 +2638,14 @@ html,body{touch-action:pan-x pan-y}
 .scan-product-page #scanProductForm>.formactions{margin:18px 0 0}
 
 /* KS-008: compact standardized minima above the existing product prices. */
-.normalized-price-summary{margin:6px 0 12px;padding:12px 13px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
+.normalized-price-summary{margin:6px 0 14px;padding:2px 2px 10px;border-bottom:1px solid var(--line)}
 .normalized-price-summary h3{font-size:13px;margin:0 0 8px;font-weight:700;color:var(--ink)}
-.normalized-price-row{display:grid;grid-template-columns:minmax(74px,1fr) auto;column-gap:8px;row-gap:2px;padding:5px 0;border-top:1px solid var(--line);font-size:13px}
+.normalized-price-row{display:grid;grid-template-columns:minmax(74px,1fr) auto;column-gap:8px;row-gap:2px;padding:5px 0;font-size:13px}
 .normalized-price-row strong{font-size:16px;justify-self:end;align-self:center;font-variant-numeric:tabular-nums}
 .normalized-price-row:has(.shop-compare-toggle){align-items:center;row-gap:0;padding:0 0 5px}
+.comparison-main .single-product-compare{font:inherit;color:var(--accent);min-height:24px;position:relative}
+.comparison-main .single-product-compare::after{content:"";position:absolute;left:0;right:0;top:50%;height:44px;transform:translateY(-50%)}
+.comparison-product>#shop-compare-fields{margin:0 12px 8px;padding:8px 0 0}
 .normalized-price-row small{grid-column:1/-1;color:var(--muted);font-size:11px}
 .normalized-price-exclusion{font-size:11px;color:var(--muted);margin:8px 0 0}
 .chain-price-pair{grid-area:value;display:flex;flex-direction:column;align-items:flex-end;gap:2px;min-width:0}

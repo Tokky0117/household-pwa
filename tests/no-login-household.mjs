@@ -2101,6 +2101,13 @@ assert.equal(changedProductForm.querySelector('#record-product-entry-heading').t
 changeName.value=individualProduct.name;
 changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring identical fields disables creation');
+const changedCapacity=changedProductForm.querySelector('[name="quantity"]'),originalCapacity=changedCapacity.value;
+changedCapacity.value='123';
+changedCapacity.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,false,'Changing only capacity enables a new product');
+changedCapacity.value=originalCapacity;
+changedCapacity.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
+assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Restoring capacity disables the button again');
 bulkUI.window.document.querySelector('[data-act="recordProductUnlink"]').click();
 await waitFor(()=>bulkUI.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>aliasText(temp,x)==='レシート個別登録テスト固有'&&!x.linked_product_id),
