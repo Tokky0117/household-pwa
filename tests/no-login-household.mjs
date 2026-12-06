@@ -2092,6 +2092,7 @@ assert.equal(changedProductForm.querySelector('[name="name"]').value,individualP
 assert.match(changedProductForm.querySelector('.saved-product-current').textContent,/現在の設定/);
 assert.ok(bulkUI.window.document.querySelector('.saved-receipt-card .record-product-change.tertiary'),'Matched card uses a subdued outlined button');
 assert.equal(changedProductForm.querySelector('[type="submit"]').disabled,true,'Unchanged product cannot be registered again');
+assert.equal(changedProductForm.querySelector('[data-act="recordProductChoose"][data-product-id="'+individualProduct.product_id+'"]'),null,'Current product is not offered as a change target');
 const changeName=changedProductForm.querySelector('[name="name"]');
 changeName.value='別の商品候補';
 changeName.dispatchEvent(new bulkUI.window.Event('input',{bubbles:true}));
@@ -2616,10 +2617,26 @@ reviewField('chain').dispatchEvent(new relinkSession.window.Event('change',{bubb
 assert.equal(relinkSession.window.document.querySelector('[name="name-0"]'),null);
 assert.equal(relinkSession.window.document.querySelector('.scan-ocr-name').textContent,
  standaloneRaw,'OCR name remains immutable after retailer changes');
+const priorRelinkIds=new Set(temp.call('bootstrap').data.record_items.map(x=>x.record_item_id));
 relinkSession.window.document.querySelector('#scanConfirmForm').dispatchEvent(
  new relinkSession.window.Event('submit',{bubbles:true,cancelable:true}));
-await waitFor(()=>!!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]'),
- 'saved receipt exposes common registered-product picker');
+await waitFor(()=>!!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]')&&
+ relinkSession.window.KurashiLive.state().queued===0&&
+ temp.call('bootstrap').data.record_items.some(x=>!priorRelinkIds.has(x.record_item_id)&&aliasText(temp,x)===standaloneRaw),
+ 'new saved receipt exposes common registered-product picker');
+const relinkLine=temp.call('bootstrap').data.record_items.find(x=>!priorRelinkIds.has(x.record_item_id)&&aliasText(temp,x)===standaloneRaw);
+assert.equal(relinkLine.linked_product_id,standaloneProduct.product_id,'Returning to the original retailer preserves exact automatic association');
+relinkSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
+const originalChangeForm=relinkSession.window.document.getElementById('recordProductCreateForm');
+assert.ok(originalChangeForm,'Change uses the common sheet');
+assert.equal(originalChangeForm.querySelector('[type="submit"]').disabled,true,'Unchanged product is not actionable');
+assert.equal(originalChangeForm.querySelector('[data-act="recordProductChoose"][data-product-id="'+standaloneProduct.product_id+'"]'),null,'Currently linked product is excluded from change choices');
+relinkSession.window.document.querySelector('[data-act="recordProductUnlink"]').click();
+await waitFor(()=>!relinkSession.window.document.getElementById('recordProductCreateForm')&&
+ !!relinkSession.window.document.querySelector('[data-act="recordProductOpen"]')&&
+ relinkSession.window.KurashiLive.state().queued===0&&
+ !temp.call('bootstrap').data.record_items.find(x=>x.record_item_id===relinkLine.record_item_id)?.linked_product_id,
+ 'current association is explicitly removed before testing manual reselection');
 relinkSession.window.document.querySelector('[data-act="recordProductOpen"]').click();
 {const x=relinkSession.window.document.getElementById('record-product-name');x.value='';x.dispatchEvent(new relinkSession.window.Event('input',{bubbles:true}));}
 const manualChoice=relinkSession.window.document.querySelector(
@@ -2628,8 +2645,8 @@ assert.ok(manualChoice,'previously saved product is available for explicit selec
 manualChoice.click();
 await waitFor(()=>relinkSession.window.KurashiLive.state().queued===0&&
  temp.call('bootstrap').data.record_items.some(x=>
-  aliasText(temp,x)===standaloneRaw&&x.linked_product_id===standaloneProduct.product_id),
- 'manual saved-receipt product choice persists after retailer edit');
+  x.record_item_id===relinkLine.record_item_id&&aliasText(temp,x)===standaloneRaw&&x.linked_product_id===standaloneProduct.product_id),
+ 'manual saved-receipt product choice persists on the new receipt after retailer edit');
 relinkSession.window.close();
 console.log('v63: retailer change and saved-receipt manual product association OK');
 

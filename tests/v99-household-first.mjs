@@ -28,7 +28,9 @@ assert.match(app,/productCreateOrigin=page==='productPick'\?'productPick':'compa
 assert.match(app,/else if\(page==='productCreate'\)page=productCreateOrigin/);
 assert.doesNotMatch(app,/skipProductSetup/);
 assert.match(app,/const emptyProducts=products\.length===0/);
-assert.match(app,/canCompare\?unitControls:''/);
+assert.match(app,/const unitControls=basis\?/,'Comparison controls require a common capacity basis');
+assert.match(app,/products\.every\(p=>convertQuantity\(p\.packageQuantity,p\.packageUnit,basis\[0\]\)>0\)/,'All registered products must share compatible capacity');
+assert.match(app,/class="normalized-price-slot"\>\$\{normalizedPriceSummary\(products,period\)\}<\/div>\$\{unitControls\}<\/section>/,'Comparison controls are inside the existing minimum-price card');
 assert.match(app,/const registeredProducts=itemId=>catalogue\.products\.filter\(p=>p\.householdItemId===itemId\)/);
 assert.match(app,/function scanMatchProduct\(raw,chainId=null\)/);
 assert.match(app,/for\(const a of catalogue\.receiptNameMappings\|\|\[\]\)/);
