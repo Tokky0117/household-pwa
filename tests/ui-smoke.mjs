@@ -102,7 +102,8 @@ assert.ok(photoPageControls.some(body=>body.includes('min-height:var(--ui-touch-
 assert.ok(css.includes('--ui-touch-size: 44px'),
  'touch token is 44px');
 const deleteToolStyles=ruleBody('.scan-item-tool');
-assert.ok(deleteToolStyles.some(body=>body.includes('font-size:var(--ui-action-font-size)')),
+assert.ok(deleteToolStyles.every(body=>!/font-(size|weight):/.test(body))&&
+ ruleBody('.tertiary').some(body=>body.includes('font-size:var(--ui-action-font-size)')),
  'receipt card edit actions inherit shared tertiary typography');
 
 assert.ok(source.includes('class="scan-candidate-mark" role="img" aria-label="生成AIによる候補"')&&
@@ -686,9 +687,20 @@ assert.ok(!source.includes('secondary confirm-caution')&&!source.includes('class
 assert.ok(source.includes('class="dialog-action" data-dialog='),'Dialog choices share the same flat interaction surface');
 assert.ok(css.includes('border-top: 1px solid var(--line);')&&css.includes('.dialog-actions .dialog-action + .dialog-action')&&css.includes('border-left: 1px solid var(--line);'),'Dialog horizontal and vertical dividers connect without gaps');
 assert.ok(css.includes('gap: 0;')&&css.includes('margin: 18px -20px 0;'),'Dialog action separators span the panel width');
-assert.ok(css.includes('.ui-text-action{')&&
- css.includes('font-weight:var(--ui-action-font-weight);font-size:var(--ui-action-font-size)'),
- 'Text actions share the 14px/600 action type token');
+assert.ok(ruleBody('.ui-text-action').every(body=>!/(?:color|font-size|font-weight|background|border):/.test(body))&&
+ ruleBody('.tertiary').some(body=>body.includes('font-size:var(--ui-action-font-size)')&&body.includes('font-weight:var(--ui-action-font-weight)')),
+ 'Former text actions inherit shared tertiary visual styling');
+assert.doesNotMatch(source,/UI\.textAction\(/,'Separate text-action renderer retired');
+const compactAction=ui.UI.button({label:'内容量を設定',compact:true,arrow:'down',expanded:false,controls:'fields',data:{'data-pedit':'p1'}});
+assert.match(compactAction,/class="tertiary ui-action-compact"/);
+assert.match(compactAction,/aria-expanded="false"/);
+assert.match(compactAction,/aria-controls="fields"/);
+assert.match(compactAction,/data-pedit="p1"/);
+assert.ok(compactAction.includes('ui-chevron'));
+assert.ok(css.includes('.tertiary.ui-action-compact::after')&&css.includes('height:var(--ui-touch-size)'));
+assert.doesNotMatch(css,/\.record-product-change\s*\{|\.capacity-setting\s*\{|\.ai-copy-action\s*\{|\[data-act="chatGptImport"\]:disabled/,'Retired screen-specific button appearance');
+assert.ok(css.includes('color:var(--ui-ai-action)')&&css.includes('--ui-ai-action: #26814b')&&css.includes('color:var(--ui-on-dark-action)'),'AI and notification palette preserved');
+assert.ok(css.includes('button.tertiary:disabled{'),'Disabled tertiary shares neutral state');
 
 assert.ok(source.includes('function getRecordSummary(')&&source.includes('UI.recordRow(getRecordSummary(r))'),'History summary and shared row renderer');
 assert.ok(css.includes('.record-entry-actions{display:grid;grid-template-columns:repeat(2'),'Record registration has two equal columns');
@@ -1222,7 +1234,7 @@ assert.ok(listingHtml.includes('class="ui-picker-surface"')&&
  !listingHtml.includes('data-ui-select="scan-store-picker"'),
  'receipt store uses shared arrow-free picker form and a hidden saved chain value');
 const storeAction=listingHtml.match(/<button[^>]*data-act="storePickerOpen"[^>]*>[^]*?<\/button>/)?.[0]||'';
-assert.ok(storeAction.includes('class="ui-text-action"')&&
+assert.ok(storeAction.includes('class="tertiary ui-text-action"')&&
  !storeAction.includes('ui-chevron'),
  'store picker opens a half sheet without dropdown or navigation arrows');
 assert.ok(existingHtml.includes('class="ui-choice-row scan-existing-option')&&
@@ -2241,7 +2253,7 @@ assert.equal(standardizedWakame.find(x=>x.label==='100g').productId,'test-wakame
  'unknown-capacity 80-yen product cannot be the normalized-price winner');
 ui.setSelected('demo-wakame');ui.setPage('compare');ui.setDock(false);
 const wakameView=ui.priceCompareView();
-assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="capacity-setting"')&&
+assert.ok(wakameView.includes('<small class="comparison-capacity"><button type="button" class="tertiary ui-action-compact capacity-setting"')&&
  wakameView.includes('aria-label="最安値"')&&!wakameView.includes('data-act="shopToggle"')&&
  wakameView.includes('80円')&&!wakameView.includes('100gあたり')&&
  wakameView.includes('data-pedit="test-wakame-unknown"')&&

@@ -16,6 +16,11 @@
   --ui-list-name-font-weight: 600;
   --ui-action-font-size: 14px;
   --ui-action-font-weight: 600;
+  --ui-action-compact-font-size: 12px;
+  --ui-action-compact-font-weight: 400;
+  --ui-ai-action: #26814b;
+  --ui-ai-value: #267b4a;
+  --ui-on-dark-action: #b4d6ff;
   --ui-supporting-value-font-size: 14px;
   --ui-supporting-value-font-weight: 400;
   --ui-inline-picker-action-overhang: 11px;
@@ -105,11 +110,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   border-radius: 12px;
   padding: 12px 17px;
   min-height: 44px;
+  font-size:16px;
   font-weight: 600;
 }
 
-/* Shared disabled primary action: keep layout, remove active blue affordance. */
+/* Shared disabled actions: keep the layout and remove the active accent. */
 button.primary:disabled{
+  background:var(--line);
+  color:var(--muted);
+  box-shadow:none;
+  cursor:default;
+  opacity:1;
+}
+button.tertiary:disabled{
   background:var(--line);
   color:var(--muted);
   box-shadow:none;
@@ -2090,11 +2103,16 @@ html,body {
  border-radius:10px;
  min-height:44px;
  padding:10px 14px;
- font-size:14px;
+ font-size:var(--ui-action-font-size);
  font-weight:var(--ui-action-font-weight);
+ min-width:var(--ui-touch-size);
+ display:inline-flex;align-items:center;justify-content:center;gap:4px;
  box-shadow:none;
 }
-.tertiary:active{background:var(--accent-soft)}
+.tertiary:not(:disabled):active{background:var(--accent-soft)}
+.tertiary .ui-chevron{width:17px;height:17px;flex:none;vertical-align:middle;color:currentColor}
+.tertiary.ui-action-compact{position:relative;padding:0;min-height:24px;font-size:var(--ui-action-compact-font-size);font-weight:var(--ui-action-compact-font-weight);line-height:1.45;justify-content:flex-start}
+.tertiary.ui-action-compact::after{content:"";position:absolute;left:0;right:0;top:50%;height:var(--ui-touch-size);transform:translateY(-50%)}
 .tertiary:focus-visible{outline:2px solid var(--accent);outline-offset:0}
 .comparison-main .product-register-action{
  display:flex;
@@ -2229,8 +2247,7 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 /* Inline optional store-quantity comparison. */
 .comparison-main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .price-purpose{margin:2px 0 12px;font-size:13px;line-height:1.4;color:var(--muted)}
-.shop-compare-toggle{display:inline-flex;align-items:center;justify-content:flex-start;gap:4px;min-height:44px;padding:0;background:transparent;border:0;color:var(--accent);text-align:left;font-size:inherit;font-weight:var(--ui-action-font-weight);width:max-content;max-width:100%}
-.shop-compare-toggle .ui-chevron{width:17px;flex-shrink:0}
+.shop-compare-toggle{text-align:left;width:max-content;max-width:100%}
 #shop-compare-fields{padding:8px 0 0;border-top:1px solid var(--line);margin-top:6px}
 #shop-compare-fields[hidden]{display:none}
 #shop-compare-fields .formfield{min-width:0;margin:0}
@@ -2252,9 +2269,8 @@ main>.ui-search + .filterrow{margin-bottom:5px}
 #shop-compare-fields .ui-quantity-unit{grid-template-columns:minmax(0,1fr) minmax(0,124px);gap:10px}
 
 /* Common list row and text-only trailing action; shared by compact history screens. */
-.ui-text-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:var(--ui-touch-size);min-height:var(--ui-touch-size);padding:4px 8px;border:0;background:transparent;color:var(--accent);font-weight:var(--ui-action-font-weight);font-size:var(--ui-action-font-size);white-space:nowrap}
-.ui-text-action .ui-chevron{width:17px;height:17px;flex:none;vertical-align:middle;color:currentColor}
-.ui-text-action:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+/* Layout-only marker for inline navigation and picker actions. */
+.ui-text-action{padding:4px 8px;white-space:nowrap}
 .ui-record-row{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;cursor:pointer;margin:0}
 .ui-record-row-copy{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;flex:1}
 .ui-record-row .ui-record-row-copy>strong{font-size:16px;font-weight:700;color:var(--ink);overflow-wrap:anywhere}
@@ -2474,11 +2490,7 @@ html,body{touch-action:pan-x pan-y}
 .scan-product-state.is-matched{color:var(--muted)}
 .scan-line-number{font-size:12px;color:var(--muted);white-space:nowrap}
 .scan-item-tools{display:flex;align-items:center;gap:3px;min-width:0}
-.scan-item-tool{
- display:inline-flex;align-items:center;justify-content:center;gap:4px;
- min-height:var(--ui-touch-size);padding:7px 6px;border:0;background:transparent;
- color:var(--accent);font-size:var(--ui-action-font-size);font-weight:var(--ui-action-font-weight);white-space:nowrap
-}
+.scan-item-tool{padding:7px 6px;white-space:nowrap}
 .scan-item-tool svg{width:17px;height:17px;flex:none}
 .scan-item-tool[data-act="scanRemoveItem"]{color:var(--muted)}
 .scan-review-item .scan-read-name{margin:4px 0 var(--ui-field-group-gap)}
@@ -2643,8 +2655,6 @@ html,body{touch-action:pan-x pan-y}
 .normalized-price-row{display:grid;grid-template-columns:minmax(74px,1fr) auto;column-gap:8px;row-gap:2px;padding:5px 0;font-size:13px}
 .normalized-price-row strong{font-size:16px;justify-self:end;align-self:center;font-variant-numeric:tabular-nums}
 .normalized-price-row:has(.shop-compare-toggle){align-items:center;row-gap:0;padding:0 0 5px}
-.comparison-main .single-product-compare{font:inherit;color:var(--accent);min-height:24px;position:relative}
-.comparison-main .single-product-compare::after{content:"";position:absolute;left:0;right:0;top:50%;height:44px;transform:translateY(-50%)}
 .comparison-product>#shop-compare-fields{margin:0 12px 8px;padding:8px 0 0}
 .normalized-price-row small{grid-column:1/-1;color:var(--muted);font-size:11px}
 .normalized-price-exclusion{font-size:11px;color:var(--muted);margin:8px 0 0}
@@ -2680,19 +2690,16 @@ html,body{touch-action:pan-x pan-y}
 
 
 /* A shared sparkle/green language for AI assistance. Never obscure input outlines. */
-.scan-ai-entry{color:#26814b!important;display:inline-flex;align-items:center;gap:6px}
+.tertiary.scan-ai-entry:not(:disabled){color:var(--ui-ai-action);gap:6px}
 .scan-ai-entry svg{width:17px;height:17px;flex:none}
-.scan-ai-updated{color:#267b4a!important}
+.scan-ai-updated{color:var(--ui-ai-value)!important}
 .scan-ai-updated input,.scan-ai-updated .ui-static-field-value,
-.scan-ai-updated .ui-picker-value{color:#267b4a!important}
+.scan-ai-updated .ui-picker-value{color:var(--ui-ai-value)!important}
 .scan-ai-updated .ui-static-field-label::after,.scan-ai-updated label::after{
- content:"✦";color:#267b4a;display:inline-block;font-size:12px;margin-left:6px
+ content:"✦";color:var(--ui-ai-value);display:inline-block;font-size:12px;margin-left:6px
 }
 @media (prefers-color-scheme:dark){
- .scan-ai-entry,.scan-ai-updated,.scan-ai-updated input,
- .scan-ai-updated .ui-static-field-value,.scan-ai-updated .ui-picker-value{
-  color:#8edbad!important}
- .scan-ai-updated .ui-static-field-label::after,.scan-ai-updated label::after{color:#8edbad}
+ :root{--ui-ai-action:#8edbad;--ui-ai-value:#8edbad;}
 }
 .record-detail-benefit{margin:2px 0 12px;color:var(--muted);font-size:13px;line-height:1.55}
 /* Grey out the content, but keep the same-sized original card and action slot. */
@@ -2758,8 +2765,6 @@ html,body{touch-action:pan-x pan-y}
 .comparison-empty-note{margin:12px 0 4px;color:var(--muted);font-size:14px;line-height:1.65}
 /* Inline comparison needs no fixed bottom reservation. */
 .comparison-capacity{display:block;line-height:1.45;}
-.capacity-setting{position:relative;display:inline-block;background:transparent;border:0;color:var(--accent);font:inherit;line-height:inherit;padding:0;margin:0;min-height:0;text-align:left;cursor:pointer;}
-.capacity-setting::after{content:"";position:absolute;left:0;right:0;top:50%;height:44px;transform:translateY(-50%);}
 .chain-price-pair small{white-space:normal;text-align:right;line-height:1.35}
 
 /* v99.5: compact single-line inventory details, no emphasis or separator glyphs. */
@@ -2802,8 +2807,6 @@ html,body{touch-action:pan-x pan-y}
 .master-product-entry{border:1px solid var(--line);border-radius:var(--ui-radius-card);margin-bottom:8px;background:var(--card)}
 .master-product-entry .catalogue-candidate{border:0;margin:0}
 .master-product-entry>[data-act="receiptHouseholdLink"]{margin:0 8px 6px;min-height:44px}
-.receipt-chatgpt-page .ai-copy-action{border:1px solid var(--line);border-radius:var(--ui-radius-control)}
-.receipt-chatgpt-page [data-act="chatGptImport"]:disabled{background:var(--line);color:var(--muted);opacity:.7;cursor:default;box-shadow:none}
 .scan-match-summary{display:flex;align-items:baseline;gap:7px;line-height:1.4;overflow-wrap:anywhere}
 
 
@@ -2830,7 +2833,7 @@ html,body{touch-action:pan-x pan-y}
 .action-snackbar-copy{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0;line-height:1.4;overflow-wrap:anywhere;}
 .action-snackbar-copy>strong{font-size:14px;font-weight:650;}
 .action-snackbar-copy>span{font-size:12px;color:#e1e5eb;max-height:8em;overflow:auto;}
-.action-snackbar>button.tertiary{width:auto;flex:0 0 auto;min-width:64px;min-height:44px;margin:0;padding:8px 6px;color:#b4d6ff;background:transparent;border:0;font-size:14px;font-weight:650;white-space:nowrap;}
+.action-snackbar>button.tertiary{width:auto;flex:0 0 auto;min-width:64px;min-height:44px;margin:0;padding:8px 6px;color:var(--ui-on-dark-action);background:transparent;border:0;font-size:14px;font-weight:650;white-space:nowrap;}
 .action-snackbar.is-entering{animation:action-snack-enter .2s ease-out both;}
 .action-snackbar.is-leaving{pointer-events:none;animation:action-snack-exit .16s ease-in both;}
 @keyframes action-snack-enter{from{opacity:0;transform:translate(-50%,16px)}to{opacity:1;transform:translate(-50%,0)}}
@@ -3005,7 +3008,6 @@ html,body,.shell{overflow-anchor:none}
 .saved-receipt-card>.scan-raw-secondary{margin:5px 0 0;}
 .saved-receipt-card .scan-item-tools{flex:0 0 auto;}
 .saved-receipt-card .scan-item-tools .record-product-setting-button{margin:0;min-height:44px;}
-.saved-receipt-card .record-product-change{color:var(--muted);font-size:13px;font-weight:500;padding:4px 10px;border:1px solid var(--line);background:var(--card);border-radius:var(--ui-radius-control);}
 .saved-receipt-card .detail-record-product-row{margin-top:6px;align-items:center;justify-content:space-between;}
 .saved-product-editor .saved-product-current{display:flex;align-items:baseline;gap:8px;flex:0 0 auto;margin:0 0 10px;min-width:0;line-height:1.4;}
 .saved-product-current>span{font-size:12px;color:var(--muted);flex:none;}

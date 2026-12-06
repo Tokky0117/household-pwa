@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.66';
+const APP_VERSION='0.99.67';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -457,7 +457,7 @@ function recordProductView(){
  const linked=catalogue.products.find(p=>p.id===line.linked_product_id);
  const product=selectedRecordProduct();
  const proposed=recordProductQuery;
- const current=linked?'<section class="current-product-setting">'+UI.textAction({label:'商品設定を解除',action:'recordProductUnlink',arrow:false})+'</section>':'';
+ const current=linked?'<section class="current-product-setting">'+UI.button({label:'商品設定を解除',action:'recordProductUnlink',variant:'tertiary',className:'ui-text-action'})+'</section>':'';
  const setting=linked?'<div class="saved-product-current"><span>現在の設定</span><strong>'+esc(productTitle(linked))+'</strong></div>':'';
  const fields=setting+productRegistrationFields({name:proposed,nameId:'record-product-name',quantityId:'record-product-quantity',unitId:'record-product-unit',product,
   candidates:candidateSection('record-product-results',recordProductChoices())+
@@ -601,7 +601,7 @@ function scanExistingProductView(){
   candidates:candidateSection('scan-existing-results',scanExistingProductResults()),
   suggestion:product?null:item.productSuggestion});
  return productFullEditor({title:product?'商品を変更':'商品を設定',subtitle:item.ocrRawName||item.name,formId:'scanProductForm',fields,
-  submitLabel:'新規登録する',disabled:!!product,extra:product?UI.textAction({label:'商品設定を解除',action:'scanUnlinkProduct',arrow:false}):''});
+  submitLabel:'新規登録する',disabled:!!product,extra:product?UI.button({label:'商品設定を解除',action:'scanUnlinkProduct',variant:'tertiary',className:'ui-text-action'}):''});
 }
 // Only the explicitly chosen store is committed; the actual server create
 // continues to occur during receipt save, using the existing saveRecord API.
@@ -712,7 +712,7 @@ function receiptChatGptView(){
  '<main class="preview-record-page receipt-chatgpt-page">'+
  '<section class="ai-step">'+UI.sectionHeading({title:'1. 生成AIで解析する'})+
  '<p class="hint">'+(hasPhotos?'コピーした内容を生成AIに貼り付けて送信してください。':'指示文を生成AIに貼り付け、レシート写真を添付して送信してください。')+'</p>'+
- UI.button({label:hasPhotos?'指示文と写真をコピー':'指示文をコピー',variant:'tertiary',icon:'copy',action:hasPhotos?'chatGptCopyPhotos':'chatGptCopyPrompt',className:'ai-copy-action'})+'</section>'+
+ UI.button({label:hasPhotos?'指示文と写真をコピー':'指示文をコピー',variant:'tertiary',icon:'copy',action:hasPhotos?'chatGptCopyPhotos':'chatGptCopyPrompt'})+'</section>'+
  '<section class="ai-step">'+UI.sectionHeading({title:'2. 解析結果を取り込む'})+
  UI.formField({id:'chatgpt-input',name:'chatgpt-json',label:'生成AIの解析結果',control:'textarea',placeholder:'生成AIの回答を貼り付け',extra:'rows="9" maxlength="30000"'})+
  '<p id="chatgpt-error" class="scan-warning" role="status">'+esc(chatGptError)+'</p>'+
@@ -1372,10 +1372,10 @@ const UI={
   // Shared action button: screen-specific delegated identifiers are data-* only.
   // Never accept arbitrary attribute names or unescaped HTML from callers.
   button({label,variant='tertiary',action='',type='button',icon='',className='',
-    disabled=false,recordItemId='',data={},ariaLabel=''}) {
+    disabled=false,recordItemId='',data={},ariaLabel='',id='',arrow='',expanded=null,controls='',compact=false}) {
     const attrs=Object.entries(data).filter(([name])=>/^data-[a-z][a-z0-9-]*$/.test(name))
      .map(([name,value])=>' '+name+'="'+esc(String(value))+'"').join('');
-    return `<button type="${esc(type)}" class="${esc(variant)}${className?' '+esc(className):''}" ${action?'data-act="'+esc(action)+'"':''}${recordItemId?' data-record-item-id="'+esc(recordItemId)+'"':''}${attrs}${ariaLabel?' aria-label="'+esc(ariaLabel)+'"':''}${disabled?' disabled':''}>${icon?miniIcon(icon):''}<span>${esc(label)}</span></button>`;
+    return `<button type="${esc(type)}" class="${esc(variant)}${compact?' ui-action-compact':''}${className?' '+esc(className):''}" ${action?'data-act="'+esc(action)+'"':''}${recordItemId?' data-record-item-id="'+esc(recordItemId)+'"':''}${attrs}${id?' id="'+esc(id)+'"':''}${ariaLabel?' aria-label="'+esc(ariaLabel)+'"':''}${expanded!==null?' aria-expanded="'+String(!!expanded)+'"':''}${controls?' aria-controls="'+esc(controls)+'"':''}${disabled?' disabled':''}>${icon?miniIcon(icon):''}<span>${esc(label)}</span>${['right','up','down','left'].includes(arrow)?chevron(arrow):''}</button>`;
   },
   // Common navigation/management row. Different from UI.choiceRow: it opens
   // a destination and never claims to represent a selected option.
@@ -1397,7 +1397,6 @@ const UI={
      ${selected?'<span class="ui-choice-check" aria-hidden="true">✓</span>':''}
     </button>`;
   },
-  textAction({label,action,arrow=true,row=null,id='',className='',recordItemId=''}){return `<button type="button" class="ui-text-action${className?' '+esc(className):''}" ${id?'id="'+esc(id)+'"':''} data-act="${esc(action)}" ${Number.isInteger(row)?'data-scan-row="'+row+'"':''}${recordItemId?' data-record-item-id="'+esc(recordItemId)+'"':''}><span>${esc(label)}</span>${arrow?chevron('right'):''}</button>`;},
   statusMessage({text,kind='neutral',id='',className=''}){return `<p ${id?'id="'+esc(id)+'" ':''}class="ui-status-message is-${esc(kind)}${className?' '+esc(className):''}" role="${kind==='error'?'alert':'status'}">${esc(text)}</p>`;},
   formFeedback({id}){return `<p class="ui-form-feedback" id="${esc(id)}" role="alert" hidden></p>`;},
   recordRow({id,title,subtitle,amount=null,draft=false}){return `<button type="button" class="panel ui-record-row" data-act="${draft?'resumeScanDraft':'recordDetail'}" ${draft?'':`data-record-id="${esc(id)}"`}>
@@ -1424,8 +1423,9 @@ const UI={
     else if(control==='search') input=UI.searchField({id,label,placeholder,value,extra});
     else if(control==='date') input=uiNativeDateInput(value,{id,name,label,required});
     else if(control==='picker') {
-     const actionButton=UI.textAction({label:actionLabel||(display?'変更':'店舗を選択'),
-      action,arrow:false,id:id+'-action',row:actionRow});
+     const actionButton=UI.button({label:actionLabel||(display?'変更':'店舗を選択'),
+      action,variant:'tertiary',className:'ui-text-action',id:id+'-action',
+      data:Number.isInteger(actionRow)?{'data-scan-row':actionRow}:{}});
      input=`<div class="ui-picker-surface">
       <strong class="ui-picker-value${display?'':' is-empty'}${valueState==='unmatched'?' is-unmatched':''}">${esc(display||'未選択')}</strong>
       ${pickerLayout==='inline'?'<span class="ui-picker-action-slot">'+actionButton+'</span>':actionButton}
@@ -1918,7 +1918,9 @@ function activeComparison(){
   UNIT_OPTIONS.includes(compareUnit)&&convertQuantity(1,compareUnit,basis[0])>0;
 }
 function comparisonToggle(label,className=''){
- return '<button type="button" class="shop-compare-toggle'+(className?' '+esc(className):'')+'" data-act="shopToggle" aria-expanded="'+String(shopExpanded)+'" aria-controls="shop-compare-fields"><span>'+esc(label)+'</span>'+chevron(shopExpanded?'up':'down')+'</button>';
+ return UI.button({label,action:'shopToggle',variant:'tertiary',compact:true,
+  className:'shop-compare-toggle'+(className?' '+className:''),arrow:shopExpanded?'up':'down',
+  expanded:shopExpanded,controls:'shop-compare-fields'});
 }
 function normalizedPriceSummary(products,periodValue){
  if(products.length<2)return '';
@@ -1955,7 +1957,7 @@ function priceCompareView(){
  const productRows=products.map(p=>{
   const sub='<small class="comparison-capacity">'+(p.packageQuantity&&p.packageUnit?
    (single&&basis?comparisonToggle(p.packageQuantity+p.packageUnit,'single-product-compare'):esc(p.packageQuantity+p.packageUnit)):
-   '<button type="button" class="capacity-setting" data-pedit="'+esc(p.id)+'">内容量を設定</button>')+'</small>';
+   UI.button({label:'内容量を設定',variant:'tertiary',compact:true,className:'capacity-setting',data:{'data-pedit':p.id}}))+'</small>';
   const chains=chainMinima(p.id,period);
   const priceRows=chains.map(r=>{
    const display=comparisonPriceDisplay(p,r);
@@ -2370,7 +2372,7 @@ function detailHomeView(){
  return `${head('明細')}<main class="preview-record-page detail-home">
  ${UI.sectionHeading({title:'明細を登録'})}
  <div class="record-entry-actions">${registration.map(x=>UI.recordEntryButton(x)).join('')}</div>
- ${UI.sectionHeading({title:'明細一覧',trailing:UI.textAction({label:'すべて表示',action:'detailAll'}),className:'detail-list-heading'})}
+ ${UI.sectionHeading({title:'明細一覧',trailing:UI.button({label:'すべて表示',action:'detailAll',variant:'tertiary',arrow:'right',className:'ui-text-action'}),className:'detail-list-heading'})}
  <div class="detail-history-list">${draft}${detailHistoryRows(recent)||(!draft?'<div class="empty">明細はまだありません</div>':'')}</div>
  </main>${nav()}`;
 }
@@ -2444,10 +2446,10 @@ function settingsView(){
     ${s.error&&s.queued&&!s.blocked?'<p class="settings-sync-note hint">通信が回復すると自動で再送します。未反映の操作は端末に残っています。</p>':''}
    </section>
    <section class="settings-overview-section" aria-label="店舗表示名の変更">
-    <div class="settings-link-row">${UI.textAction({label:'店舗表示名の変更',action:'storeMasters'})}</div>
+    <div class="settings-link-row">${UI.button({label:'店舗表示名の変更',action:'storeMasters',variant:'tertiary',arrow:'right',className:'ui-text-action'})}</div>
    </section>
    <section class="settings-overview-section" aria-label="登録商品の管理">
-    <div class="settings-link-row">${UI.textAction({label:'登録商品の管理',action:'masterProducts'})}</div>
+    <div class="settings-link-row">${UI.button({label:'登録商品の管理',action:'masterProducts',variant:'tertiary',arrow:'right',className:'ui-text-action'})}</div>
    </section>
    <div class="settings-version-row"><span>アプリバージョン</span><span>試作 v${esc(APP_VERSION)}</span></div>
   </main>${nav()}`;
