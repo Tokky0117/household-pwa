@@ -332,6 +332,7 @@ assert.equal(syncCase({syncing:true}).label,'同期中…',
 assert.equal(syncCase({busy:true}).label,'同期中…','Read-only refresh has same pending state as header');
 assert.equal(ui.headerSyncState({loaded:true,busy:true}).kind,'pending');
 assert.match(syncCase({error:20}).note,/通信が中断/);
+assert.match(syncCase({error:'POST_ONLY'}).note,/同期通信を開始できませんでした.*POST_ONLY/);
 assert.equal(syncCase({queued:3,error:'旧データ構造の未反映操作があります'}).label,'未反映の操作 3件');
 assert.equal(ui.settingsLastSyncText(0),'','No invented last-sync time');
 assert.equal(ui.settingsLastSyncText(NaN),'','Invalid timestamps are omitted');

@@ -694,14 +694,25 @@
   return bootPromise;
  }
  async function request(action,payload={},id=null,cursor=null){
-
+  const body=JSON.stringify({action,payload,client_schema_version:2,schema_version:2,
+      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{}),...(action==='bootstrap'?{snapshot_protocol:1}:{})});
+  try{return await postRequest(ENDPOINT,body)}
+  catch(e){
+   if(e.code!=='POST_ONLY')throw e;
+   // GAS doGet explicitly rejected a read-style request. A cached redirect
+   // is one possible cause. Retry once with a fresh URL; the entire envelope,
+   // including operation ID and cursor, is identical to the first request.
+   // Never accept GET as a write or generate a replacement operation ID.
+   const retryUrl=ENDPOINT+(ENDPOINT.includes('?')?'&':'?')+'kurashi_retry='+encodeURIComponent(uid());
+   return postRequest(retryUrl,body);
+  }
+ }
+ async function postRequest(endpoint,body){
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),20000);
   try{
-   const response=await fetch(ENDPOINT,{
-    method:'POST',mode:'cors',redirect:'follow',credentials:'omit',
-    headers:{'Content-Type':'text/plain;charset=utf-8'},
-    body:JSON.stringify({action,payload,client_schema_version:2,schema_version:2,
-      ...(id?{operation_id:id}:{}),...(cursor?{sync_cursor:cursor}:{}),...(action==='bootstrap'?{snapshot_protocol:1}:{})}),signal:abort.signal
+   const response=await fetch(endpoint,{
+    method:'POST',mode:'cors',redirect:'follow',credentials:'omit',cache:'no-store',
+    headers:{'Content-Type':'text/plain;charset=utf-8'},body,signal:abort.signal
    });
    if(!response.ok)throw Error('HTTP_'+response.status);
    const raw=await response.text();

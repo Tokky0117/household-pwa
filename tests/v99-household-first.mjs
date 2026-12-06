@@ -655,3 +655,46 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.match(live,/const prepared=prepareManualRecordProducts\(input,doc\);\s*const op=makeRecordDraft\(prepared,doc,chainId\);/);
  console.log('Manual product queue preparation: OK');
 }
+
+
+// Transport regression: GAS doGet returns POST_ONLY. A cache-busting retry
+// must retain the exact immutable envelope, and must never loop indefinitely.
+{
+ const endpoint='https://script.google.com/macros/s/test/exec';
+ const start=live.indexOf(' async function request(action,'),end=live.indexOf(' // If another device has left a prepared operation',start);
+ assert.ok(start>=0&&end>start);
+ const code=live.slice(start,end);
+ async function transport(responses,action='bootstrap',payload={},id=null,cursor=null){
+  const calls=[];
+  const ctx=vm.createContext({ENDPOINT:endpoint,uid:()=>'unique-retry',AbortController,
+   setTimeout,clearTimeout,fetch:async(url,options)=>{
+    calls.push({url,method:options.method,cache:options.cache,body:options.body});
+    const result=responses.shift();
+    if(!result)throw Error('unexpected extra retry');
+    return {ok:true,text:async()=>JSON.stringify(result)};
+   }});
+  vm.runInContext(code,ctx);
+  return {calls,result:ctx.request(action,payload,id,cursor)};
+ }
+ const rejection={ok:false,error:{code:'POST_ONLY',message:'POSTのみ利用できます'}};
+ const success={ok:true,data:{status:'ready'}};
+ const read=await transport([rejection,success]);
+ assert.equal((await read.result).status,'ready');
+ assert.equal(read.calls.length,2);
+ assert.equal(read.calls[0].url,endpoint);
+ assert.equal(read.calls[1].url,endpoint+'?kurashi_retry=unique-retry');
+ assert.ok(read.calls.every(x=>x.method==='POST'&&x.cache==='no-store'));
+ assert.equal(read.calls[0].body,read.calls[1].body);
+ const write=await transport([rejection,success],'item.update',{household_item_id:'item-1',version:2,in_stock:true},'op-unchanged',{generation_id:'g',sequence_no:8});
+ assert.equal((await write.result).status,'ready');
+ assert.equal(write.calls[0].body,write.calls[1].body);
+ assert.equal(JSON.parse(write.calls[1].body).operation_id,'op-unchanged');
+ assert.equal(JSON.parse(write.calls[1].body).sync_cursor.sequence_no,8);
+ const failed=await transport([rejection,rejection]);
+ await assert.rejects(failed.result,e=>e.code==='POST_ONLY');
+ assert.equal(failed.calls.length,2,'Only one retry on POST_ONLY');
+ const other=await transport([{ok:false,error:{code:'BAD_REQUEST',message:'invalid'}}]);
+ await assert.rejects(other.result,e=>e.code==='BAD_REQUEST');
+ assert.equal(other.calls.length,1,'Other errors retain existing handling');
+ console.log('POST_ONLY recovery: fresh URL, unchanged operation ID, bounded retry OK');
+}

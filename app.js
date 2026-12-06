@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.67';
+const APP_VERSION='0.99.68';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2385,7 +2385,8 @@ function detailAllView(){
 // Sync status reflects queue and last confirmed contact, not the mere presence of cached data.
 function settingsSyncSummary(s){
  const kind=syncStateKind(s),queued=Math.max(0,Number(s.queued)||0);
- const detail=s.error?String(s.error)==='20'?'通信が中断されました。同期を再試行してください。':String(s.error):'';
+ const detail=s.error?String(s.error)==='20'?'通信が中断されました。同期を再試行してください。':
+  /POST_ONLY|POSTのみ利用できます/.test(String(s.error))?'同期通信を開始できませんでした（POST_ONLY）。同期を再試行してください。':String(s.error):'';
  if(queued)return {label:'未反映の操作 '+queued+'件',
   note:kind==='error'?detail||'同期状態を確認してください。':s.syncing||s.busy?'同期中…':'自動で保存・再試行します。'};
  if(kind==='error'||s.error)return {label:'同期できません',note:detail||'同期状態を確認してください。'};

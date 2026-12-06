@@ -26,6 +26,7 @@ jobs:
           node --input-type=module - <<'NODE'
           import {readFileSync} from 'node:fs';
           import assert from 'node:assert/strict';
+          import {randomUUID} from 'node:crypto';
           const code=readFileSync('live-client.js','utf8');
           const url=code.match(/const ENDPOINT='([^']+)'/)?.[1];
           const expected='https://script.google.com/macros/s/AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ/exec';
@@ -33,8 +34,12 @@ jobs:
           const times=[];
           for(let i=0;i<5;i++){
             const start=performance.now();
-            const response=await fetch(url,{
-              method:'POST',
+            // Verify both the ordinary route and the recovery query URL.
+            // Only status, error code and latency are logged, never household data.
+            const retryRoute=i%2===1;
+            const target=retryRoute?url+'?kurashi_retry='+randomUUID():url;
+            const response=await fetch(target,{
+              method:'POST',cache:'no-store',redirect:'follow',credentials:'omit',
               headers:{'Content-Type':'text/plain;charset=utf-8'},
               body:JSON.stringify({action:'bootstrap',payload:{},client_schema_version:2,schema_version:2}),
               signal:AbortSignal.timeout(30000)
@@ -43,12 +48,13 @@ jobs:
             let body;
             try{body=await response.json()}catch{throw Error('INVALID_JSON')}
             const ms=Math.round(performance.now()-start);
-            assert.ok(body.ok===true && body.data?.schema_version===2,'TRIAL_BOOTSTRAP_NOT_READY');
+            const errorCode=typeof body?.error?.code==='string'&&/^[A-Z_]+$/.test(body.error.code)?body.error.code:'UNKNOWN';
+            assert.ok(body.ok===true && body.data?.schema_version===2,'TRIAL_BOOTSTRAP_NOT_READY:'+errorCode);
             for(const k of ['household_items','products','retail_chains','receipt_name_mappings','records','record_items']){
               assert.ok(Array.isArray(body.data[k]),'INVALID_TABLE_'+k);
             }
             times.push(ms);
-            console.log('TRIAL_BOOTSTRAP_SAMPLE '+JSON.stringify({sample:i+1,ms}));
+            console.log('TRIAL_BOOTSTRAP_SAMPLE '+JSON.stringify({sample:i+1,route:retryRoute?'retry':'ordinary',redirected:response.redirected,ms}));
           }
           const ordered=[...times].sort((a,b)=>a-b);
           console.log('TRIAL_BOOTSTRAP_BENCHMARK '+JSON.stringify({samples:times,minMs:ordered[0],medianMs:ordered[2],maxMs:ordered[4]}));
