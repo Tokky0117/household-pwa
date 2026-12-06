@@ -1,5 +1,26 @@
 # くらしストック｜本番・試作の現行状況
 
+家庭用の日用品・購入履歴を共有するPWA。2026-12-06更新。
+
+| 環境 | ブランチ | ソースバージョン | 状況 |
+| --- | --- | --- | --- |
+| 本番 | main | v0.99.47 | 既存本番を維持 |
+| 試作 | preview-v99-household-first | v0.99.64 | v0.99.63公開済み・実機確認中、機能を変えない整理を追加 |
+
+- [本番アプリ](https://tokky0117.github.io/household-pwa/) ／ [試作アプリ](https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/)
+- **現行仕様の正本**：[CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)
+- [データモデル・同期](DATA_MODEL.md) ／ [操作キュー・同期の実装契約](OPERATION_QUEUE.md)
+- [画面変更履歴](SCREEN_UI_SPEC.md) ／ [共通UIのガイドライン](UI_GUIDELINES.md) ／ [コード整理履歴](CODE_MAINTENANCE_AUDIT.md)
+- [残課題・実機受入](IMPROVEMENT_BACKLOG.md) ／ [本番初回構築記録・運用](PRODUCTION_SETUP.md)
+
+現行スキーマは9シート。試作は差分同期用78列、本番の移行前基準は76列。実シートは本番反映前に再確認する。GAS、Sheets、IndexedDB、公開URLは環境ごとに分離し、ユーザー承認なしにmainや本番GASを変更しない。
+新規構築・旧移行関数の再実行・試作データの本番コピーは禁止。現行スキーマ正本はgas/Setup.gs、ビルドはscripts/build-production*.mjs、公開・自動テストは.github/workflows/pages-previews.yml。
+
+## 過去の構築・リリース履歴（以下は当時の記録）
+
+古いバージョン、ブランチ、列数、未実装・構築手順の記述は現在の状態や再実行の指示ではない。現行要件を優先する。
+
+
 家庭用の日用品・購入履歴を共有するPWA。
 
 | 環境 | ブランチ | 表示バージョン | 反映状況 |

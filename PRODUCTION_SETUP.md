@@ -1,5 +1,7 @@
 # くらしストック｜本番環境の運用・初回構築記録
 
+> **2026-12-06追記：以下は初回構築と当時の運用の履歴。** 現在のソースはmain v0.99.47、試作v0.99.63/64。既存本番GAS・Sheets・URL・IndexedDBを維持し、9シート76列から差分同期用78列への移行は別途承認・バックアップ・診断を経て実行する。現行要件は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) と [DATA_MODEL.md](DATA_MODEL.md) を参照。以下の旧12シート構成やバージョンは現在の実装指示ではない。
+
 2026-11-11 更新。2026-11-10の本番構築は完了済み。以下の初回構築手順は再構築時の参照用であり、既存本番Sheetにそのまま再実行しない。要件の正本は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)。
 
 ## 1. 確定した運用構成

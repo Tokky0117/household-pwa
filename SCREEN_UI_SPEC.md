@@ -1,6 +1,6 @@
 # くらしストック｜画面別UI仕様（v1.8 / Preview v32）
 
-> **履歴資料：** 以下は過去の画面仕様を記録したもの。現行v0.99.25試作の画面・操作は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) を優先する。「現行」とある節も記載当時の意味であり、最新実装を示さない。
+> **履歴資料：** 以下は過去の画面仕様を記録したもの。現行v0.99.63/64試作の画面・操作は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md) を優先する。「現行」とある節も記載当時の意味であり、最新実装を示さない。
 
 ## 現行UI仕様：Preview v46 / v0.69.0（2026-11-04）
 
