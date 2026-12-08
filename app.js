@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.71';
+const APP_VERSION='0.99.72';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2095,7 +2095,14 @@ function renderActionSnackbar(){
   if(fresh)activeActionSnack=actionSnackQueue.shift();
   const offer=activeActionSnack;
   let title,detail,button,cssKind;
-  if(offer.kind==='household'){
+  if(offer.kind==='new-item'){
+   const itemId=window.KurashiLive?.resolveHouseholdItemId?.(offer.itemId)||offer.itemId;
+   const item=items.find(i=>i.id===itemId&&!i.hidden);
+   if(!item||registeredProducts(itemId).length){dismissActionSnackbar({advance:false,animate:false});continue;}
+   title='日用品を登録しました';detail='普段買う商品を登録して価格を比較';
+   button=UI.button({label:'商品を登録',variant:'tertiary',action:'newItemProduct',data:{'data-item-id':itemId}});
+   cssKind='household-setup-offer';
+  }else if(offer.kind==='household'){
    const productId=currentHouseholdProductId(offer.productId);
    const product=catalogue.products.find(p=>p.id===productId);
    if(!product||product.householdItemId){dismissActionSnackbar({advance:false,animate:false});continue;}
@@ -2835,12 +2842,16 @@ function duplicateItemNotice(item,hidden){
  const target=document.getElementById('item-duplicate-notice');
  if(target)target.innerHTML=UI.inlineNotice({message:hidden?'以前登録した日用品があります':'すでに登録されています',action:hidden?'restoreItem':'showExistingItem',label:hidden?'リストに戻す':'リストで表示'});
 }
-function revealItem(item){
- duplicateItemId=null;selected=item.id;query='';onlyOut=false;page='list';openSwipeId=null;
+function revealItem(item,{keepFilters=false,offerProduct=false}={}){
+ duplicateItemId=null;selected=item.id;
+ if(!keepFilters||query&&!householdMatches(item,norm(query)))query='';
+ if(!keepFilters||onlyOut&&item.inStock)onlyOut=false;
+ page='list';openSwipeId=null;
  persist();render();
  const row=document.querySelector('.swipe-item[data-item-id="'+item.id+'"]');
- row?.scrollIntoView({behavior:'smooth',block:'center'});
+ scrollNewItemIfOffscreen(item.id);
  row?.classList.add('just-added');
+ if(offerProduct)enqueueActionSnackbar({kind:'new-item',itemId:item.id});
 }
 // A duplicate warning is not an automatic identity decision. Check both
 // directions because either name may be the shorter one.
@@ -2906,11 +2917,11 @@ function commitItem(name){
    {name};
   window.KurashiLive.save(editing?'item.update':'item.create',payload).then(entity=>{
    if(!editing){
-    query='';onlyOut=false;
-    selected=window.KurashiLive.resolveHouseholdItemId(entity.household_item_id);
-    initializeCompare();
+    const itemId=window.KurashiLive.resolveHouseholdItemId(entity.household_item_id);
+    revealItem(items.find(i=>i.id===itemId)||{id:itemId,name,inStock:false},{keepFilters:true,offerProduct:true});
+    return;
    }
-   page=editing?editReturnPage:'compare';openSwipeId=null;render();
+   page=editReturnPage;openSwipeId=null;render();
   }).catch(err=>fieldNotice(document.getElementById('itemForm'),err.message||'保存できませんでした','name'));
   return;
  }
@@ -2922,12 +2933,13 @@ function commitItem(name){
  if(page==='edit'){
   const i=current();Object.assign(i,{name,version:i.version+1});
  }else{
-  const newId=id();selected=newId;query='';onlyOut=false;
-  items.push({id:newId,name,inStock:false,hidden:false,order:Math.max(0,...items.map(i=>i.order))+1,version:1});
-  initializeCompare();
+  const newId=id();
+  const item={id:newId,name,inStock:false,hidden:false,order:Math.max(0,...items.map(i=>i.order))+1,version:1};
+  items.push(item);
+  revealItem(item,{keepFilters:true,offerProduct:true});
+  return;
  }
- persist();page=page==='edit'?editReturnPage:'compare';openSwipeId=null;render();
- if(scrollToId){scrollNewItemIfOffscreen(scrollToId);scrollToId=null}
+ persist();page=editReturnPage;openSwipeId=null;render();
  
 }
 // 入力欄自体は再作成しない。日本語IMEの変換中もフォーカスと入力状態を維持する。
@@ -3778,6 +3790,14 @@ if(action==='blockedReceiptDiscard'&&liveMode){
 }
 
 function handleNavigationClick(action,el){
+if(action==='newItemProduct'){
+ if(page!=='list'||tab!=='items')return;
+ const itemId=window.KurashiLive?.resolveHouseholdItemId?.(el.dataset.itemId)||el.dataset.itemId;
+ if(!items.some(i=>i.id===itemId&&!i.hidden))return;
+ dismissActionSnackbar({advance:false});
+ handleListClick({dataset:{open:itemId}});
+ return;
+}
 if(action==='scrollTop'){if(!dialog&&!app.querySelector('.sheet-back')){cancelNavigationScroll();setPageScroll(0);}return;}
 if(action==='restoreItem'||action==='showExistingItem'){
  const item=items.find(i=>i.id===duplicateItemId);

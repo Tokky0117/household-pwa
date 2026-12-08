@@ -713,3 +713,21 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(other.calls.length,1,'Other errors retain existing handling');
  console.log('POST_ONLY recovery: fresh URL, unchanged operation ID, bounded retry OK');
 }
+
+// New daily-item registration returns to the list; editing preserves its origin.
+{
+ const calls=[],ctx=vm.createContext({liveMode:true,page:'add',selected:null,items:[{id:'new',name:'洗剤',inStock:false}],openSwipeId:null,editReturnPage:'compare',window:{KurashiLive:{save:async()=>({household_item_id:'local-new'}),resolveHouseholdItemId:()=> 'new'}},document:{getElementById:()=>null},fieldNotice:()=>{throw Error('save failed')},revealItem:(item,options)=>calls.push([item.id,options.keepFilters,options.offerProduct]),current:()=>({id:'new',version:1}),render:()=>calls.push('render')});
+ vm.runInContext(app.slice(app.indexOf('function commitItem('),app.indexOf('// 入力欄自体は再作成しない。')),ctx);
+ ctx.commitItem('洗剤');await Promise.resolve();await Promise.resolve();
+ assert.deepEqual(calls,[['new',true,true]]);
+ ctx.page='edit';ctx.commitItem('洗剤');await Promise.resolve();await Promise.resolve();
+ assert.equal(ctx.page,'compare');assert.equal(calls.at(-1),'render');
+ const shown=[], row={classList:{add:name=>shown.push(name)}};
+ const list=vm.createContext({duplicateItemId:null,selected:null,query:'洗剤',onlyOut:true,page:'add',openSwipeId:null,document:{querySelector:()=>row},norm:v=>v,householdMatches:(i,q)=>i.name.includes(q),persist:()=>{},render:()=>{},scrollNewItemIfOffscreen:id=>shown.push(id),enqueueActionSnackbar:o=>shown.push(o.kind)});
+ vm.runInContext(app.slice(app.indexOf('function revealItem('),app.indexOf('// A duplicate warning')),list);
+ list.revealItem({id:'new',name:'洗剤',inStock:false},{keepFilters:true,offerProduct:true});
+ assert.equal(list.page,'list');assert.equal(list.query,'洗剤');assert.equal(list.onlyOut,true);assert.deepEqual(shown,['new','just-added','new-item']);
+ list.revealItem({id:'other',name:'歯ブラシ',inStock:true},{keepFilters:true});
+ assert.equal(list.query,'');assert.equal(list.onlyOut,false);
+ console.log('New household item list reveal and product entry: OK');
+}

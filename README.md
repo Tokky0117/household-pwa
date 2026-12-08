@@ -5,7 +5,7 @@
 | 環境 | ブランチ | ソースバージョン | 状況 |
 | --- | --- | --- | --- |
 | 本番 | main | v0.99.47 | 既存本番を維持 |
-| 試作 | preview-v99-household-first | v0.99.71 | コード・現行文書整理、実機受入前 |
+| 試作 | preview-v99-household-first | v0.99.72 | 日用品追加後の一覧復帰、実機受入前 |
 
 - [本番アプリ](https://tokky0117.github.io/household-pwa/) ／ [試作アプリ](https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/)
 - **現行仕様の正本**：[CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)
