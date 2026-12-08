@@ -40,3 +40,8 @@
 - kurashiInspectSyncMigrationで現行ヘッダー、家庭、参照、操作ジャーナル、連番を診断。バックアップ・端末キュー確認を別途実施してからkurashiMigrateSyncSchemaを所有者が明示実行する。
 - 2-sync-migratingを経由し、列追加・同期管理の初期化・flush・整合確認後に2-syncへ確定。既存ID・履歴を保持。試作から本番へデータをコピーしない。
 - 移行の詳細は本番反映時の手順書・受入条件に従う。旧命名、旧スキーマ、以前の移行関数の記述はGit履歴で参照し、現行Sheetに再実行しない。
+
+## 所有者対応（2-sync-owner、試作v0.99.73）
+- 明示移行後は household_items の末尾に owner を1列追加（合計9シート79列）。shared / kazumasa / miyuu。既存空欄は論理的にsharedとして扱う。既存ID、購入履歴、操作ジャーナル、連番を保持する。
+- 所有者と正規化名称の組み合わせが日用品の一意性の単位。products.household_item_id の単一参照は維持する。
+- 移行は全端末の未反映操作・下書きを確認し、対象ブックとプロパティのバックアップ検証後、所有者がGASエディタで kurashiMigrateOwnerSchema を実行する。2-sync-owner-migrating を経て79列へ確定。同期世代を変更し全取得を強制する。既存ジャーナルは書き換えない。APIスキーマは2。owner_enabled が真のbootstrap/manifestを取得してから端末で所有者入力を有効化する。

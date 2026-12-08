@@ -859,8 +859,11 @@ assert.ok(form,'v46 item create sheet opens');
 form.querySelector('#name').value='実機動作テスト品';
 form.dispatchEvent(new h.window.Event('submit',{bubbles:true,cancelable:true}));
 await waitFor(()=>h.window.KurashiLive.state().queued===1 &&
- !!h.window.document.querySelector('[data-act="productPick"]'),
- 'new household item offers optional product registration before returning to list');
+ !!h.window.document.querySelector('[data-act="newItemProduct"]')&&
+ !![...h.window.document.querySelectorAll('.item-title')].find(x=>x.textContent==='実機動作テスト品'),
+ 'new household item stays on the list and offers optional product registration');
+h.window.document.querySelector('[data-act="newItemProduct"]').click();
+assert.ok(h.window.document.querySelector('[data-act="productPick"]'),'optional product entry opens price information');
 h.window.document.querySelector('[data-act="back"]').click();
 await waitFor(()=>h.window.KurashiLive.state().queued===1 &&
  h.window.document.querySelector('.item-title')?.textContent!==undefined,

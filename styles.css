@@ -2869,3 +2869,20 @@ html,body,.shell{overflow-anchor:none}
 .saved-product-editor .saved-product-entry-heading+.product-package-details{margin-top:6px;}
 .saved-product-editor .current-product-setting{margin-top:8px;padding-top:4px;display:flex;justify-content:center;}
 .saved-product-editor.editor-keyboard-open:not(.editor-name-keyboard) .saved-product-current{display:none;}
+
+/* Owner marker: reference palette, independent of stock state. */
+.swipe-item .itemname[data-owner]{display:grid;grid-template-columns:30px minmax(0,1fr);grid-template-rows:auto auto;align-content:center;column-gap:6px;align-items:center;}
+.itemname[data-owner] .item-owner-marker{grid-row:1 / span 2;display:flex;align-items:center;gap:5px;white-space:nowrap;font-size:13px;font-weight:700;color:var(--owner-ink);}
+.item-owner-marker::before{content:'';width:4px;height:25px;border-radius:4px;background:var(--owner-line);}
+.itemname[data-owner] .item-title,.itemname[data-owner] .list-prices{grid-column:2;min-width:0;}
+.itemname[data-owner="shared"]{--owner-line:#dedede;--owner-ink:#747474;}
+.itemname[data-owner="kazumasa"]{--owner-line:#dcb6a9;--owner-ink:#995d49;}
+.itemname[data-owner="miyuu"]{--owner-line:#c7b7df;--owner-ink:#7558a1;}
+.owner-field{border:0;padding:0;margin:12px 0;min-width:0;}
+.owner-field legend{font-size:14px;font-weight:600;margin-bottom:6px;}
+.owner-choices{display:flex;gap:6px;}
+.owner-choices label{flex:1;min-width:0;position:relative;}
+.owner-choices input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;}
+.owner-choices span{min-height:44px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:14px;}
+.owner-choices input:checked+span{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:600;}
+.owner-choices input:focus-visible+span{outline:2px solid var(--accent);}

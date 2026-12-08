@@ -42,9 +42,9 @@ function fixture(src,delta=false,rawJournal=false){
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
- const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
+ const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema,kurashiMigrateOwnerSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
  const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
+ return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),migrateOwner:()=>f.kurashiMigrateOwnerSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -438,3 +438,23 @@ console.log('Targeted historical link and status/stock projection reuse passed')
  assert.equal(f.call('bootstrap').result.data.household_items[0].in_stock,true);
 }
 console.log('Bundled lock, committed cache, stale replay and interruption passed');
+
+// Append-only owner migration with generation invalidation; no history rewrites.
+{
+ const f=fixture(api,true);f.init();
+ const prior=f.call('bootstrap').result.data,logs=JSON.stringify(f.db.change_log),journals=JSON.stringify(f.db.processed_operations);
+ const result=f.migrateOwner();assert.equal(result.status,'OWNER_MIGRATION_COMPLETE');
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync-owner');assert.equal(f.db.household_items[0].at(-1),'owner');
+ assert.equal(JSON.stringify(f.db.change_log),logs);assert.equal(JSON.stringify(f.db.processed_operations),journals);
+ assert.equal(f.call('sync.delta',{generation_id:prior.generation_id,sequence_no:prior.sequence_no}).result.data.status,'reset_required');
+ assert.equal(f.call('bootstrap').result.data.owner_enabled,true);
+ assert.equal(f.migrateOwner().status,'OWNER_MIGRATION_ALREADY_COMPLETE');
+ const a=f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-create-kazumasa-001').result;assert.equal(a.ok,true);assert.equal(a.data.entity.owner,'kazumasa');
+ const b=f.call('item.create',{name:'袋',owner:'miyuu'},'owner-create-miyuu-00001').result;assert.equal(b.ok,true);
+ assert.equal(f.call('item.create',{name:'袋',owner:'shared'},'owner-duplicate-shared-01').result.error.code,'DUPLICATE');
+ assert.equal(f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-duplicate-kazumasa-01').result.error.code,'DUPLICATE');
+ assert.equal(f.call('item.update',{household_item_id:a.data.entity.household_item_id,version:1,name:'袋',owner:'miyuu'},'owner-edit-duplicate-001').result.error.code,'DUPLICATE');
+ const edit=f.call('item.update',{household_item_id:a.data.entity.household_item_id,version:1,name:'別の袋',owner:'miyuu'},'owner-edit-miyuu-00001').result;assert.equal(edit.ok,true);assert.equal(edit.data.entity.owner,'miyuu');
+ const replay=f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-create-kazumasa-001').result;assert.equal(replay.ok,true);assert.equal(replay.data.entity.household_item_id,a.data.entity.household_item_id);
+ console.log('Owner migration, identity, versioned edit, duplicate checks and replay: OK');
+}

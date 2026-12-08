@@ -21,9 +21,7 @@ assert.match(app,/householdFirstPreview\?\[\]:makeSeed\(\)/);
 assert.match(app,/window\.location\?\.pathname\?\.includes\('\/previews\/preview-v99-household-first\/'\)/);
 assert.match(html,/<script[^>]+src="live-client\.js/);
 assert.doesNotMatch(html,/accounts\.google\.com\/gsi\/client/);
-assert.match(app,/selected=window\.KurashiLive\.resolveHouseholdItemId\(entity\.household_item_id\)/);
-assert.match(app,/selected=newId/);
-assert.match(app,/page=editing\?editReturnPage:'compare'/);
+// New-item navigation is verified through the actual submit and DOM paths below.
 assert.match(app,/const registerAction=UI.button/);
 assert.match(app,/普段の買い物で購入する商品を登録しましょう/);
 assert.match(app,/productCreateOrigin=page==='productPick'\?'productPick':'compare'/);
@@ -553,12 +551,17 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  ctx.saveItem('牛乳');assert.deepEqual(calls.pop(),['duplicate','a',false]);
  ctx.saveItem('牛乳2');assert.deepEqual(calls.pop(),['duplicate','d',true]);
  ctx.saveItem('特選牛乳');assert.equal(calls.pop(),'dialog');assert.match(ctx.dialog.message,/牛乳/);
- ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['commit','特選牛乳']);
+ ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['commit','特選牛乳','shared']);
  ctx.items.push({id:'f',name:'特選牛乳'});
  ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['duplicate','f',false]);
  ctx.page='edit';ctx.selected='e';ctx.dialog=null;
- ctx.saveItem('別物');assert.deepEqual(calls.pop(),['commit','別物']);assert.equal(ctx.dialog,null);
+ ctx.saveItem('別物');assert.deepEqual(calls.pop(),['commit','別物','shared']);assert.equal(ctx.dialog,null);
  ctx.saveItem('おいしい牛乳');assert.deepEqual(calls.pop(),['duplicate','b',false]);
+ ctx.page='add';ctx.selected=null;
+ ctx.saveItem('牛乳',false,'kazumasa');assert.deepEqual(calls.pop(),['commit','牛乳','kazumasa']);
+ ctx.items.push({id:'k',name:'牛乳',owner:'kazumasa'});
+ ctx.saveItem('牛乳',false,'kazumasa');assert.deepEqual(calls.pop(),['duplicate','k',false]);
+ ctx.saveItem('牛乳',false,'miyuu');assert.deepEqual(calls.pop(),['commit','牛乳','miyuu']);
  assert.equal(calls.length,0);
  console.log('Similar household warnings and exact-duplicate precedence: OK');
 }
@@ -716,7 +719,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
 
 // New daily-item registration returns to the list; editing preserves its origin.
 {
- const calls=[],ctx=vm.createContext({liveMode:true,page:'add',selected:null,items:[{id:'new',name:'洗剤',inStock:false}],openSwipeId:null,editReturnPage:'compare',window:{KurashiLive:{save:async()=>({household_item_id:'local-new'}),resolveHouseholdItemId:()=> 'new'}},document:{getElementById:()=>null},fieldNotice:()=>{throw Error('save failed')},revealItem:(item,options)=>calls.push([item.id,options.keepFilters,options.offerProduct]),current:()=>({id:'new',version:1}),render:()=>calls.push('render')});
+ const calls=[],ctx=vm.createContext({liveMode:true,ownerPayload:()=>({}),page:'add',selected:null,items:[{id:'new',name:'洗剤',inStock:false}],openSwipeId:null,editReturnPage:'compare',window:{KurashiLive:{save:async()=>({household_item_id:'local-new'}),resolveHouseholdItemId:()=> 'new'}},document:{getElementById:()=>null},fieldNotice:()=>{throw Error('save failed')},revealItem:(item,options)=>calls.push([item.id,options.keepFilters,options.offerProduct]),current:()=>({id:'new',version:1}),render:()=>calls.push('render')});
  vm.runInContext(app.slice(app.indexOf('function commitItem('),app.indexOf('// 入力欄自体は再作成しない。')),ctx);
  ctx.commitItem('洗剤');await Promise.resolve();await Promise.resolve();
  assert.deepEqual(calls,[['new',true,true]]);

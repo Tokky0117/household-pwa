@@ -86,6 +86,7 @@
  const state=()=>({
   loaded:!!workspace.base,cached:!!workspace.base&&!lastSync,
   householdId:workspace.base?.household_id||null,schemaVersion:workspace.base?Number(workspace.base.schema_version??1):null,
+  ...(workspace.base?.owner_enabled===true?{ownerEnabled:true}:{}),
   busy:!!refreshPromise||!!flushPromise,
   syncing:!!flushPromise,queued:workspace.queue.length,
   blocked:!!workspace.blocked,canRetry:retryableBlock(workspace.blocked),
@@ -165,7 +166,7 @@
    if(typeof i.household_item_id!=='string'||!i.household_item_id||
       i.household_id!==data.household_id||seen.has(i.household_item_id)||
       (!v2&&(!Number.isInteger(Number(i.category_id))||Number(i.category_id)<0||Number(i.category_id)>5))||
-      typeof i.name!=='string'||!positiveVersion(i.version))
+      typeof i.name!=='string'||!positiveVersion(i.version)||data.owner_enabled===true&&!['','shared','kazumasa','miyuu'].includes(i.owner))
     invalidSnapshot('household_items.rows',source);
    seen.add(i.household_item_id);
   }
@@ -390,7 +391,7 @@
    if(op.kind==='create'){
     snap.household_items.push({household_item_id:op.clientId,
       household_id:snap.household_id,
-       name:isV2(snap)?itemName(op.name,op.subName):op.name,...(!isV2(snap)?{category_id:op.category_id,sub_name:op.subName||''}:{}),in_stock:false,is_hidden:false,
+       name:isV2(snap)?itemName(op.name,op.subName):op.name,...(!isV2(snap)?{category_id:op.category_id,sub_name:op.subName||''}:{}),...(op.owner!==undefined?{owner:op.owner}:{}),in_stock:false,is_hidden:false,
       sort_order:Math.max(0,...snap.household_items
        .map(i=>Number(i.sort_order)||0))+1,version:1,deleted_at:''});
     continue;
@@ -400,7 +401,7 @@
    if(op.kind==='toggle')target.in_stock=op.stock;
    else if(op.kind==='set-stock')target.in_stock=op.stock;
    else if(op.kind==='edit'){
-    target.name=isV2(snap)?itemName(op.name,op.subName):op.name;if(!isV2(snap)){target.sub_name=op.subName??target.sub_name??'';target.category_id=op.category_id;}
+    target.name=isV2(snap)?itemName(op.name,op.subName):op.name;if(op.owner!==undefined)target.owner=op.owner;if(!isV2(snap)){target.sub_name=op.subName??target.sub_name??'';target.category_id=op.category_id;}
    }else if(op.kind==='hide')target.is_hidden=op.hidden;
    else if(op.kind==='legacy'){
     const p=op.request?.payload||{};
@@ -988,10 +989,11 @@
    return {id:operationId(),kind:'store-rename',chainId,name,previousName:store.canonical_name,retries:0};
   }
   if(action==='item.create'){
-    const name=String(payload.name||'').trim();
+    const name=String(payload.name||'').trim(),owner=payload.owner??'shared';
+    if(!['shared','kazumasa','miyuu'].includes(owner)||payload.owner!==undefined&&doc.base?.owner_enabled!==true)throw Error('所有者を確認してください');
     if(!window.KurashiInputValidation.validName(name))throw Error('日用品名を確認してください');
-    if(project(doc)?.household_items.some(i=>!i.deleted_at&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
-    return {id:operationId(),kind:'create',clientId:'local-'+uid(),name,retries:0};
+    if(project(doc)?.household_items.some(i=>!i.deleted_at&&(i.owner||'shared')===owner&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
+    return {id:operationId(),kind:'create',clientId:'local-'+uid(),name,...(payload.owner!==undefined?{owner}:{}),retries:0};
    }
   if(action!=='item.update')throw Error('UNSUPPORTED');
   const targetId=String(payload.household_item_id||'');
@@ -1004,10 +1006,11 @@
   if(Object.prototype.hasOwnProperty.call(payload,'is_hidden'))
    return {id:operationId(),kind:'hide',targetId,hidden:!!payload.is_hidden,retries:0};
   if(typeof payload.name==='string'){
-    const name=payload.name.trim();
+    const name=payload.name.trim(),owner=payload.owner??(target.owner||'shared');
+    if(!['shared','kazumasa','miyuu'].includes(owner)||payload.owner!==undefined&&doc.base?.owner_enabled!==true)throw Error('所有者を確認してください');
     if(!window.KurashiInputValidation.validName(name))throw Error('日用品名を確認してください');
-    if(project(doc)?.household_items.some(i=>!i.deleted_at&&i.household_item_id!==targetId&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
-    return {id:operationId(),kind:'edit',targetId,name,retries:0};
+    if(project(doc)?.household_items.some(i=>!i.deleted_at&&i.household_item_id!==targetId&&(i.owner||'shared')===owner&&storeNameKey(i.name)===storeNameKey(name)))throw Error('同じ日用品が登録済みです');
+    return {id:operationId(),kind:'edit',targetId,name,...(payload.owner!==undefined?{owner}:{}),retries:0};
    }
   throw Error('UNSUPPORTED');
  }
@@ -1586,7 +1589,7 @@
    return {operationId:op.id,action:'product.update',payload};
   }
   if(op.kind==='create')return {operationId:op.id,action:'item.create',
-   payload:{name:itemName(op.name,op.subName)}};
+   payload:{name:itemName(op.name,op.subName),...(op.owner!==undefined?{owner:op.owner}:{})}};
   if(op.kind==='reorder'){
    if(op.category_id!==undefined&&op.category_id!==-1)throw Error('SCHEMA_CLIENT_UPDATE_REQUIRED');
    const active=(base?.household_items||[]).filter(i=>
@@ -1610,7 +1613,7 @@
   if(op.kind==='toggle')payload.in_stock=op.stock;
   else if(op.kind==='set-stock')payload.in_stock=op.stock;
   else if(op.kind==='hide')payload.is_hidden=op.hidden;
-  else if(op.kind==='edit')payload.name=itemName(op.name,op.subName);
+  else if(op.kind==='edit'){payload.name=itemName(op.name,op.subName);if(op.owner!==undefined)payload.owner=op.owner;}
   else throw Error('UNSUPPORTED');
   return {operationId:op.id,action:'item.update',payload};
  }
@@ -2142,7 +2145,7 @@
   const snap=project();
   const itemLabel=id=>{
    const item=snap?.household_items.find(x=>x.household_item_id===id);
-   return item?(item.name+(item.sub_name?'／'+item.sub_name:'')):id||'未設定';
+   return item?(item.name+(item.sub_name?'／'+item.sub_name:'')+(item.owner?'（'+({shared:'共通',kazumasa:'かずまさ',miyuu:'みゆう'}[item.owner]||'共通')+'）':'')):id||'未設定';
   };
   const productLabel=id=>snap?.products.find(x=>x.product_id===id)?.name||id||'紐付けなし';
   const storeLabel=id=>snap?.retail_chains.find(x=>x.chain_id===id)?.canonical_name||id||'不明';
@@ -2243,7 +2246,7 @@
  }
  function itemsOf(data){
   return (data?.household_items||[]).filter(x=>!x.deleted_at).map(x=>({
-   id:x.household_item_id,name:itemName(x.name,x.sub_name),
+   id:x.household_item_id,name:itemName(x.name,x.sub_name),...(data.owner_enabled===true?{owner:x.owner||'shared'}:{}),
    inStock:toBoolean(x.in_stock),hidden:toBoolean(x.is_hidden),
    order:Number(x.sort_order)||0,version:Number(x.version)
   }));

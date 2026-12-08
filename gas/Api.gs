@@ -13,6 +13,7 @@ function kurashiSchemaVersion_(){return kurashiMigrationSchema_||String(Properti
 function kurashiSchemaForVersion_(version){
   if(String(version)==='2')return KURASHI_NEW_SCHEMA;
   if(String(version)==='2-sync')return KURASHI_SYNC_SCHEMA;
+  if(String(version)==='2-sync-owner')return KURASHI_OWNER_SCHEMA;
   kurashiFail_('SCHEMA_CUTOVER_REQUIRED','データ構造の切替中です');
 }
 function kurashiSchema_(){
@@ -607,6 +608,48 @@ function kurashiMigrateSyncSchema(){
   console.log(JSON.stringify(result));return result;
  }finally{kurashiMigrationSchema_=null;kurashiReleaseLock_(lock)}
 }
+// Owner migration is explicit; blank historical owner cells mean shared. Keep
+// all existing journal payloads, IDs, versions and sequence numbers unchanged.
+function kurashiMigrateOwnerSchema(){
+ const lock=LockService.getScriptLock();
+ if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','移行処理が混み合っています');
+ try{
+  const props=PropertiesService.getScriptProperties(),book=kurashiSyncMigrationBook_(props),version=kurashiSchemaVersion_();
+  if(!['2-sync','2-sync-owner-migrating','2-sync-owner'].includes(version)||props.getProperty(KURASHI_SYNC_FLAG_)!=='yes')kurashiSyncConflict_();
+  const sheet=book.getSheetByName('household_items'),old=KURASHI_SYNC_SCHEMA.household_items,next=KURASHI_OWNER_SCHEMA.household_items;
+  if(!sheet)kurashiSyncConflict_();
+  const cols=sheet.getLastColumn(),header=JSON.stringify(sheet.getRange(1,1,1,cols).getValues()[0]);
+  const extended=header===JSON.stringify(next);
+  if(!extended&&header!==JSON.stringify(old)||version==='2-sync'&&extended||version==='2-sync-owner'&&!extended)kurashiSyncConflict_();
+  kurashiMigrationSchema_=extended?'2-sync-owner':'2-sync';
+  for(const table of Object.keys(KURASHI_SYNC_SCHEMA))kurashiSheet_(table,book);
+  const homes=kurashiRows_('households',book);
+  if(homes.length!==1||!homes[0].value.household_id)kurashiSyncConflict_();
+  const hid=String(homes[0].value.household_id),state=kurashiSyncState_(book,hid);
+  if(!state||state.pending||!Number.isSafeInteger(state.delta_floor))kurashiSyncConflict_();
+  kurashiSyncMigrationVerifyRows_(book,hid);
+  if(version==='2-sync-owner'){
+   const result={status:'OWNER_MIGRATION_ALREADY_COMPLETE',sequence_no:state.committed_sequence,generation_id:state.generation_id};
+   console.log(JSON.stringify(result));return result;
+  }
+  props.setProperty('KURASHI_SCHEMA_VERSION','2-sync-owner-migrating');
+  if(!extended){
+   if(sheet.getMaxColumns()<next.length)sheet.insertColumnsAfter(sheet.getMaxColumns(),next.length-sheet.getMaxColumns());
+   sheet.getRange(1,next.length,1,1).setValues([['owner']]);
+  }
+  SpreadsheetApp.flush();
+  kurashiMigrationSchema_='2-sync-owner';kurashiLockedRows_=new WeakMap();kurashiSyncStateCache_=undefined;
+  for(const table of Object.keys(KURASHI_OWNER_SCHEMA))kurashiSheet_(table,book);
+  kurashiSyncMigrationVerifyRows_(book,hid);
+  if(kurashiRows_('household_items',book).some(x=>!['','shared','kazumasa','miyuu'].includes(x.value.owner)))kurashiSyncConflict_();
+  // A new generation forces every cached client to fetch the new column.
+  const updated={...state,generation_id:Utilities.getUuid(),delta_floor:state.committed_sequence};
+  kurashiSyncWriteState_(updated);
+  SpreadsheetApp.flush();props.setProperty('KURASHI_SCHEMA_VERSION','2-sync-owner');
+  const result={status:'OWNER_MIGRATION_COMPLETE',sequence_no:updated.committed_sequence,generation_id:updated.generation_id,added_columns:1};
+  console.log(JSON.stringify(result));return result;
+ }finally{kurashiMigrationSchema_=null;kurashiReleaseLock_(lock)}
+}
 function kurashiSequence_(hid,book,rows) {
   const state=kurashiSyncState_(book,hid);
   if(state)return state.committed_sequence;
@@ -661,6 +704,7 @@ function kurashiBootstrap_(user,cleanupUnused=false) {
       household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes',
       schema_version:2,
       supported_schema_versions:[2],
+      ...(schema.household_items.includes('owner')?{owner_enabled:true}:{}),
       household_items:read('household_items')
         .filter(x=>String(x.value.household_id)===hid)
         .map(x=>kurashiPublic_(x.value)),
@@ -690,8 +734,12 @@ function kurashiName_(name) {
     kurashiFail_('BAD_REQUEST','日用品名を確認してください');
   return trimmed;
 }
-function kurashiSameItemLabel_(item,name){
-  return kurashiNormalize_(item.name)===kurashiNormalize_(name);
+function kurashiOwner_(owner){
+ if(!['shared','kazumasa','miyuu'].includes(owner))kurashiFail_('BAD_REQUEST','所有者を確認してください');
+ return owner;
+}
+function kurashiSameItemLabel_(item,name,owner='shared'){
+  return (item.owner||'shared')===owner&&kurashiNormalize_(item.name)===kurashiNormalize_(name);
 }
 function kurashiSame_(a,b) {
   return kurashiSameSchemaRow_('household_items',a,b);
@@ -707,11 +755,11 @@ function kurashiSaveItem_(user,action,payload,operationId) {
   const isCreate=action==='item.create';
   const keys=Object.keys(payload).sort().join(',');
   // Legacy payload shapes are accepted only for exact completed journal replay.
-  if (isCreate && !['name','category_id,name','category_id,name,sub_name'].includes(keys))
+  if (isCreate && !['name','name,owner','category_id,name','category_id,name,sub_name'].includes(keys))
     kurashiFail_('BAD_REQUEST','登録する日用品を確認してください');
   if (!isCreate && !['household_item_id,in_stock,version',
       'household_item_id,is_hidden,version','category_id,household_item_id,name,version',
-      'category_id,household_item_id,name,sub_name,version','household_item_id,name,version'].includes(keys))
+      'category_id,household_item_id,name,sub_name,version','household_item_id,name,version','household_item_id,name,owner,version'].includes(keys))
     kurashiFail_('BAD_REQUEST','更新する日用品を確認してください');
   const hash=kurashiDigest_(action,payload), hid=user.householdId;
   const lock=LockService.getScriptLock();
@@ -732,17 +780,21 @@ function kurashiSaveItem_(user,action,payload,operationId) {
       if (plan.status==='completed') return kurashiReplay_('household_items',plan);
     } else {
       if(keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の操作を保留しました');
+      const ownerEnabled=kurashiSchema_().household_items.includes('owner');
+      if(Object.hasOwn(payload,'owner')&&!ownerEnabled)kurashiFail_('SCHEMA_CUTOVER_REQUIRED','所有者のデータ移行が必要です');
+      if(Object.hasOwn(payload,'owner'))kurashiOwner_(payload.owner);
       let entity,before=null;
       if (isCreate) {
-        const name=kurashiName_(payload.name);
+        const name=kurashiName_(payload.name),owner=payload.owner??'shared';
         if (scoped.some(x=>!x.value.deleted_at &&
-            kurashiSameItemLabel_(x.value,name)))
+            kurashiSameItemLabel_(x.value,name,owner)))
           kurashiFail_('DUPLICATE','同じ日用品が登録済みです');
         const orders=scoped
           .map(x=>Number(x.value.sort_order)||0);
         entity={
           household_item_id:'item-'+Utilities.getUuid(),household_id:hid,
           name:name,in_stock:false,
+          ...(ownerEnabled?{owner}:{}),
           sort_order:Math.max(0,...orders)+1,is_hidden:false,
           version:1,created_at:now,updated_at:now,deleted_at:''
         };
@@ -765,10 +817,11 @@ function kurashiSaveItem_(user,action,payload,operationId) {
           entity[field]=payload[field];
         } else {
           entity.name=kurashiName_(payload.name);
-
+          if(Object.hasOwn(payload,'owner'))entity.owner=payload.owner;
         }
-        if (!kurashiSameItemLabel_(record,entity.name) && scoped.some(x=>String(x.value.household_item_id)!==itemId &&
-            !x.value.deleted_at && kurashiSameItemLabel_(x.value,entity.name)))
+        const owner=entity.owner||'shared';
+        if (!kurashiSameItemLabel_(record,entity.name,owner) && scoped.some(x=>String(x.value.household_item_id)!==itemId &&
+            !x.value.deleted_at && kurashiSameItemLabel_(x.value,entity.name,owner)))
           kurashiFail_('DUPLICATE','同じ日用品が登録済みです');
         entity.version=Number(record.version)+1;
         entity.updated_at=now;
@@ -2284,6 +2337,7 @@ function kurashiSnapshotManifest_(user,cleanup=false){
   for(const table of Object.keys(KURASHI_DELTA_TABLES_))bounds[table]=kurashiSyncLastRow_(book,table);
   return {status:'snapshot_manifest',household_id:hid,generation_id:state.generation_id,
    sequence_no:kurashiSyncState_(book,hid).committed_sequence,delta_floor:state.delta_floor,bounds,schema_version:2,supported_schema_versions:[2],
+   ...(kurashiSchema_().household_items.includes('owner')?{owner_enabled:true}:{}),
    household_flat_ready:PropertiesService.getScriptProperties().getProperty('KURASHI_HOUSEHOLD_FLAT_READY')==='yes'};
  }finally{kurashiReleaseLock_(lock)}
 }
