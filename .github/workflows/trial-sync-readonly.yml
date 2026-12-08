@@ -1,0 +1,51 @@
+name: Trial read-only sync diagnostic
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths: ['.github/workflows/trial-sync-readonly.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.ref == 'refs/heads/preview-v99-household-first'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check trial snapshot and delta without writing or logging household data
+        run: |
+          node --input-type=module - <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const endpoint=readFileSync('live-client.js','utf8').match(/const ENDPOINT='([^']+)'/)?.[1];
+          if(endpoint!=='https://script.google.com/macros/s/AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ/exec')throw Error('TRIAL_ENDPOINT_GUARD');
+          async function call(action,payload={},fields={}){
+            const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,payload,client_schema_version:2,schema_version:2,...fields}),signal:AbortSignal.timeout(35000)});
+            let result;try{result=await response.json()}catch{throw Error('INVALID_JSON '+action+' HTTP '+response.status)}
+            console.log(JSON.stringify({action,table:payload.table,ok:result.ok===true,code:result.error?.code,status:result.data?.status,sequence_no:result.data?.sequence_no,owner_enabled:result.data?.owner_enabled,bulk_enabled:result.data?.bulk_enabled,entry_count:result.data?.entries?.length}));
+            if(!result.ok)throw Error(action+' '+String(result.error?.code||'UNKNOWN'));
+            return result.data;
+          }
+          const raw=await call('bootstrap');
+          const manifest=await call('bootstrap',{}, {snapshot_protocol:1});
+          if(manifest.status!=='snapshot_manifest')throw Error('EXPECTED_MANIFEST');
+          const cursor={generation_id:manifest.generation_id,sequence_no:manifest.sequence_no};
+          if(!manifest.owner_enabled)throw Error('OWNER_CAPABILITY_MISSING');
+          const rows={};
+          for(const [table,end] of Object.entries(manifest.bounds)){
+            rows[table]=[];
+            for(let pos=2;pos<=end;){
+              const page=await call('sync.snapshot.page',{...cursor,table,next_row:pos,end_row:end});
+              if(page.status!=='snapshot_page'||page.offset!==pos||page.next_offset<=pos)throw Error('PAGE_INVALID '+table);
+              rows[table].push(...page.entries);pos=page.next_offset;
+            }
+          }
+          const client=readFileSync('live-client.js','utf8');
+          const code=client.slice(client.indexOf(' function invalidSnapshot('),client.indexOf(' function upgradeV46Snapshot('));
+          const validate=new Function('const positiveVersion=v=>Number.isInteger(Number(v))&&Number(v)>=1;const isV2=b=>Number(b.schema_version)===2;const canonicalPurchaseDate=v=>v;'+code+';return validateSnapshot;')();
+          const assemble=new Function('validateSnapshot',client.slice(client.indexOf(' function assembleSnapshot('),client.indexOf(' async function fullSnapshot('))+';return assembleSnapshot;')(validate);
+          validate(raw,'server');assemble(manifest,rows);
+          await call('sync.delta',cursor);
+          await call('sync.delta',{generation_id:'diagnostic-old-generation',sequence_no:0});
+          console.log('TRIAL_OWNER_SNAPSHOT_DIAGNOSTIC_OK');
+          NODE
