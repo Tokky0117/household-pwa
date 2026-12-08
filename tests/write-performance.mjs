@@ -470,6 +470,9 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   const stale={...payload,items:payload.items.map((x,i)=>i?x:{...x,version:x.version+1})};
   assert.equal(f.call('record.products.bulk',stale,'bulk-stale-command-00001').result.ok,false);
   assert.equal(f.db.products.length,2);
+  f.fail('record_items');
+  assert.equal(f.call('record.products.bulk',payload,'bulk-save-command-000001').result.ok,false);
+  assert.equal(f.call('sync.recover').result.ok,true);
   const done=f.call('record.products.bulk',payload,'bulk-save-command-000001').result;
   assert.equal(done.ok,true,JSON.stringify(done));
   assert.equal(done.data.sequence_no,2);
