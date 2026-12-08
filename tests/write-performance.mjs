@@ -651,7 +651,21 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   const newRecord=await live.saveRecord({chain_id:'__new__',chain_name:'追加店舗',record_type:'receipt',record_date:'2026-12-04',manual_products:true,items:['新規手入力A','新規手入力B','新規手入力A'].map(product_name=>({product_name,quantity:1,line_total_tax_included:100}))});
   assert.ok(newRecord?.record_id.startsWith('local-'));
   await wait(()=>loseAction===null&&!live.state().busy,'compound record commit with lost response');
-  assert.equal(live.state().queued,1);
+  assert.equal(live.state().queued,1);assert.equal(live.state().blocked,false);
+  // Simulate the previous release's erroneous self-reference hold. Startup
+  // must clear only that hold and replay the exact persisted request.
+  await new Promise((resolve,reject)=>{
+   const req=db.open('kurashi-stock-operations-v1',1);
+   req.onerror=()=>reject(req.error);req.onsuccess=()=>{
+    const conn=req.result,tx=conn.transaction('workspace','readwrite'),store=tx.objectStore('workspace'),read=store.get('primary');
+    read.onsuccess=()=>{
+     const ws=read.result,head=ws.queue[0];
+     ws.blocked={id:head.id,reason:'PRODUCT_REFERENCE',productId:head.newProducts[0].clientId,message:'old self-reference hold'};
+     store.put(ws,'primary');
+    };
+    tx.oncomplete=()=>{conn.close();resolve()};tx.onerror=()=>reject(tx.error);
+   };
+  });
   const localRecordId=newRecord.record_id;
   phone.window.close();phone=open();live=phone.window.KurashiLive;
   await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound record replay');
@@ -667,7 +681,7 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   const product=await live.registerReceiptItemProduct(seed.items[0].record_item_id,'明細から登録する商品');
   assert.ok(product.product_id.startsWith('local-'));
   await wait(()=>loseAction===null&&!live.state().busy,'compound product commit with lost response');
-  assert.equal(live.state().queued,1);
+  assert.equal(live.state().queued,1);assert.equal(live.state().blocked,false);
   phone.window.close();phone=open();live=phone.window.KurashiLive;
   await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound product replay');
   const writes=sent.filter(x=>x.action==='record.product.register');

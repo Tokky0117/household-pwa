@@ -668,6 +668,11 @@
   if(bootPromise)return bootPromise;
   bootPromise=(async()=>{
    await modify(ws=>{
+    // Repair the v0.99.79 false hold only for a self-contained, already
+    // serialized compound request. Do not modify its ID, payload or queue.
+    const first=ws.queue[0];
+    if(first?.kind==='record-create'&&first.newProducts&&first.request?.action==='record.create.compound'&&
+       ws.blocked?.id===first.id&&ws.blocked.reason==='PRODUCT_REFERENCE'&&first.newProducts.some(p=>p.clientId===ws.blocked.productId))ws.blocked=null;
     if(!ws.base){
      try{
       const cached=householdFlatPreview?null:localStorage.getItem(OLD_SNAPSHOT);
@@ -1916,6 +1921,10 @@
  // rejected, or to a formerly confirmed product deleted on another device.
  // Do not spin retry timers for these; keep the complete queue in IndexedDB.
  function missingProductIssue(op,base,e){
+  // Compound commands intentionally refer to products created by their own
+  // immutable request. Their definitive rejections are handled separately;
+  // a lost response must never be converted to a missing-product hold.
+  if(op.kind==='record-product-register'||op.kind==='record-create'&&op.newProducts)return null;
   const message=String(e?.message||'');
   if(op.kind==='product-create'){
    if(['DUPLICATE','NOT_FOUND'].includes(e?.code))
