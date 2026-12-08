@@ -43,7 +43,7 @@ function fixture(src,delta=false,rawJournal=false){
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
  const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema,kurashiMigrateOwnerSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
- const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
+ const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol,compact_snapshot)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,compact_snapshot,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
  return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),migrateOwner:()=>f.kurashiMigrateOwnerSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
@@ -483,4 +483,26 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   assert.equal(d.changes.products.length,1);assert.equal(d.changes.record_items.length,3);
   assert.equal(f.call('record.products.bulk',payload,'bulk-save-command-000001').result.ok,true);
   assert.equal(f.db.products.length,3);
+ }
+
+ // Small snapshots complete in one response, including an owner generation
+ // reset; large row counts and large UTF-8 responses preserve paged sync.
+ {
+  const f=fixture(api,true);f.init();f.migrateOwner();
+  const normal=f.call('bootstrap').result.data;
+  const compact=f.call('bootstrap',{},undefined,undefined,1,true);
+  assert.equal(compact.result.ok,true);assert.deepEqual(compact.result.data,normal);
+  assert.equal(compact.result.data.owner_enabled,true);assert.equal(compact.count.tryLock,1);
+  const before=JSON.stringify(f.db);assert.equal(f.call('bootstrap',{},undefined,undefined,1,true).result.ok,true);assert.equal(JSON.stringify(f.db),before);
+  const original=f.db.products[1].slice();
+  const name=f.db.products[0].indexOf('name');
+  f.db.products[1][name]='あ'.repeat(300000);
+  const oversized=f.call('bootstrap',{},undefined,undefined,1,true).result;
+  assert.equal(oversized.ok,true);assert.equal(oversized.data.status,'snapshot_manifest');
+  f.db.products[1]=original;
+  for(let i=0;i<1001;i++)f.db.products.push(original.slice());
+  const large=f.call('bootstrap',{},undefined,undefined,1,true);
+  assert.equal(large.result.ok,true);assert.equal(large.result.data.status,'snapshot_manifest');
+  assert.equal(large.count['rows.products']??0,0);
+  console.log('Compact owner snapshot, bounded fallback and unchanged rows: OK');
  }

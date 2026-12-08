@@ -684,6 +684,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
     calls.push({url,method:options.method,cache:options.cache,body:options.body});
     const result=responses.shift();
     if(!result)throw Error('unexpected extra retry');
+    if(result.transportError)throw Error(result.transportError);
     return {ok:true,text:async()=>JSON.stringify(result)};
    }});
   vm.runInContext(code,ctx);
@@ -714,7 +715,15 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const other=await transport([{ok:false,error:{code:'BAD_REQUEST',message:'invalid'}}]);
  await assert.rejects(other.result,e=>e.code==='BAD_REQUEST');
  assert.equal(other.calls.length,1,'Other errors retain existing handling');
- console.log('POST_ONLY recovery: fresh URL, unchanged operation ID, bounded retry OK');
+ const network=await transport([{transportError:'Load failed'},success],'sync.snapshot.page',{table:'household_items'});
+ assert.equal((await network.result).status,'ready');assert.equal(network.calls.length,2);
+ assert.equal(network.calls[0].body,network.calls[1].body);
+ const repeated=await transport([{transportError:'Load failed'},{transportError:'Load failed'}],'sync.delta',{});
+ await assert.rejects(repeated.result,/Load failed/);assert.equal(repeated.calls.length,2);
+ const uncertain=await transport([{transportError:'Load failed'}],'item.update',{name:'test'},'op-network-uncertain');
+ await assert.rejects(uncertain.result,/Load failed/);assert.equal(uncertain.calls.length,1,'Uncertain writes use durable retry path, not read retry');
+ assert.equal(JSON.parse(read.calls[0].body).compact_snapshot,true);
+ console.log('POST_ONLY and read transport recovery: fresh URL, unchanged operation ID, bounded retry OK');
 }
 
 // New daily-item registration returns to the list; editing preserves its origin.
