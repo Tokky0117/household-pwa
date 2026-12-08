@@ -551,3 +551,18 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   const temporary={base,queue:[stock('a'),stock('local-1'),stock('b')]};compact(temporary);assert.equal(temporary.queue.length,3);
   console.log('Stock queue compaction: immutable head, order barrier and compatibility OK');
  }
+
+ // Positive reference evidence from committed rows is reusable. Removed or
+ // absent references must still be searched by the normal cleanup logic.
+ {
+  const f=fixture(api,true);f.init();
+  const p=f.call('product.create',{name:'未設定商品',household_item_id:null,package_quantity:null,package_unit:null},'cleanup-ref-new-product-01').result.data.entity;
+  const before=f.db.products.find(r=>r[0]===p.product_id);
+  const col=f.db.products[0].indexOf('cleanup_after');assert.ok(before[col]);
+  const record=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[{raw_name:'',linked_product_id:p.product_id,quantity:1,line_total_tax_included:100}]},'cleanup-ref-record-000001');
+  assert.equal(record.result.ok,true,JSON.stringify(record.result));assert.equal(f.db.products.find(r=>r[0]===p.product_id)[col],'');
+  assert.equal(record.count['rows.receipt_name_mappings']??0,0);
+  const del=f.call('record.delete',{record_id:record.result.data.record.record_id,version:1},'cleanup-ref-delete-000001');
+  assert.equal(del.result.ok,true);assert.ok(f.db.products.find(r=>r[0]===p.product_id)[col]);
+  console.log('Cleanup: confirmed reference reuse and deletion recheck OK');
+ }

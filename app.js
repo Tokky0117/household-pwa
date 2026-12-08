@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.77';
+const APP_VERSION='0.99.78';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -107,17 +107,17 @@ const periodStart=(periodValue,today=new Date())=>{
  const d=new Date(first.getFullYear(),first.getMonth(),Math.min(today.getDate(),lastDay));
  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 };
-function priceCandidates(records,details,periodValue,today=new Date()){
- const start=periodStart(periodValue,today);
- return recordJoin(records,details).filter(r=>
-  !r.deleted_at&&!r.record.deleted_at &&
+function validPriceHistoryRow(r){
+ return !r.deleted_at&&!r.record.deleted_at &&
   ['receipt','price_tag'].includes(r.record.record_type) &&
   !!r.linked_product_id && !!r.record.chain_id &&
   typeof r.line_total_tax_included==='number'&&Number.isFinite(r.line_total_tax_included)&&r.line_total_tax_included>=0 &&
   typeof r.quantity==='number'&&Number.isFinite(r.quantity)&&r.quantity>0 &&
-  /^\d{4}-\d{2}-\d{2}$/.test(r.record.record_date)&&
-  r.record.record_date>=start && r.record.record_date<=daysFromDate(today)
- );
+  /^\d{4}-\d{2}-\d{2}$/.test(r.record.record_date);
+}
+function priceCandidates(records,details,periodValue,today=new Date()){
+ const start=periodStart(periodValue,today),end=daysFromDate(today);
+ return recordJoin(records,details).filter(r=>validPriceHistoryRow(r)&&r.record.record_date>=start&&r.record.record_date<=end);
 }
 const daysFromDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 // Local display preference; never a shared household write.
@@ -125,17 +125,30 @@ const validPricePeriod=value=>['3m','1y','3y'].includes(value)?value:'1y';
 const pricePeriodKey=itemId=>'kurashi-price-period:'+String(window.KurashiLive?.state().householdId||'preview')+':'+itemId;
 function savedPricePeriod(itemId){try{return validPricePeriod(localStorage.getItem(pricePeriodKey(itemId)));}catch{return '1y';}}
 function savePricePeriod(itemId,value){if(!itemId)return;try{localStorage.setItem(pricePeriodKey(itemId),validPricePeriod(value));}catch{}}
-let priceHistorySignature=null;
+let priceHistoryGroups=null;
 let liveCatalogueSignature=null,livePriceDisplaySignature=null,liveInventoryPriceDirty=true;
 let liveSourceTables=null;
 const pricePeriodCache=new Map();
 function refreshPriceHistoryCache(records,details){
- const signature=JSON.stringify([
-  records.map(r=>[r.record_id,r.record_type,r.chain_id,r.record_date,!!r.deleted_at]),
-  details.map(r=>[r.record_item_id,r.record_id,r.linked_product_id,r.quantity,r.line_total_tax_included,!!r.deleted_at])
- ]);
- if(signature===priceHistorySignature)return false;
- priceHistorySignature=signature;pricePeriodCache.clear();return true;
+ // Group once, and invalidate only products whose price evidence changed.
+ // Ignore candidate names, stock, alias metadata and other non-price fields.
+ const grouped=new Map();
+ for(const row of recordJoin(records,details)){
+  if(!validPriceHistoryRow(row))continue;
+  const id=row.linked_product_id;
+  if(!grouped.has(id))grouped.set(id,{rows:[],signature:''});
+  grouped.get(id).rows.push(row);
+ }
+ const prior=priceHistoryGroups,changed=new Set(prior?.keys()||[]);
+ for(const [id,group] of grouped){
+  group.signature=JSON.stringify(group.rows.map(r=>[r.record_item_id,r.record_id,r.record.chain_id,r.record.record_type,r.record.record_date,r.quantity,r.line_total_tax_included]));
+  if(prior?.get(id)?.signature===group.signature){
+   grouped.set(id,prior.get(id));changed.delete(id);
+  }else changed.add(id);
+ }
+ priceHistoryGroups=grouped;
+ for(const cache of pricePeriodCache.values())for(const id of changed)cache.delete(id);
+ return !prior||changed.size>0;
 }
 function chainMinima(productId,periodValue,records=allPreviewRecords(),details=allPreviewItems(),today=new Date()){
  const shared=liveMode&&records===liveRecords.records&&details===liveRecords.record_items;
@@ -145,15 +158,15 @@ function chainMinima(productId,periodValue,records=allPreviewRecords(),details=a
   if(!cache){
    if(pricePeriodCache.size>=6)pricePeriodCache.clear();
    cache=new Map();
-   const grouped=new Map();
-   for(const row of priceCandidates(records,details,periodValue,today)){
-    if(!grouped.has(row.linked_product_id))grouped.set(row.linked_product_id,[]);
-    grouped.get(row.linked_product_id).push(row);
-   }
-   for(const [id,rows] of grouped)cache.set(id,chainMinimaFromRows(rows));
    pricePeriodCache.set(key,cache);
   }
-  return cache.get(productId)||[];
+  if(!priceHistoryGroups)refreshPriceHistoryCache(records,details);
+  if(!cache.has(productId)){
+   const start=periodStart(periodValue,today),end=daysFromDate(today);
+   const rows=priceHistoryGroups.get(productId)?.rows||[];
+   cache.set(productId,chainMinimaFromRows(rows.filter(r=>r.record.record_date>=start&&r.record.record_date<=end)));
+  }
+  return cache.get(productId);
  }
  return chainMinimaFromRows(priceCandidates(records,details,periodValue,today).filter(r=>r.linked_product_id===productId));
 }

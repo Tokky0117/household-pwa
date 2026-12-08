@@ -765,3 +765,24 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack,null);
   console.log('Common snackbar: user scroll dismissal, auto scroll and stale gesture protection OK');
  }
+
+ // Per-product cache: changing one purchase preserves the other product's
+ // computed minima, while re-linking or deleting rows invalidates both sides.
+ {
+  const code=app.slice(app.indexOf('const recordJoin='),app.indexOf('function chainMinimaFromRows('));
+  const end=app.indexOf('\n}',app.indexOf('function chainMinimaFromRows('))+2;
+  const core=app.slice(app.indexOf('function chainMinimaFromRows('),end);
+  const ctx=vm.createContext({liveMode:true,liveRecords:{records:[],record_items:[]},allPreviewRecords:()=>ctx.liveRecords.records,allPreviewItems:()=>ctx.liveRecords.record_items,window:{},localStorage:{}});
+  vm.runInContext(code+core,ctx);
+  const records=[{record_id:'r',record_type:'receipt',record_date:'2026-12-01',chain_id:'c'}];
+  const rows=[{record_item_id:'a',record_id:'r',linked_product_id:'p',quantity:1,line_total_tax_included:100},{record_item_id:'b',record_id:'r',linked_product_id:'q',quantity:1,line_total_tax_included:200}];
+  const today=new Date('2026-12-08T12:00:00');
+  const update=details=>{ctx.liveRecords={records,record_items:details};return ctx.refreshPriceHistoryCache(records,details)};
+  const min=id=>ctx.chainMinima(id,'1y',records,ctx.liveRecords.record_items,today);
+  update(rows);const p=min('p'),q=min('q');assert.equal(p[0].price,100);assert.equal(q[0].price,200);
+  assert.equal(update(rows.map(r=>({...r,product_name_candidate:'ignored'}))),false);assert.equal(min('p'),p);
+  assert.equal(update([{...rows[0],line_total_tax_included:150},rows[1]]),true);assert.equal(min('p')[0].price,150);assert.equal(min('q'),q);
+  update([{...rows[0],linked_product_id:'q'},rows[1]]);assert.equal(min('p').length,0);assert.equal(min('q')[0].price,100);
+  update([]);assert.equal(min('q').length,0);
+  console.log('Per-product price history cache: unaffected minima retained, relink and deletion invalidation OK');
+ }

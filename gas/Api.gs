@@ -2591,19 +2591,30 @@ function kurashiCleanupApplyMetadata_(book,hid,rows,referenced){
   if(String(p.cleanup_after||'')!==next)kurashiCleanupWrite_(book,entry,next);
  }
 }
+// The journal's after-images have already been validated and written under
+// the lock. Only a positive reference can be reused; absence is never inferred.
+function kurashiCleanupKnownReferences_(plan){
+ const used=new Set(),add=id=>{if(typeof id==='string'&&id)used.add(id)};
+ const alias=r=>add(r?.auto_match_product_id),line=r=>{if(r&&!r.deleted_at)add(r.linked_product_id)};
+ if(['alias.upsert','alias.link'].includes(plan.action))alias(plan.entity);
+ else if(plan.action==='record.item.link')line(plan.entity);
+ else if(plan.action==='record.products.bulk')for(const r of plan.items||[])line(r);
+ else if(['record.create','record.update','record.delete'].includes(plan.action)){
+  if(plan.record&&!plan.record.deleted_at)for(const r of plan.items||[])line(r);
+  for(const r of plan.aliases||[])alias(r);
+  for(const c of plan.aliasUpdates||[])alias(c.after);
+ }
+ return used;
+}
 function kurashiTrackCleanup_(book,hid,plan){
  const ids=kurashiCleanupCandidateIds_(plan);
  if(!ids.size)return;
- const schema=kurashiSchema_(),sheet=kurashiSheet_('products',book,schema),n=sheet.getLastRow()-1;
- if(n<=0)return;
- const col=sheet.getRange(2,1,n,1),positions=[];
- if(ids.size<=8){
-  for(const id of ids)for(const hit of col.createTextFinder(id).matchEntireCell(true).matchCase(true).findAll())positions.push(hit.getRow());
- }else col.getValues().forEach((v,i)=>{if(ids.has(String(v[0])))positions.push(i+2)});
- const rows=positions.map(row=>kurashiSyncReadRow_(book,'products',row)),seen=new Set();
+ const rows=kurashiFindWriteRows_(book,'products','product_id',[...ids]),seen=new Set();
  for(const {value:p} of rows){if(seen.has(String(p.product_id)))kurashiSyncConflict_();seen.add(String(p.product_id))}
- const active=new Set(rows.filter(x=>!x.value.deleted_at&&!x.value.household_item_id).map(x=>String(x.value.product_id)));
- kurashiCleanupApplyMetadata_(book,hid,rows,kurashiCleanupReferenced_(book,hid,active));
+ const known=kurashiCleanupKnownReferences_(plan);
+ const active=new Set(rows.filter(x=>!x.value.deleted_at&&!x.value.household_item_id&&!known.has(String(x.value.product_id))).map(x=>String(x.value.product_id)));
+ for(const id of kurashiCleanupReferenced_(book,hid,active))known.add(id);
+ kurashiCleanupApplyMetadata_(book,hid,rows,known);
 }
 function kurashiSeedCleanup_(book,hid){
  const products=kurashiRows_('products',book).filter(x=>String(x.value.household_id)===hid);
