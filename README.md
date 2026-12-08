@@ -5,7 +5,7 @@
 | 環境 | ブランチ | ソースバージョン | 状況 |
 | --- | --- | --- | --- |
 | 本番 | main | v0.99.47 | 既存本番を維持 |
-| 試作 | preview-v99-household-first | v0.99.78 | 参照判定・価格集計効率化（実機受入前） |
+| 試作 | preview-v99-household-first | v0.99.79 | 商品・明細登録の一括確定（実機受入前） |
 
 - [本番アプリ](https://tokky0117.github.io/household-pwa/) ／ [試作アプリ](https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/)
 - **現行仕様の正本**：[CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)

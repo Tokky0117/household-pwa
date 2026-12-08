@@ -566,3 +566,54 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   assert.equal(del.result.ok,true);assert.ok(f.db.products.find(r=>r[0]===p.product_id)[col]);
   console.log('Cleanup: confirmed reference reuse and deletion recheck OK');
  }
+
+ // Compound manual receipt: new chain, two new products and receipt rows
+ // commit once. Recover partial writes before accepting another command.
+ {
+  const f=fixture(api,true);f.init();
+  const cursor=f.call('bootstrap').result.data;
+  assert.equal(cursor.compound_enabled,true);
+  const p=(key,name)=>({key,name,household_item_id:null,package_quantity:null,package_unit:null});
+  const payload={chain_id:'local-shop',new_chain:{key:'local-shop',name:'新店舗'},new_products:[p('local-a','新商品A'),p('local-b','新商品B')],record_type:'receipt',record_date:'2026-12-04',items:['local-a','local-b','local-a'].map(linked_product_id=>({raw_name:'',linked_product_id,quantity:1,line_total_tax_included:100}))};
+  const id='compound-manual-receipt-001',c={generation_id:cursor.generation_id,sequence_no:cursor.sequence_no};
+  const invalid={...payload,items:[...payload.items,{...payload.items[0],quantity:0}]};
+  assert.equal(f.call('record.create.compound',invalid,'compound-invalid-record-001').result.ok,false);
+  assert.equal(f.db.products.length,2);assert.equal(f.db.retail_chains.length,2);
+  f.fail('record_items');
+  assert.equal(f.call('record.create.compound',payload,id,c).result.ok,false);
+  assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_REQUIRED');
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const done=f.call('record.create.compound',payload,id,c).result;
+  assert.equal(done.ok,true,JSON.stringify(done));
+  assert.equal(done.data.sequence_no,c.sequence_no+1);
+  assert.equal(done.data.new_products.length,2);assert.equal(done.data.items.length,3);
+  assert.equal(done.data.items[0].linked_product_id,done.data.items[2].linked_product_id);
+  assert.equal(done.data.record.chain_id,done.data.new_chain.entity.chain_id);
+  assert.equal(done.data.sync.changes.products.length,2);assert.equal(done.data.sync.changes.retail_chains.length,1);
+  assert.equal(f.db.products.length,4);assert.equal(f.db.records.length,2);
+  assert.equal(f.call('record.create.compound',payload,id).result.ok,true);
+  assert.equal(f.db.records.length,2);
+  console.log('Compound manual record: atomic journal, validation, new store/product IDs, recovery and delta OK');
+ }
+ {
+  const f=fixture(api,true);f.init();
+  const receipt=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[1,2].map(()=>({raw_name:'未登録の読み取り名',linked_product_id:null,quantity:1,line_total_tax_included:100}))},'compound-register-seed-0001').result.data;
+  const cursor=f.call('bootstrap').result.data,c={generation_id:cursor.generation_id,sequence_no:cursor.sequence_no};
+  const payload={record_id:receipt.record.record_id,source_item_id:receipt.items[0].record_item_id,product:{key:'local-single',name:'登録する商品',household_item_id:null,package_quantity:null,package_unit:null},items:receipt.items.map(x=>({record_item_id:x.record_item_id,version:x.version})),alias:{receipt_name_id:receipt.aliases[0].receipt_name_id,version:receipt.aliases[0].version}};
+  const invalid={...payload,items:payload.items.slice(0,1)};
+  assert.equal(f.call('record.product.register',invalid,'compound-register-stale-001').result.error.code,'VERSION_CONFLICT');
+  assert.equal(f.db.products.length,2);
+  const id='compound-register-product-001';
+  f.fail('receipt_name_mappings');
+  assert.equal(f.call('record.product.register',payload,id,c).result.ok,false);
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const done=f.call('record.product.register',payload,id,c).result;
+  assert.equal(done.ok,true,JSON.stringify(done));assert.equal(done.data.sequence_no,c.sequence_no+1);
+  const productId=done.data.new_products[0].entity.product_id;
+  assert.ok(done.data.items.every(x=>x.linked_product_id===productId));
+  assert.equal(done.data.aliases[0].auto_match_product_id,productId);
+  assert.equal(done.data.sync.changes.record_items.length,2);assert.equal(done.data.sync.changes.receipt_name_mappings.length,1);
+  assert.equal(f.call('record.product.register',payload,id).result.ok,true);
+  assert.equal(f.db.products.length,3);
+  console.log('Compound receipt product: sibling rows, alias learning, partial recovery and replay OK');
+ }
