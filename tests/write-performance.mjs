@@ -458,3 +458,26 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
  const replay=f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-create-kazumasa-001').result;assert.equal(replay.ok,true);assert.equal(replay.data.entity.household_item_id,a.data.entity.household_item_id);
  console.log('Owner migration, identity, versioned edit, duplicate checks and replay: OK');
 }
+
+ // One journaled bulk command creates a new master once, links every line,
+ // rejects a stale candidate before writing, and recovers interrupted writes.
+ {
+  const f=fixture(api,true),g=f.init().generation_id;
+  const item=(name,kind)=>({raw_name:name,linked_product_id:null,quantity:1,line_total_tax_included:100,product_name_candidate:name,candidate_match_type:kind});
+  const saved=f.call('record.create',{chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[item('新しい商品','new'),item('新しい商品','new'),item('商品','existing')]},'bulk-seed-receipt-00001').result;
+  assert.equal(saved.ok,true,JSON.stringify(saved));
+  const payload={record_id:saved.data.record.record_id,products:[{key:'local-bulk-new',name:'新しい商品',package_quantity:null,package_unit:null}],items:saved.data.items.map((x,i)=>({record_item_id:x.record_item_id,version:Number(x.version),product_ref:i===2?'p':'local-bulk-new',candidate_name:x.product_name_candidate,candidate_kind:x.candidate_match_type,candidate_quantity:String(x.package_quantity_candidate??''),candidate_unit:String(x.package_unit_candidate??'')}))};
+  const stale={...payload,items:payload.items.map((x,i)=>i?x:{...x,version:x.version+1})};
+  assert.equal(f.call('record.products.bulk',stale,'bulk-stale-command-00001').result.ok,false);
+  assert.equal(f.db.products.length,2);
+  const done=f.call('record.products.bulk',payload,'bulk-save-command-000001').result;
+  assert.equal(done.ok,true,JSON.stringify(done));
+  assert.equal(done.data.sequence_no,2);
+  assert.equal(done.data.new_products.length,1);
+  assert.equal(done.data.items[0].linked_product_id,done.data.items[1].linked_product_id);
+  assert.equal(done.data.items[2].linked_product_id,'p');
+  const d=f.call('sync.delta',{generation_id:g,sequence_no:1}).result.data;
+  assert.equal(d.changes.products.length,1);assert.equal(d.changes.record_items.length,3);
+  assert.equal(f.call('record.products.bulk',payload,'bulk-save-command-000001').result.ok,true);
+  assert.equal(f.db.products.length,3);
+ }

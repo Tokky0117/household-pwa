@@ -328,6 +328,12 @@
     }));
     continue;
    }
+   if(op.kind==='record-products-bulk'){
+    for(const p of op.products)snap.products.push({product_id:p.key,household_id:snap.household_id,household_item_id:'',name:p.name,package_quantity:p.quantity??'',package_unit:p.unit??'',household_item_order:'',version:1,deleted_at:''});
+    for(const e of op.entries){const line=snap.record_items.find(x=>x.record_item_id===e.targetId&&!x.deleted_at);
+     if(line){line.linked_product_id=e.productRef;line.product_name_candidate='';line.candidate_match_type='';line.package_quantity_candidate='';line.package_unit_candidate='';line.version=Number(line.version)+1;}}
+    continue;
+   }
    if(op.kind==='record-item-link'){
     const line=snap.record_items.find(x=>x.record_item_id===op.targetId&&!x.deleted_at);
     if(line){line.linked_product_id=op.productId||'';
@@ -773,7 +779,7 @@
      !Array.isArray(replace)||replace.some(id=>typeof id!=='string'||!id)||
      new Set(replace).size!==replace.length||
      [...Object.keys(changes),...Object.keys(deleted)].some(t=>!Object.hasOwn(deltaTables,t)))bad();
-  const parents=new Set(replace),next={...base,sequence_no:delta.sequence_no};
+  const parents=new Set(replace),next={...base,sequence_no:delta.sequence_no,...(delta.bulk_enabled===true?{bulk_enabled:true}:{})};
   for(const [table,key] of Object.entries(deltaTables)){
    const incoming=changes[table]??[],removed=deleted[table]??[];
    if(!Array.isArray(incoming)||!Array.isArray(removed)||
@@ -792,7 +798,7 @@
   }
   if(delta.sequence_no===cursor.sequence_no){
    if(parents.size||Object.keys(changes).length||Object.keys(deleted).length)bad();
-   return base;
+   return next.bulk_enabled!==base.bulk_enabled?next:base;
   }
   // validateSnapshot normalizes dates in place; use copied record rows so
   // a rejected response cannot mutate the confirmed cache.
@@ -898,7 +904,10 @@
  function installConfirmed(ws,prior,next){
   if(ws.base&&ws.base.household_id!==next.household_id)throw Error('HOUSEHOLD_CHANGED');
   const now=syncCursor(ws.base),expected=syncCursor(prior),target=syncCursor(next);
-  if(now&&target&&now.generation_id===target.generation_id&&now.sequence_no>=target.sequence_no)return;
+  if(now&&target&&now.generation_id===target.generation_id&&now.sequence_no>=target.sequence_no){
+   if(next.bulk_enabled===true&&ws.base.bulk_enabled!==true)ws.base={...ws.base,bulk_enabled:true};
+   return;
+  }
   if(!sameCursor(now,expected))throw Error('QUEUE_CHANGED');
   ws.base=next;
  }
@@ -1338,6 +1347,31 @@
       plan.some((line,i)=>line.record_item_id!==expected[i]))
     throw Error('候補が変更されました。内容を確認し直してください');
    const names=new Map();
+   // Only a confirmed receipt and confirmed external product IDs are eligible.
+   // Existing pending local-ID dependencies retain the compatible serial path.
+   const recordId=doc.recordIdMap?.[receiptId]||receiptId;
+   const eligible=doc.base.bulk_enabled===true&&syncCursor(doc.base)&&plan.length<=100&&
+    doc.base.records.some(r=>r.record_id===recordId&&!r.deleted_at)&&
+    plan.every(row=>doc.base.record_items.some(i=>i.record_item_id===row.record_item_id&&!i.deleted_at)&&
+     (!row.product_id||doc.base.products.some(p=>p.product_id===row.product_id&&!p.deleted_at)));
+   if(eligible){
+    const snap=project(doc),products=[],entries=[];
+    for(const row of plan){
+     let productRef=row.product_id;
+     if(!productRef){
+      const key=receiptProductKey(row.proposed_name);
+      if(!names.has(key)){
+       const fields=productFields({name:row.proposed_name,package_quantity:row.package_quantity,package_unit:row.package_unit});
+       const ref='local-'+uid();names.set(key,ref);products.push({key:ref,...fields});
+      }
+      productRef=names.get(key);
+     }
+     const line=snap.record_items.find(i=>i.record_item_id===row.record_item_id);
+     entries.push({targetId:line.record_item_id,productRef,version:Number(line.version),name:String(line.product_name_candidate||''),kind:line.candidate_match_type,qty:String(line.package_quantity_candidate??''),unit:String(line.package_unit_candidate??'')});
+    }
+    doc.queue.push({id:operationId(),kind:'record-products-bulk',recordId,products,entries,retries:0});
+    selected=plan;return doc;
+   }
    for(const row of plan){
     let productId=row.product_id;
     if(!productId){
@@ -1479,6 +1513,10 @@
  }
  function resolveOperation(op,base){
   if(op.request)return op.request; // preserve exact payload for interrupted requests.
+  if(op.kind==='record-products-bulk'){
+   if(!base?.records.some(r=>r.record_id===op.recordId&&!r.deleted_at)||op.entries.some(e=>!base.record_items.some(i=>i.record_item_id===e.targetId&&!i.deleted_at&&!i.linked_product_id&&Number(i.version)===e.version)))throw Error('BULK_CONFLICT');
+   return {operationId:op.id,action:'record.products.bulk',payload:{record_id:op.recordId,products:op.products.map(p=>({key:p.key,name:p.name,package_quantity:p.quantity,package_unit:p.unit})),items:op.entries.map(e=>({record_item_id:e.targetId,version:e.version,product_ref:e.productRef,candidate_name:e.name,candidate_kind:e.kind,candidate_quantity:e.qty,candidate_unit:e.unit}))}};
+  }
   if(op.kind==='product-cleanup')
    return {operationId:op.id,action:'product.delete_unused',payload:{product_id:op.targetId,version:op.version}};
   if(op.kind==='store-create')
@@ -1634,7 +1672,13 @@
   if(!result||result.status!=='completed'||result.action!==plan.action||
      !Number.isSafeInteger(Number(result.sequence_no)))
    throw Error('RESPONSE_INVALID');
-  if(['record.create','record.update','record.delete'].includes(plan.action)){
+  const bulkAction=plan.action==='record.products.bulk';
+  if(bulkAction){
+   if(result.record_id!==plan.payload.record_id||!Array.isArray(result.new_products)||result.new_products.length!==plan.payload.products.length||!Array.isArray(result.items)||result.items.length!==plan.payload.items.length)throw Error('RESPONSE_INVALID');
+   const map=new Map();
+   for(let i=0;i<result.new_products.length;i++){const p=result.new_products[i],expected=plan.payload.products[i];if(p.key!==expected.key||typeof p.entity?.product_id!=='string'||!p.entity.product_id||p.entity.name!==expected.name||!positiveVersion(p.entity.version))throw Error('RESPONSE_INVALID');map.set(p.key,p.entity.product_id);}
+   if(result.items.some((line,i)=>line.record_item_id!==plan.payload.items[i].record_item_id||line.record_id!==plan.payload.record_id||line.linked_product_id!==(map.get(plan.payload.items[i].product_ref)||plan.payload.items[i].product_ref)||!positiveVersion(line.version)))throw Error('RESPONSE_INVALID');
+  }else if(['record.create','record.update','record.delete'].includes(plan.action)){
    if(!result.record||!Array.isArray(result.items)||
       typeof result.record.record_id!=='string'||
       (plan.action==='record.create'&&
@@ -1705,7 +1749,8 @@
    if(!ws.base)throw Error('HOUSEHOLD_CHANGED');
    const recordAction=['record.create','record.update','record.delete'].includes(plan.action);
    if(recordAction)result.record={...result.record,record_date:canonicalPurchaseDate(result.record.record_date)};
-   const entities=recordAction?[result.record,...result.items]:
+   if(bulkAction&&!confirmed)throw Error('確定データの取得に失敗しました');
+   const entities=bulkAction?[...result.new_products.map(p=>p.entity),...result.items]:recordAction?[result.record,...result.items]:
     ['item.reorder','product.reorder'].includes(plan.action)?
      result.entities:[result.entity];
    if(entities.some(e=>e.household_id!==undefined&&
@@ -1777,18 +1822,16 @@
     for(const rest of ws.queue)
      if(rest.chainId===op.clientId)rest.chainId=result.entity.chain_id;
    }
-   if(op.kind==='product-create'){
-    ws.productIdMap={...(ws.productIdMap||{}),[op.clientId]:result.entity.product_id};
-    for(const rest of ws.queue){
-     if(['alias-create','alias-link','record-item-link'].includes(rest.kind)&&rest.productId===op.clientId&&
-        !rest.request)
-      rest.productId=result.entity.product_id;
-     if(rest.kind==='record-create'||rest.kind==='record-update')rest.items=rest.items.map(i=>
-      i.linked_product_id===op.clientId?{...i,linked_product_id:result.entity.product_id}:i);
-     if(rest.targetId===op.clientId)rest.targetId=result.entity.product_id;
-     if(rest.kind==='product-reorder')
-      rest.product_ids=rest.product_ids.map(id=>
-       id===op.clientId?result.entity.product_id:id);
+   if(op.kind==='product-create'||bulkAction){
+    const pairs=bulkAction?result.new_products.map(p=>[p.key,p.entity.product_id]):[[op.clientId,result.entity.product_id]];
+    for(const [local,real] of pairs){
+     ws.productIdMap={...(ws.productIdMap||{}),[local]:real};
+     for(const rest of ws.queue){
+      if(['alias-create','alias-link','record-item-link'].includes(rest.kind)&&rest.productId===local&&!rest.request)rest.productId=real;
+      if(rest.kind==='record-create'||rest.kind==='record-update')rest.items=rest.items.map(i=>i.linked_product_id===local?{...i,linked_product_id:real}:i);
+      if(rest.targetId===local)rest.targetId=real;
+      if(rest.kind==='product-reorder')rest.product_ids=rest.product_ids.map(id=>id===local?real:id);
+     }
     }
    }
    ws.blocked=null;return ws;
@@ -2014,6 +2057,10 @@
       await modify(ws=>ws);
       continue;
      }
+     if(op.kind==='record-products-bulk'&&['BULK_CONFLICT','VERSION_CONFLICT','BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN','UNSUPPORTED','OPERATION_REUSED'].includes(e.code||e.message)){
+      const message='一括登録の候補が変更されています。未反映の操作を保持しています。内容を確認してください。';
+      await modify(ws=>{if(ws.queue[0]?.id===op.id)ws.blocked={id:op.id,reason:'BULK_CONFLICT',message};return ws});error=message;notify();return;
+     }
      if(e.code==='VERSION_CONFLICT'&&
        (op.kind==='record-update'||op.kind==='record-delete')){
       // A record update replaces every line. Rebasing it onto another
@@ -2159,6 +2206,7 @@
     case 'toggle':case 'set-stock':title='在庫変更：'+target+' → '+(op.stock?'あり':'なし');break;
     case 'hide':title='日用品の'+(op.hidden?'非表示':'再表示')+'：'+target;break;
     case 'reorder':title='日用品の並び替え';detail=(op.household_item_ids||[]).map(itemLabel);break;
+    case 'record-products-bulk':title='商品候補の一括登録';detail=op.entries.map(e=>e.name);break;
     case 'product-create':title='商品の追加：'+op.name;detail=[
      '紐付け先：'+itemLabel(op.groupId),
      '内容量：'+(op.quantity==null?'未設定':op.quantity+(op.unit||''))];break;
