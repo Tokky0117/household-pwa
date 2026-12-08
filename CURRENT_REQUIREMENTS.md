@@ -1,6 +1,6 @@
 # くらしストック｜現行要件・試作仕様
 
-更新：2026-12-06。基準：試作 v0.99.79（商品・明細登録の一括確定）。本番 main のソースは v0.99.47（8f69a03cf00ba4d2683d74d1daf2757cad4459fa）。本番には未反映。
+更新：2026-12-06。基準：試作 v0.99.80（複合登録の端末・GAS結合検証）。本番 main のソースは v0.99.47（8f69a03cf00ba4d2683d74d1daf2757cad4459fa）。本番には未反映。
 - 試作：`preview-v99-household-first` ／ https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/
 - 本番：`main` ／ https://tokky0117.github.io/household-pwa/
 - 本書を機能・運用要件の正本とする。コードで確認した実装、実機受入、本番移行実績を区別する。旧仕様はGit履歴（直前版3959c83a5c622818d89e9ef384ceb1afb1bc3414）、[画面別UI仕様](SCREEN_UI_SPEC.md)、[整理履歴](CODE_MAINTENANCE_AUDIT.md)で参照し、現行の要件として復活させない。

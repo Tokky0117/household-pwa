@@ -617,3 +617,66 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   assert.equal(f.db.products.length,3);
   console.log('Compound receipt product: sibling rows, alias learning, partial recovery and replay OK');
  }
+
+ // The actual managed GAS implementation plus a real fake-IndexedDB client,
+ // not a mocked compound response. Simulate lost responses after commits.
+ {
+  const {JSDOM}=await import('jsdom');
+  const {IDBFactory,IDBKeyRange}=await import('fake-indexeddb');
+  const f=fixture(api,true);f.init();
+  const seed=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[1,2].map(()=>({raw_name:'読み取り名',linked_product_id:null,quantity:1,line_total_tax_included:100}))},'compound-client-receipt-seed').result.data;
+  const db=new IDBFactory(),sent=[];
+  let loseAction='record.create.compound';
+  const input=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8'),packages=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
+  const open=()=>{
+   const dom=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://example.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
+   const w=dom.window;
+   Object.defineProperty(w,'indexedDB',{configurable:true,value:db});Object.defineProperty(w,'IDBKeyRange',{configurable:true,value:IDBKeyRange});
+   w.fetch=async(_url,options)=>{
+    const req=JSON.parse(options.body);sent.push(req);
+    const result=f.call(req.action,req.payload,req.operation_id,req.sync_cursor,req.snapshot_protocol,req.compact_snapshot).result;
+    if(result.ok&&req.action===loseAction){loseAction=null;throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT')}
+    return {ok:true,text:async()=>JSON.stringify(result)};
+   };
+   w.eval(input);w.eval(packages);w.eval(client);return dom;
+  };
+  const wait=async(predicate,label)=>{
+   const end=Date.now()+10000;
+   while(!predicate()){if(Date.now()>end)throw Error(label);await new Promise(r=>setTimeout(r,10))}
+  };
+  let phone=open(),live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy,'compound client bootstrap');
+  const sequence=f.call('bootstrap').result.data.sequence_no;
+  const newRecord=await live.saveRecord({chain_id:'__new__',chain_name:'追加店舗',record_type:'receipt',record_date:'2026-12-04',manual_products:true,items:['新規手入力A','新規手入力B','新規手入力A'].map(product_name=>({product_name,quantity:1,line_total_tax_included:100}))});
+  assert.ok(newRecord?.record_id.startsWith('local-'));
+  await wait(()=>loseAction===null&&!live.state().busy,'compound record commit with lost response');
+  assert.equal(live.state().queued,1);
+  const localRecordId=newRecord.record_id;
+  phone.window.close();phone=open();live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound record replay');
+  const records=sent.filter(x=>x.action==='record.create.compound');
+  assert.equal(records.length,2);assert.equal(records[0].operation_id,records[1].operation_id);assert.deepEqual(records[0].payload,records[1].payload);
+  let snapshot=f.call('bootstrap').result.data;
+  assert.equal(snapshot.sequence_no,sequence+1);
+  const created=snapshot.records.find(x=>x.record_id===live.resolveRecordId(localRecordId));
+  assert.ok(created);assert.equal(snapshot.record_items.filter(x=>x.record_id===created.record_id).length,3);
+  assert.equal(snapshot.products.filter(x=>x.name.startsWith('新規手入力')).length,2);
+  assert.equal(snapshot.retail_chains.filter(x=>x.canonical_name==='追加店舗').length,1);
+  loseAction='record.product.register';
+  const product=await live.registerReceiptItemProduct(seed.items[0].record_item_id,'明細から登録する商品');
+  assert.ok(product.product_id.startsWith('local-'));
+  await wait(()=>loseAction===null&&!live.state().busy,'compound product commit with lost response');
+  assert.equal(live.state().queued,1);
+  phone.window.close();phone=open();live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound product replay');
+  const writes=sent.filter(x=>x.action==='record.product.register');
+  assert.equal(writes.length,2);assert.equal(writes[0].operation_id,writes[1].operation_id);assert.deepEqual(writes[0].payload,writes[1].payload);
+  snapshot=f.call('bootstrap').result.data;
+  assert.equal(snapshot.sequence_no,sequence+2);
+  const productId=live.confirmedProductId(product.product_id);
+  assert.ok(snapshot.products.some(x=>x.product_id===productId&&x.name==='明細から登録する商品'));
+  assert.ok(snapshot.record_items.filter(x=>x.record_id===seed.record.record_id).every(x=>x.linked_product_id===productId));
+  assert.equal(snapshot.receipt_name_mappings.find(x=>x.receipt_name_id===seed.aliases[0].receipt_name_id).auto_match_product_id,productId);
+  phone.window.close();
+  console.log('Compound managed client: actual GAS, optimistic IDs, durable replay and mapping OK');
+ }

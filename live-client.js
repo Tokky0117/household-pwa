@@ -2295,7 +2295,10 @@
     case 'hide':title='日用品の'+(op.hidden?'非表示':'再表示')+'：'+target;break;
     case 'reorder':title='日用品の並び替え';detail=(op.household_item_ids||[]).map(itemLabel);break;
     case 'record-products-bulk':title='商品候補の一括登録';detail=op.entries.map(e=>e.name);break;
-    case 'record-product-register':title='商品・明細の一括登録：'+op.create.name;detail=op.entries.map(e=>e.targetId);break;
+    case 'record-product-register':{
+     title='商品・明細の一括登録：'+op.create.name;
+     detail=['対象明細：'+op.entries.length+'件','日用品：'+itemLabel(op.create.groupId),'内容量：'+(op.create.quantity==null?'未設定':op.create.quantity+(op.create.unit||'')),...(op.alias?['読み取り名：'+(snap?.receipt_name_mappings.find(x=>x.receipt_name_id===op.alias.receiptNameId)?.ocr_name||op.alias.receiptNameId)]:[])];break;
+    }
     case 'product-create':title='商品の追加：'+op.name;detail=[
      '紐付け先：'+itemLabel(op.groupId),
      '内容量：'+(op.quantity==null?'未設定':op.quantity+(op.unit||''))];break;
@@ -2322,6 +2325,7 @@
      detail=rows.map(line=>(line.non_ocr_name||line.raw_name||line.product_name_candidate||
        snap?.receipt_name_mappings.find(a=>a.receipt_name_id===line.receipt_name_id)?.ocr_name||'商品名なし')+
       '／'+(line.quantity??'?')+'点／'+(line.line_total_tax_included??'?')+'円');
+     if(op.newProducts){detail=[...(op.newStore?['新規店舗：'+op.newStore.name]:[]),...op.newProducts.map(p=>'新規商品：'+p.name),...detail];}
      if(!detail.length)detail=['明細なし'];break;
     }
     case 'legacy':title='以前の保存操作：'+(op.request?.action||'種類不明');break;
