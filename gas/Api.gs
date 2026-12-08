@@ -780,7 +780,7 @@ function kurashiSaveItem_(user,action,payload,operationId) {
       if (plan.status==='completed') return kurashiReplay_('household_items',plan);
     } else {
       if(keys.includes('category_id'))kurashiFail_('SCHEMA_CLIENT_UPDATE_REQUIRED','旧形式の操作を保留しました');
-      const ownerEnabled=kurashiSchema_().household_items.includes('owner');
+      const ownerEnabled=scoped.length?Object.hasOwn(scoped[0].value,'owner'):kurashiSchema_().household_items.includes('owner');
       if(Object.hasOwn(payload,'owner')&&!ownerEnabled)kurashiFail_('SCHEMA_CUTOVER_REQUIRED','所有者のデータ移行が必要です');
       if(Object.hasOwn(payload,'owner'))kurashiOwner_(payload.owner);
       let entity,before=null;
