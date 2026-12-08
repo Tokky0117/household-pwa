@@ -862,8 +862,20 @@ await waitFor(()=>h.window.KurashiLive.state().queued===1 &&
  !!h.window.document.querySelector('[data-act="newItemProduct"]')&&
  !![...h.window.document.querySelectorAll('.item-title')].find(x=>x.textContent==='実機動作テスト品'),
  'new household item stays on the list and offers optional product registration');
-h.window.document.querySelector('[data-act="newItemProduct"]').click();
-assert.ok(h.window.document.querySelector('[data-act="productPick"]'),'optional product entry opens price information');
+// Programmatic scroll on add must preserve the offer; actual user scroll
+// closes it without mutating the item or pending operation.
+const activeNewItemOffer=()=>h.window.document.querySelector('.action-snackbar:not(.is-leaving) [data-act="newItemProduct"]');
+h.window.dispatchEvent(new h.window.Event('scroll'));
+assert.ok(activeNewItemOffer(),'automatic scroll preserves the new-item offer');
+h.window.document.querySelector('#app').dispatchEvent(new h.window.Event('wheel',{bubbles:true}));
+assert.ok(activeNewItemOffer(),'scroll intent alone does not hide an offer');
+h.window.dispatchEvent(new h.window.Event('scroll'));
+assert.equal(activeNewItemOffer(),null,'user scroll dismisses the common offer');
+assert.equal(h.window.KurashiLive.state().queued,1);
+const addedItem=[...h.window.document.querySelectorAll('.swipe-item')].find(row=>row.querySelector('.item-title')?.textContent==='実機動作テスト品');
+assert.ok(addedItem,'added item remains visible');
+addedItem.querySelector('[data-open]').click();
+assert.ok(h.window.document.querySelector('[data-act="productPick"]'),'card still opens price information after dismissal');
 h.window.document.querySelector('[data-act="back"]').click();
 await waitFor(()=>h.window.KurashiLive.state().queued===1 &&
  h.window.document.querySelector('.item-title')?.textContent!==undefined,

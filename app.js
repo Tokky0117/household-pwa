@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.75';
+const APP_VERSION='0.99.76';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -2062,7 +2062,7 @@ function masterGroupLabel(groupId){
 }
 function productHouseholdStatus(p){return p&&linkedItemLabel(p)?'日用品：'+linkedItemLabel(p):'日用品未設定';}
 const householdPromptSeen=new Set();
-let activeActionSnack=null,actionSnackQueue=[],actionSnackTimer=null;
+let activeActionSnack=null,actionSnackQueue=[],actionSnackTimer=null,actionSnackScrollIntent=null;
 function currentHouseholdProductId(id){
  const confirmed=window.KurashiLive?.confirmedProductId?.(id)||id;
  return catalogue.products.some(p=>p.id===confirmed)?confirmed:id;
@@ -2084,8 +2084,23 @@ function hideActionSnackbar(animate=true){
 }
 function dismissActionSnackbar({advance=true,animate=true}={}){
  if(actionSnackTimer!==null){clearTimeout(actionSnackTimer);actionSnackTimer=null;}
- activeActionSnack=null;hideActionSnackbar(animate);
+ activeActionSnack=null;actionSnackScrollIntent=null;hideActionSnackbar(animate);
  if(advance&&actionSnackQueue.length)setTimeout(renderActionSnackbar,180);
+}
+// A genuine user scroll dismisses the common action notification. A scroll
+// event alone is not enough: adding an item deliberately scrolls it into view,
+// and restoring a modal or keyboard layout can also move the viewport.
+function noteActionSnackbarScroll(e){
+ if(!activeActionSnack||e.target?.closest?.('.action-snackbar'))return;
+ if(e.type==='pointerdown'&&e.pointerType&&e.pointerType!=='mouse')return;
+ if(e.type==='keydown'&&(!['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key)||
+    e.target?.closest?.('input,textarea,select,button,[contenteditable]')))return;
+ actionSnackScrollIntent={offer:activeActionSnack,at:Date.now()};
+}
+function handleActionSnackbarScroll(e){
+ if(!activeActionSnack||actionSnackScrollIntent?.offer!==activeActionSnack||
+    Date.now()-actionSnackScrollIntent.at>1500||e.target?.closest?.('.action-snackbar'))return;
+ dismissActionSnackbar();
 }
 function enqueueActionSnackbar(offer){
  const next={...offer,scope:snackbarScope(),expiresAt:0};
@@ -4113,6 +4128,9 @@ const clear=e.target.closest('[data-search-clear]');if(clear){clearTextInput(cle
  handleActionClick(action,el);
 }
 app.addEventListener('click',handleAppClick);
+for(const type of ['touchmove','wheel','pointerdown','keydown'])
+ window.addEventListener(type,noteActionSnackbarScroll,{capture:true,passive:true});
+window.addEventListener('scroll',handleActionSnackbarScroll,{capture:true,passive:true});
 // Shared dismissal behavior: menus close when focus moves to the rest of the page.
 // Do not rerender the whole screen: that would discard form contents and search focus.
 function closeAllDropdowns(){

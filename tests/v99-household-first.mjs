@@ -743,3 +743,25 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  assert.equal(list.query,'');assert.equal(list.onlyOut,false);
  console.log('New household item list reveal and product entry: OK');
 }
+
+ // All three action snackbar kinds use the same scroll dismissal logic.
+ {
+  const target={closest:()=>null},inside={closest:()=>true};
+  const ctx=vm.createContext({activeActionSnack:null,actionSnackScrollIntent:null,dismissActionSnackbar:()=>{ctx.activeActionSnack=null;ctx.actionSnackScrollIntent=null;}});
+  vm.runInContext(app.slice(app.indexOf('function noteActionSnackbarScroll('),app.indexOf('function enqueueActionSnackbar(')),ctx);
+  for(const kind of ['new-item','household','stock']){
+   ctx.activeActionSnack={kind};
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,kind);
+   ctx.noteActionSnackbarScroll({type:'touchmove',target:inside});
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,kind);
+   ctx.noteActionSnackbarScroll({type:'touchmove',target});
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack,null);
+  }
+  ctx.activeActionSnack={kind:'new-item'};
+  ctx.noteActionSnackbarScroll({type:'wheel',target});
+  ctx.activeActionSnack={kind:'stock'};
+  ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,'stock','old scroll intent cannot dismiss a new notification');
+  ctx.noteActionSnackbarScroll({type:'keydown',key:'ArrowDown',target});
+  ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack,null);
+  console.log('Common snackbar: user scroll dismissal, auto scroll and stale gesture protection OK');
+ }
