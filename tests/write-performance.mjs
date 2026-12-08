@@ -638,11 +638,12 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
     if(result.ok&&req.action===loseAction){loseAction=null;throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT')}
     return {ok:true,text:async()=>JSON.stringify(result)};
    };
-   w.eval(input);w.eval(packages);w.eval(client);return dom;
+   w.eval(input);w.eval(packages);w.eval(client);
+   w.document.dispatchEvent(new w.Event('DOMContentLoaded',{bubbles:true}));return dom;
   };
   const wait=async(predicate,label)=>{
    const end=Date.now()+10000;
-   while(!predicate()){if(Date.now()>end)throw Error(label);await new Promise(r=>setTimeout(r,10))}
+   while(!predicate()){if(Date.now()>end)throw Error(label+' '+JSON.stringify({state:live.state(),actions:sent.map(r=>r.action)}));await new Promise(r=>setTimeout(r,10))}
   };
   let phone=open(),live=phone.window.KurashiLive;
   await wait(()=>live.state().loaded&&!live.state().busy,'compound client bootstrap');
