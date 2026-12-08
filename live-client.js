@@ -57,7 +57,7 @@
   const queueKey=JSON.stringify(doc.queue);
   const prior=notificationProjection;
   if(prior&&prior.base===doc.base&&prior.queueKey===queueKey)return prior.snap;
-  const stockOnly=doc.queue.every(q=>['toggle','set-stock','reorder','hide','edit','create'].includes(q.kind));
+  const stockOnly=doc.queue.every(q=>['toggle','set-stock','stock-bulk','reorder','hide','edit','create'].includes(q.kind));
   const stable=stockOnly&&prior?.stockOnly;
   let snap;
   if(!doc.queue.length){
@@ -400,6 +400,11 @@
        name:isV2(snap)?itemName(op.name,op.subName):op.name,...(!isV2(snap)?{category_id:op.category_id,sub_name:op.subName||''}:{}),...(op.owner!==undefined?{owner:op.owner}:{}),in_stock:false,is_hidden:false,
       sort_order:Math.max(0,...snap.household_items
        .map(i=>Number(i.sort_order)||0))+1,version:1,deleted_at:''});
+    continue;
+   }
+   if(op.kind==='stock-bulk'){
+    const byId=new Map(snap.household_items.map(i=>[i.household_item_id,i]));
+    for(const entry of op.entries){const row=byId.get(entry.targetId);if(row)row.in_stock=entry.stock;}
     continue;
    }
    const target=snap.household_items.find(i=>i.household_item_id===op.targetId);
@@ -780,7 +785,7 @@
      !Array.isArray(replace)||replace.some(id=>typeof id!=='string'||!id)||
      new Set(replace).size!==replace.length||
      [...Object.keys(changes),...Object.keys(deleted)].some(t=>!Object.hasOwn(deltaTables,t)))bad();
-  const parents=new Set(replace),next={...base,sequence_no:delta.sequence_no,...(delta.bulk_enabled===true?{bulk_enabled:true}:{})};
+  const parents=new Set(replace),next={...base,sequence_no:delta.sequence_no,...(delta.bulk_enabled===true?{bulk_enabled:true}:{}),...(delta.stock_bulk_enabled===true?{stock_bulk_enabled:true}:{})};
   for(const [table,key] of Object.entries(deltaTables)){
    const incoming=changes[table]??[],removed=deleted[table]??[];
    if(!Array.isArray(incoming)||!Array.isArray(removed)||
@@ -799,7 +804,7 @@
   }
   if(delta.sequence_no===cursor.sequence_no){
    if(parents.size||Object.keys(changes).length||Object.keys(deleted).length)bad();
-   return next.bulk_enabled!==base.bulk_enabled?next:base;
+   return next.bulk_enabled!==base.bulk_enabled||next.stock_bulk_enabled!==base.stock_bulk_enabled?next:base;
   }
   // validateSnapshot normalizes dates in place; use copied record rows so
   // a rejected response cannot mutate the confirmed cache.
@@ -907,6 +912,7 @@
   const now=syncCursor(ws.base),expected=syncCursor(prior),target=syncCursor(next);
   if(now&&target&&now.generation_id===target.generation_id&&now.sequence_no>=target.sequence_no){
    if(next.bulk_enabled===true&&ws.base.bulk_enabled!==true)ws.base={...ws.base,bulk_enabled:true};
+   if(next.stock_bulk_enabled===true&&ws.base.stock_bulk_enabled!==true)ws.base={...ws.base,stock_bulk_enabled:true};
    return;
   }
   if(!sameCursor(now,expected))throw Error('QUEUE_CHANGED');
@@ -1486,6 +1492,7 @@
    let candidate=-1;
    for(let i=doc.queue.length-1;i>=0;i--){
     const previous=doc.queue[i];
+    if(previous.kind==='stock-bulk'&&previous.entries.some(e=>e.targetId===itemId))break;
     if(previous.targetId!==itemId)continue;
     if(!['toggle','set-stock'].includes(previous.kind)||
        previous.request||(i===0&&flushPromise))break;
@@ -1512,8 +1519,28 @@
   },500);
   return project()?.household_items.find(i=>i.household_item_id===itemId)||null;
  }
+ // Only combine a contiguous prefix of unsent stock intents. Do not cross
+ // another operation, a persisted request, a temporary ID, or a retry.
+ function compactStockQueue(doc){
+  if(doc.blocked||doc.base?.stock_bulk_enabled!==true||!syncCursor(doc.base))return doc;
+  const confirmed=new Set(doc.base.household_items.filter(i=>!i.deleted_at).map(i=>i.household_item_id));
+  const entries=new Map();let count=0;
+  for(const op of doc.queue){
+   if(count>=100||!['toggle','set-stock'].includes(op.kind)||op.request||op.migrated||op.retries||!confirmed.has(op.targetId)||typeof op.stock!=='boolean')break;
+   entries.set(op.targetId,{targetId:op.targetId,stock:op.stock});count++;
+  }
+  if(entries.size<2)return doc;
+  // New ID invalidates any other window's stale, not-yet-persisted plan.
+  doc.queue.splice(0,count,{id:operationId(),kind:'stock-bulk',entries:[...entries.values()],retries:0});
+  return doc;
+ }
  function resolveOperation(op,base){
   if(op.request)return op.request; // preserve exact payload for interrupted requests.
+  if(op.kind==='stock-bulk'){
+   const byId=new Map((base?.household_items||[]).filter(i=>!i.deleted_at).map(i=>[i.household_item_id,i]));
+   if(op.entries.some(e=>!byId.has(e.targetId)))throw Error('STOCK_BULK_TARGET_MISSING');
+   return {operationId:op.id,action:'item.stock.bulk',payload:{items:op.entries.map(e=>({household_item_id:e.targetId,version:Number(byId.get(e.targetId).version),in_stock:e.stock}))}};
+  }
   if(op.kind==='record-products-bulk'){
    if(!base?.records.some(r=>r.record_id===op.recordId&&!r.deleted_at)||op.entries.some(e=>!base.record_items.some(i=>i.record_item_id===e.targetId&&!i.deleted_at&&!i.linked_product_id&&Number(i.version)===e.version)))throw Error('BULK_CONFLICT');
    return {operationId:op.id,action:'record.products.bulk',payload:{record_id:op.recordId,products:op.products.map(p=>({key:p.key,name:p.name,package_quantity:p.quantity,package_unit:p.unit})),items:op.entries.map(e=>({record_item_id:e.targetId,version:e.version,product_ref:e.productRef,candidate_name:e.name,candidate_kind:e.kind,candidate_quantity:e.qty,candidate_unit:e.unit}))}};
@@ -1719,6 +1746,8 @@
        p.household_item_id!==plan.payload.household_item_id||
        Number(p.household_item_order)!==i+1||!positiveVersion(p.version)))
     throw Error('RESPONSE_INVALID');
+  }else if(plan.action==='item.stock.bulk'){
+   if(!Array.isArray(result.entities)||result.entities.length!==plan.payload.items.length||result.entities.some((e,i)=>e?.household_item_id!==plan.payload.items[i].household_item_id||e.in_stock!==plan.payload.items[i].in_stock||Number(e.version)!==plan.payload.items[i].version+1))throw Error('RESPONSE_INVALID');
   }else if(plan.action==='item.reorder'){
    if(!Array.isArray(result.entities)||
       result.entities.length!==plan.payload.household_item_ids.length||
@@ -1750,9 +1779,9 @@
    if(!ws.base)throw Error('HOUSEHOLD_CHANGED');
    const recordAction=['record.create','record.update','record.delete'].includes(plan.action);
    if(recordAction)result.record={...result.record,record_date:canonicalPurchaseDate(result.record.record_date)};
-   if(bulkAction&&!confirmed)throw Error('確定データの取得に失敗しました');
+   if((bulkAction||plan.action==='item.stock.bulk')&&!confirmed)throw Error('確定データの取得に失敗しました');
    const entities=bulkAction?[...result.new_products.map(p=>p.entity),...result.items]:recordAction?[result.record,...result.items]:
-    ['item.reorder','product.reorder'].includes(plan.action)?
+    ['item.reorder','product.reorder','item.stock.bulk'].includes(plan.action)?
      result.entities:[result.entity];
    if(entities.some(e=>e.household_id!==undefined&&
        e.household_id!==ws.base.household_id))
@@ -2037,6 +2066,12 @@
    if(workspace.blocked||!workspace.queue.length)return;
    while(workspace.queue.length){
     if(pendingDiscardReviewActive)return;
+    // Compact atomically before persisting a sendable request. This also
+    // reloads the latest shared queue if another PWA window changed it.
+    if(workspace.base?.stock_bulk_enabled===true&&['toggle','set-stock'].includes(workspace.queue[0]?.kind)&&!workspace.queue[0]?.request&&workspace.queue.length>1){
+     await modify(compactStockQueue);
+     if(workspace.blocked||!workspace.queue.length||pendingDiscardReviewActive)return;
+    }
     const op=workspace.queue[0];
     let plan;
     try{
@@ -2057,6 +2092,10 @@
       // This is NOT a terminal save failure.
       await modify(ws=>ws);
       continue;
+     }
+     if(op.kind==='stock-bulk'&&['STOCK_BULK_TARGET_MISSING','BAD_REQUEST','NOT_FOUND','FORBIDDEN','UNSUPPORTED','OPERATION_REUSED'].includes(e.code||e.message)){
+      const message='在庫の一括更新を保留しました。未反映の内容を確認してください。';
+      await modify(ws=>{if(ws.queue[0]?.id===op.id)ws.blocked={id:op.id,reason:'STOCK_BULK_CONFLICT',message};return ws});error=message;notify();return;
      }
      if(op.kind==='record-products-bulk'&&['BULK_CONFLICT','VERSION_CONFLICT','BAD_REQUEST','DUPLICATE','NOT_FOUND','FORBIDDEN','UNSUPPORTED','OPERATION_REUSED'].includes(e.code||e.message)){
       const message='一括登録の候補が変更されています。未反映の操作を保持しています。内容を確認してください。';
@@ -2205,6 +2244,7 @@
     case 'create':title='日用品の追加：'+itemLabel(op.clientId);break;
     case 'edit':title='日用品の編集：'+target+' → '+op.name+(op.subName?'／'+op.subName:'');break;
     case 'toggle':case 'set-stock':title='在庫変更：'+target+' → '+(op.stock?'あり':'なし');break;
+    case 'stock-bulk':title='在庫の一括更新';detail=op.entries.map(e=>itemLabel(e.targetId)+' → '+(e.stock?'あり':'なし'));break;
     case 'hide':title='日用品の'+(op.hidden?'非表示':'再表示')+'：'+target;break;
     case 'reorder':title='日用品の並び替え';detail=(op.household_item_ids||[]).map(itemLabel);break;
     case 'record-products-bulk':title='商品候補の一括登録';detail=op.entries.map(e=>e.name);break;

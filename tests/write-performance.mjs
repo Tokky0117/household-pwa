@@ -506,3 +506,48 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   assert.equal(large.count['rows.products']??0,0);
   console.log('Compact owner snapshot, bounded fallback and unchanged rows: OK');
  }
+
+ // Shared row transition writer, stock batch, recovery, version conflict and
+ // one sequence/one delta. Noncontiguous rows allow a partial write injection.
+ {
+  const f=fixture(api,true);f.init();f.migrateOwner();
+  const middle=f.call('item.create',{name:'中間',owner:'miyuu'},'stock-bulk-seed-middle-001').result.data.entity;
+  const last=f.call('item.create',{name:'末尾',owner:'kazumasa'},'stock-bulk-seed-last-00001').result.data.entity;
+  const initial=f.call('bootstrap').result.data,g=initial.generation_id;
+  assert.equal(initial.stock_bulk_enabled,true);
+  const p={items:[{household_item_id:'i',in_stock:true,version:1},{household_item_id:last.household_item_id,in_stock:true,version:1}]};
+  const journalCount=f.db.processed_operations.length,logCount=f.db.change_log.length;
+  assert.equal(f.call('item.stock.bulk',{items:[p.items[0],{...p.items[1],version:2}]},'stock-bulk-conflict-00001').result.error.code,'VERSION_CONFLICT');
+  assert.equal(f.db.processed_operations.length,journalCount);assert.equal(f.db.change_log.length,logCount);
+  assert.equal(f.call('item.stock.bulk',{items:[p.items[0],p.items[0]]},'stock-bulk-duplicate-0001').result.error.code,'BAD_REQUEST');
+  const id='stock-bulk-interrupt-00001';
+  f.fail('household_items',1);
+  assert.equal(f.call('item.stock.bulk',p,id,{generation_id:g,sequence_no:initial.sequence_no}).result.ok,false);
+  assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_REQUIRED');
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const replay=f.call('item.stock.bulk',p,id,{generation_id:g,sequence_no:initial.sequence_no}).result;
+  assert.equal(replay.ok,true,JSON.stringify(replay));
+  assert.equal(replay.data.sequence_no,initial.sequence_no+1);
+  assert.equal(replay.data.entities.length,2);
+  assert.equal(replay.data.sync.changes.household_items.length,2);
+  assert.equal(f.db.change_log.length,logCount+1);
+  const now=f.call('bootstrap').result.data.household_items;
+  assert.equal(now.find(i=>i.household_item_id==='i').in_stock,true);
+  assert.equal(now.find(i=>i.household_item_id===last.household_item_id).owner,'kazumasa');
+  assert.equal(now.find(i=>i.household_item_id===middle.household_item_id).in_stock,false);
+  assert.equal(f.call('item.stock.bulk',{items:[{...p.items[0],in_stock:false},p.items[1]]},id).result.error.code,'OPERATION_REUSED');
+  console.log('Stock batch: single sequence, selective delta, partial recovery, replay and conflicts OK');
+ }
+ {
+  const code=client.slice(client.indexOf(' function compactStockQueue('),client.indexOf(' function resolveOperation('));
+  const compact=new Function('const syncCursor=b=>b.generation_id;const operationId=()=>"batch-new-id";'+code+'return compactStockQueue;')();
+  const stock=(targetId,stock=true)=>({id:'id-'+targetId,kind:'toggle',targetId,stock,retries:0});
+  const base={generation_id:'g',stock_bulk_enabled:true,household_items:['a','b','c'].map(household_item_id=>({household_item_id}))};
+  const doc={base,queue:[stock('a'),stock('b'),{kind:'edit',targetId:'c'},stock('c')]};
+  compact(doc);assert.equal(doc.queue.length,3);assert.deepEqual(doc.queue[0].entries,[{targetId:'a',stock:true},{targetId:'b',stock:true}]);
+  const sent={...stock('a'),request:{operationId:'sent'}},immutable={base,queue:[sent,stock('b')]};
+  compact(immutable);assert.equal(immutable.queue[0],sent);assert.equal(immutable.queue.length,2);
+  const legacy={base:{...base,stock_bulk_enabled:false},queue:[stock('a'),stock('b')]};compact(legacy);assert.equal(legacy.queue.length,2);
+  const temporary={base,queue:[stock('a'),stock('local-1'),stock('b')]};compact(temporary);assert.equal(temporary.queue.length,3);
+  console.log('Stock queue compaction: immutable head, order barrier and compatibility OK');
+ }

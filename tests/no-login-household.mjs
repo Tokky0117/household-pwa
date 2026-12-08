@@ -4231,3 +4231,45 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
  phone.window.close();
  console.log('Managed IndexedDB migration, offline queue and draft preservation: OK');
 }
+
+ // Real IndexedDB/PWA transport with a managed snapshot, mocked server
+ // capability and one lost batch response. The GAS handler itself is covered
+ // by write-performance.mjs (actual journal, recovery, sequence and delta).
+ {
+  const factory=new IDBFactory(),sent=[],journal=new Map(),generation='stock-batch-test-generation';
+  let sequence=0,lose=true;
+  const rows=['a','b','c'].map((x,i)=>({household_item_id:'item-'+x,household_id:'stock-test',name:'在庫'+x,in_stock:false,is_hidden:false,sort_order:i+1,version:1,deleted_at:''}));
+  const base=()=>({household_id:'stock-test',household_flat_ready:true,schema_version:2,supported_schema_versions:[2],generation_id:generation,delta_floor:0,sequence_no:sequence,stock_bulk_enabled:true,household_items:rows.map(x=>({...x})),products:[],retail_chains:[],receipt_name_mappings:[],records:[],record_items:[]});
+  const delta=cursor=>({status:'delta',household_id:'stock-test',generation_id:generation,from_sequence:cursor.sequence_no,sequence_no:sequence,stock_bulk_enabled:true,changes:cursor.sequence_no===sequence?{}:{household_items:base().household_items},deleted:{},replace_record_items:[]});
+  const fetcher=async(_url,opts)=>{
+   const req=JSON.parse(opts.body);sent.push(req);let data;
+   if(req.action==='bootstrap')data=base();
+   else if(req.action==='sync.delta')data=delta(req.payload);
+   else if(req.action==='item.stock.bulk'){
+    let result=journal.get(req.operation_id);
+    if(!result){
+     const entities=req.payload.items.map(e=>{const row=rows.find(x=>x.household_item_id===e.household_item_id);assert.equal(e.version,row.version);row.in_stock=e.in_stock;row.version++;return {...row}});
+     result={status:'completed',action:req.action,sequence_no:++sequence,entities};journal.set(req.operation_id,result);
+    }
+    data={...result,sync:delta(req.sync_cursor)};
+    if(lose){lose=false;throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT');}
+   }else throw Error('unexpected '+req.action);
+   return {ok:true,text:async()=>JSON.stringify({ok:true,data})};
+  };
+  let phone=appSession(factory,fetcher);
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'batch capability loaded');
+  await phone.window.KurashiLive.toggleStock('item-a');
+  await phone.window.KurashiLive.toggleStock('item-b');
+  assert.equal(phone.window.document.querySelector('[data-stock="item-a"]').getAttribute('aria-pressed'),'true');
+  await waitFor(()=>journal.size===1&&!phone.window.KurashiLive.state().busy,'batch response lost, retained on disk');
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  const first=sent.find(x=>x.action==='item.stock.bulk');
+  assert.equal(first.payload.items.length,2);
+  phone.window.close();phone=appSession(factory,fetcher);
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'batch replay after restart');
+  const writes=sent.filter(x=>x.action==='item.stock.bulk');assert.equal(writes.length,2);
+  assert.equal(writes[0].operation_id,writes[1].operation_id);assert.deepEqual(writes[0].payload,writes[1].payload);
+  assert.equal(sequence,1);assert.equal(journal.size,1);
+  assert.equal(phone.window.document.querySelector('[data-stock="item-b"]').getAttribute('aria-pressed'),'true');
+  phone.window.close();console.log('Managed stock batch client: debounce, optimistic state, restart and same-ID replay OK');
+ }
