@@ -1,3 +1,4 @@
+// Current production owner migration backup. Retired migration helpers are kept in Git and deployment history.
 /** Owner-only backup before 2-sync -> 2-sync-owner; not routed via doPost. */
 function kurashiBackupProductionV101(){
  const ok=(v,c)=>{if(!v)throw Error(c)};

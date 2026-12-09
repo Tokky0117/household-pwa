@@ -61,6 +61,7 @@ jobs:
           node --input-type=module - <<'NODE'
           import fs from 'node:fs';
           import vm from 'node:vm';
+          import {execFileSync} from 'node:child_process';
           const root=process.env.RUNNER_TEMP+'/prod-v101',repo=process.env.GITHUB_WORKSPACE;
           const read=f=>fs.readFileSync(f,'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trimEnd();
           const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
@@ -73,14 +74,15 @@ jobs:
           for(const f of core)if(read(deployed+'/'+f)!==read(root+'/baseline/bundle/'+f.replace(/\.js$/,'.gs')))throw Error('DEPLOYED_BASELINE_MISMATCH:'+f);
           const extras=files.filter(f=>!core.includes(f));
           if(!extras.includes('appsscript.json')||extras.some(f=>f!=='appsscript.json'&&!/\.(gs|js)$/.test(f)))throw Error('UNEXPECTED_PROJECT_LAYOUT');
+          const retired=new Set(['ProductionRecoveryBackup','ProductionV1Backup','ProductionV2ManualVerify','ProductionV2Preflight','ProductionV2ReadOnly','ProductionV2RecoveredBackup','ProductionV2StageCopy','SchemaV2','SchemaAudit']);
+          const obsolete=f=>retired.has(f.replace(/\.(js|gs)$/,''));
           const current=list(editor);
-          if(current.some(f=>!files.includes(f)&&f!==helper)||files.some(f=>!current.includes(f)))throw Error('EDITOR_LAYOUT_CHANGED');
-          for(const f of extras)if(read(editor+'/'+f)!==read(deployed+'/'+f))throw Error('UNREVIEWED_EDITOR_SOURCE:'+f);
-          if(!core.every(f=>read(editor+'/'+f)===read(root+'/new-bundle/'+f.replace(/\.js$/,'.gs')))||!current.includes(helper)||read(editor+'/'+helper)!==read(localHelper))throw Error('STAGED_CANDIDATE_NOT_VERIFIED');
+          if(current.some(f=>!files.includes(f)&&f!==helper)||files.some(f=>!current.includes(f)&&!obsolete(f)))throw Error('EDITOR_LAYOUT_CHANGED');
+          for(const f of extras.filter(f=>current.includes(f)))if(read(editor+'/'+f)!==read(deployed+'/'+f))throw Error('UNREVIEWED_EDITOR_SOURCE:'+f);
+          if(!core.every(f=>read(editor+'/'+f)===read(root+'/new-bundle/'+f.replace(/\.js$/,'.gs')))||!current.includes(helper)||![read(localHelper),execFileSync('git',['show','d2ca6a9dae6c7d8478e8c8aac46eb1c8a31ab764:diagnostics/ProductionV101OwnerBackup.gs'],{cwd:repo,encoding:'utf8'}).trimEnd()].includes(read(editor+'/'+helper)))throw Error('STAGED_CANDIDATE_NOT_VERIFIED');
           // Only files whose former role is explicitly retired. The v7
           // deployed source remains an immutable copy. Unknown files stay.
-          const retired=new Set(['ProductionRecoveryBackup','ProductionV1Backup','ProductionV2ManualVerify','SchemaV2','SchemaAudit']);
-          const removing=extras.filter(f=>retired.has(f.replace(/\.(js|gs)$/,'')));
+          const removing=current.filter(obsolete);
           const known=new Set();
           for(const file of removing){
             const src=read(editor+'/'+file);
@@ -92,6 +94,9 @@ jobs:
           }
           fs.cpSync(editor,root+'/stage',{recursive:true});
           for(const file of removing)fs.unlinkSync(root+'/stage/'+file);
+          // Clasp 3 can skip deletion-only changes. Include a reviewed comment
+          // change in the current helper to trigger a complete source upload.
+          fs.copyFileSync(localHelper,root+'/stage/'+helper);
           console.log('RETIRED_EDITOR_FILES '+JSON.stringify(removing));
           console.log('RETAINED_EDITOR_FILES '+JSON.stringify(list(root+'/stage')));
           const scripts=list(root+'/stage').filter(f=>/\.(js|gs)$/.test(f)).map(f=>read(root+'/stage/'+f));
@@ -111,7 +116,8 @@ jobs:
           const read=f=>fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n').trimEnd();
           const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
           const files=list(root+'/stage');
-          if(JSON.stringify(files)!==JSON.stringify(list('.'))||files.some(f=>read(f)!==read(root+'/stage/'+f)))throw Error('STAGED_SOURCE_MISMATCH');
+          const actual=list('.');console.log('VERIFIED_EDITOR_FILES '+JSON.stringify(actual));
+          if(JSON.stringify(files)!==JSON.stringify(actual)||files.some(f=>read(f)!==read(root+'/stage/'+f)))throw Error('STAGED_SOURCE_MISMATCH');
           if(read(root+'/deployments.txt')!==read(root+'/deployments-after.txt'))throw Error('DEPLOYMENT_CHANGED');
           console.log('PRODUCTION_V101_EDITOR_CLEANUP_VERIFIED');
           NODE
