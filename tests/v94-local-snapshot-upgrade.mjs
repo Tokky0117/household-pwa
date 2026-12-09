@@ -228,7 +228,7 @@ const index=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 // Keep the v94 release assertions intact; v99 is an isolated household-first
 // preview which intentionally never loads the production GAS client.
-const previewVersion=app.match(/^const APP_VERSION='(?:0\.(99\.\d+)|(1\.0\.0))';/);
+const previewVersion=app.match(/^const APP_VERSION='(?:0\.(99\.\d+)|(1\.0\.\d+))';/);
 if(previewVersion){
  // The unchanged client can have its own revision; app and CSS must match
  // the release version without requiring this test to be edited each time.
