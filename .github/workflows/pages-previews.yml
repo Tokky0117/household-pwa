@@ -3,7 +3,7 @@ name: Preview all branches on GitHub Pages
 on:
   push:
     branches-ignore:
-      - 'release-v1.0.0-preparation'
+      - 'release-v1.*-preparation'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref != 'refs/heads/release-v1.0.0-preparation'
+    if: ${{ !startsWith(github.ref, 'refs/heads/release-v1.') }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -103,7 +103,7 @@ jobs:
 
           while IFS= read -r remote_ref; do
             branch="${remote_ref#origin/}"
-            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 || "$branch" == release-v1.0.0-preparation ]] && continue
+            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 || "$branch" == release-v1.*-preparation ]] && continue
             # URL-safe branch name; original slashes become hyphens.
             slug="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
             [[ -n "$slug" ]] || continue

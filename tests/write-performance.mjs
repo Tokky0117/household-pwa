@@ -42,9 +42,9 @@ function fixture(src,delta=false,rawJournal=false){
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
- const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
- const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
+ const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema,kurashiMigrateOwnerSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
+ const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol,compact_snapshot)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,compact_snapshot,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
+ return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),migrateOwner:()=>f.kurashiMigrateOwnerSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -438,3 +438,260 @@ console.log('Targeted historical link and status/stock projection reuse passed')
  assert.equal(f.call('bootstrap').result.data.household_items[0].in_stock,true);
 }
 console.log('Bundled lock, committed cache, stale replay and interruption passed');
+
+// Append-only owner migration with generation invalidation; no history rewrites.
+{
+ const f=fixture(api,true);f.init();
+ const prior=f.call('bootstrap').result.data,logs=JSON.stringify(f.db.change_log),journals=JSON.stringify(f.db.processed_operations);
+ const result=f.migrateOwner();assert.equal(result.status,'OWNER_MIGRATION_COMPLETE');
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync-owner');assert.equal(f.db.household_items[0].at(-1),'owner');
+ assert.equal(JSON.stringify(f.db.change_log),logs);assert.equal(JSON.stringify(f.db.processed_operations),journals);
+ assert.equal(f.call('sync.delta',{generation_id:prior.generation_id,sequence_no:prior.sequence_no}).result.data.status,'reset_required');
+ assert.equal(f.call('bootstrap').result.data.owner_enabled,true);
+ assert.equal(f.migrateOwner().status,'OWNER_MIGRATION_ALREADY_COMPLETE');
+ const a=f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-create-kazumasa-001').result;assert.equal(a.ok,true);assert.equal(a.data.entity.owner,'kazumasa');
+ const b=f.call('item.create',{name:'袋',owner:'miyuu'},'owner-create-miyuu-00001').result;assert.equal(b.ok,true);
+ assert.equal(f.call('item.create',{name:'袋',owner:'shared'},'owner-duplicate-shared-01').result.error.code,'DUPLICATE');
+ assert.equal(f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-duplicate-kazumasa-01').result.error.code,'DUPLICATE');
+ assert.equal(f.call('item.update',{household_item_id:a.data.entity.household_item_id,version:1,name:'袋',owner:'miyuu'},'owner-edit-duplicate-001').result.error.code,'DUPLICATE');
+ const edit=f.call('item.update',{household_item_id:a.data.entity.household_item_id,version:1,name:'別の袋',owner:'miyuu'},'owner-edit-miyuu-00001').result;assert.equal(edit.ok,true);assert.equal(edit.data.entity.owner,'miyuu');
+ const replay=f.call('item.create',{name:'袋',owner:'kazumasa'},'owner-create-kazumasa-001').result;assert.equal(replay.ok,true);assert.equal(replay.data.entity.household_item_id,a.data.entity.household_item_id);
+ console.log('Owner migration, identity, versioned edit, duplicate checks and replay: OK');
+}
+
+ // One journaled bulk command creates a new master once, links every line,
+ // rejects a stale candidate before writing, and recovers interrupted writes.
+ {
+  const f=fixture(api,true),g=f.init().generation_id;
+  const item=(name,kind)=>({raw_name:name,linked_product_id:null,quantity:1,line_total_tax_included:100,product_name_candidate:name,candidate_match_type:kind});
+  const saved=f.call('record.create',{chain_id:'c',record_type:'receipt',record_date:'2026-12-04',items:[item('新しい商品','new'),item('新しい商品','new'),item('商品','existing')]},'bulk-seed-receipt-00001').result;
+  assert.equal(saved.ok,true,JSON.stringify(saved));
+  const payload={record_id:saved.data.record.record_id,products:[{key:'local-bulk-new',name:'新しい商品',package_quantity:null,package_unit:null}],items:saved.data.items.map((x,i)=>({record_item_id:x.record_item_id,version:Number(x.version),product_ref:i===2?'p':'local-bulk-new',candidate_name:x.product_name_candidate,candidate_kind:x.candidate_match_type,candidate_quantity:String(x.package_quantity_candidate??''),candidate_unit:String(x.package_unit_candidate??'')}))};
+  const stale={...payload,items:payload.items.map((x,i)=>i?x:{...x,version:x.version+1})};
+  assert.equal(f.call('record.products.bulk',stale,'bulk-stale-command-00001').result.ok,false);
+  assert.equal(f.db.products.length,2);
+  f.fail('record_items');
+  assert.equal(f.call('record.products.bulk',payload,'bulk-save-command-000001').result.ok,false);
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const done=f.call('record.products.bulk',payload,'bulk-save-command-000001').result;
+  assert.equal(done.ok,true,JSON.stringify(done));
+  assert.equal(done.data.sequence_no,2);
+  assert.equal(done.data.new_products.length,1);
+  assert.equal(done.data.items[0].linked_product_id,done.data.items[1].linked_product_id);
+  assert.equal(done.data.items[2].linked_product_id,'p');
+  const d=f.call('sync.delta',{generation_id:g,sequence_no:1}).result.data;
+  assert.equal(d.changes.products.length,1);assert.equal(d.changes.record_items.length,3);
+  assert.equal(f.call('record.products.bulk',payload,'bulk-save-command-000001').result.ok,true);
+  assert.equal(f.db.products.length,3);
+ }
+
+ // Small snapshots complete in one response, including an owner generation
+ // reset; large row counts and large UTF-8 responses preserve paged sync.
+ {
+  const f=fixture(api,true);f.init();f.migrateOwner();
+  const normal=f.call('bootstrap').result.data;
+  const compact=f.call('bootstrap',{},undefined,undefined,1,true);
+  assert.equal(compact.result.ok,true);assert.deepEqual(compact.result.data,normal);
+  assert.equal(compact.result.data.owner_enabled,true);assert.equal(compact.count.tryLock,1);
+  const before=JSON.stringify(f.db);assert.equal(f.call('bootstrap',{},undefined,undefined,1,true).result.ok,true);assert.equal(JSON.stringify(f.db),before);
+  const original=f.db.products[1].slice();
+  const name=f.db.products[0].indexOf('name');
+  f.db.products[1][name]='あ'.repeat(300000);
+  const oversized=f.call('bootstrap',{},undefined,undefined,1,true).result;
+  assert.equal(oversized.ok,true);assert.equal(oversized.data.status,'snapshot_manifest');
+  f.db.products[1]=original;
+  for(let i=0;i<1001;i++)f.db.products.push(original.slice());
+  const large=f.call('bootstrap',{},undefined,undefined,1,true);
+  assert.equal(large.result.ok,true);assert.equal(large.result.data.status,'snapshot_manifest');
+  assert.equal(large.count['rows.products']??0,0);
+  console.log('Compact owner snapshot, bounded fallback and unchanged rows: OK');
+ }
+
+ // Shared row transition writer, stock batch, recovery, version conflict and
+ // one sequence/one delta. Noncontiguous rows allow a partial write injection.
+ {
+  const f=fixture(api,true);f.init();f.migrateOwner();
+  const middle=f.call('item.create',{name:'中間',owner:'miyuu'},'stock-bulk-seed-middle-001').result.data.entity;
+  const last=f.call('item.create',{name:'末尾',owner:'kazumasa'},'stock-bulk-seed-last-00001').result.data.entity;
+  const initial=f.call('bootstrap').result.data,g=initial.generation_id;
+  assert.equal(initial.stock_bulk_enabled,true);
+  const p={items:[{household_item_id:'i',in_stock:true,version:1},{household_item_id:last.household_item_id,in_stock:true,version:1}]};
+  const journalCount=f.db.processed_operations.length,logCount=f.db.change_log.length;
+  assert.equal(f.call('item.stock.bulk',{items:[p.items[0],{...p.items[1],version:2}]},'stock-bulk-conflict-00001').result.error.code,'VERSION_CONFLICT');
+  assert.equal(f.db.processed_operations.length,journalCount);assert.equal(f.db.change_log.length,logCount);
+  assert.equal(f.call('item.stock.bulk',{items:[p.items[0],p.items[0]]},'stock-bulk-duplicate-0001').result.error.code,'BAD_REQUEST');
+  const id='stock-bulk-interrupt-00001';
+  f.fail('household_items',1);
+  assert.equal(f.call('item.stock.bulk',p,id,{generation_id:g,sequence_no:initial.sequence_no}).result.ok,false);
+  assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_REQUIRED');
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const replay=f.call('item.stock.bulk',p,id,{generation_id:g,sequence_no:initial.sequence_no}).result;
+  assert.equal(replay.ok,true,JSON.stringify(replay));
+  assert.equal(replay.data.sequence_no,initial.sequence_no+1);
+  assert.equal(replay.data.entities.length,2);
+  assert.equal(replay.data.sync.changes.household_items.length,2);
+  assert.equal(f.db.change_log.length,logCount+1);
+  const now=f.call('bootstrap').result.data.household_items;
+  assert.equal(now.find(i=>i.household_item_id==='i').in_stock,true);
+  assert.equal(now.find(i=>i.household_item_id===last.household_item_id).owner,'kazumasa');
+  assert.equal(now.find(i=>i.household_item_id===middle.household_item_id).in_stock,false);
+  assert.equal(f.call('item.stock.bulk',{items:[{...p.items[0],in_stock:false},p.items[1]]},id).result.error.code,'OPERATION_REUSED');
+  console.log('Stock batch: single sequence, selective delta, partial recovery, replay and conflicts OK');
+ }
+ {
+  const code=client.slice(client.indexOf(' function compactStockQueue('),client.indexOf(' function resolveOperation('));
+  const compact=new Function('const syncCursor=b=>b.generation_id;const operationId=()=>"batch-new-id";'+code+'return compactStockQueue;')();
+  const stock=(targetId,stock=true)=>({id:'id-'+targetId,kind:'toggle',targetId,stock,retries:0});
+  const base={generation_id:'g',stock_bulk_enabled:true,household_items:['a','b','c'].map(household_item_id=>({household_item_id}))};
+  const doc={base,queue:[stock('a'),stock('b'),{kind:'edit',targetId:'c'},stock('c')]};
+  compact(doc);assert.equal(doc.queue.length,3);assert.deepEqual(doc.queue[0].entries,[{targetId:'a',stock:true},{targetId:'b',stock:true}]);
+  const sent={...stock('a'),request:{operationId:'sent'}},immutable={base,queue:[sent,stock('b')]};
+  compact(immutable);assert.equal(immutable.queue[0],sent);assert.equal(immutable.queue.length,2);
+  const legacy={base:{...base,stock_bulk_enabled:false},queue:[stock('a'),stock('b')]};compact(legacy);assert.equal(legacy.queue.length,2);
+  const temporary={base,queue:[stock('a'),stock('local-1'),stock('b')]};compact(temporary);assert.equal(temporary.queue.length,3);
+  console.log('Stock queue compaction: immutable head, order barrier and compatibility OK');
+ }
+
+ // Positive reference evidence from committed rows is reusable. Removed or
+ // absent references must still be searched by the normal cleanup logic.
+ {
+  const f=fixture(api,true);f.init();
+  const p=f.call('product.create',{name:'未設定商品',household_item_id:null,package_quantity:null,package_unit:null},'cleanup-ref-new-product-01').result.data.entity;
+  const before=f.db.products.find(r=>r[0]===p.product_id);
+  const col=f.db.products[0].indexOf('cleanup_after');assert.ok(before[col]);
+  const record=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[{raw_name:'',linked_product_id:p.product_id,quantity:1,line_total_tax_included:100}]},'cleanup-ref-record-000001');
+  assert.equal(record.result.ok,true,JSON.stringify(record.result));assert.equal(f.db.products.find(r=>r[0]===p.product_id)[col],'');
+  assert.equal(record.count['rows.receipt_name_mappings']??0,0);
+  const del=f.call('record.delete',{record_id:record.result.data.record.record_id,version:1},'cleanup-ref-delete-000001');
+  assert.equal(del.result.ok,true);assert.ok(f.db.products.find(r=>r[0]===p.product_id)[col]);
+  console.log('Cleanup: confirmed reference reuse and deletion recheck OK');
+ }
+
+ // Compound manual receipt: new chain, two new products and receipt rows
+ // commit once. Recover partial writes before accepting another command.
+ {
+  const f=fixture(api,true);f.init();
+  const cursor=f.call('bootstrap').result.data;
+  assert.equal(cursor.compound_enabled,true);
+  const p=(key,name)=>({key,name,household_item_id:null,package_quantity:null,package_unit:null});
+  const payload={chain_id:'local-shop',new_chain:{key:'local-shop',name:'新店舗'},new_products:[p('local-a','新商品A'),p('local-b','新商品B')],record_type:'receipt',record_date:'2026-12-04',items:['local-a','local-b','local-a'].map(linked_product_id=>({raw_name:'',linked_product_id,quantity:1,line_total_tax_included:100}))};
+  const id='compound-manual-receipt-001',c={generation_id:cursor.generation_id,sequence_no:cursor.sequence_no};
+  const invalid={...payload,items:[...payload.items,{...payload.items[0],quantity:0}]};
+  assert.equal(f.call('record.create.compound',invalid,'compound-invalid-record-001').result.ok,false);
+  assert.equal(f.db.products.length,2);assert.equal(f.db.retail_chains.length,2);
+  f.fail('record_items');
+  assert.equal(f.call('record.create.compound',payload,id,c).result.ok,false);
+  assert.equal(f.call('bootstrap').result.error.code,'RECOVERY_REQUIRED');
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const done=f.call('record.create.compound',payload,id,c).result;
+  assert.equal(done.ok,true,JSON.stringify(done));
+  assert.equal(done.data.sequence_no,c.sequence_no+1);
+  assert.equal(done.data.new_products.length,2);assert.equal(done.data.items.length,3);
+  assert.equal(done.data.items[0].linked_product_id,done.data.items[2].linked_product_id);
+  assert.equal(done.data.record.chain_id,done.data.new_chain.entity.chain_id);
+  assert.equal(done.data.sync.changes.products.length,2);assert.equal(done.data.sync.changes.retail_chains.length,1);
+  assert.equal(f.db.products.length,4);assert.equal(f.db.records.length,2);
+  assert.equal(f.call('record.create.compound',payload,id).result.ok,true);
+  assert.equal(f.db.records.length,2);
+  console.log('Compound manual record: atomic journal, validation, new store/product IDs, recovery and delta OK');
+ }
+ {
+  const f=fixture(api,true);f.init();
+  const receipt=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[1,2].map(()=>({raw_name:'未登録の読み取り名',linked_product_id:null,quantity:1,line_total_tax_included:100}))},'compound-register-seed-0001').result.data;
+  const cursor=f.call('bootstrap').result.data,c={generation_id:cursor.generation_id,sequence_no:cursor.sequence_no};
+  const payload={record_id:receipt.record.record_id,source_item_id:receipt.items[0].record_item_id,product:{key:'local-single',name:'登録する商品',household_item_id:null,package_quantity:null,package_unit:null},items:receipt.items.map(x=>({record_item_id:x.record_item_id,version:x.version})),alias:{receipt_name_id:receipt.aliases[0].receipt_name_id,version:receipt.aliases[0].version}};
+  const invalid={...payload,items:payload.items.slice(0,1)};
+  assert.equal(f.call('record.product.register',invalid,'compound-register-stale-001').result.error.code,'VERSION_CONFLICT');
+  assert.equal(f.db.products.length,2);
+  const id='compound-register-product-001';
+  f.fail('receipt_name_mappings');
+  assert.equal(f.call('record.product.register',payload,id,c).result.ok,false);
+  assert.equal(f.call('sync.recover').result.ok,true);
+  const done=f.call('record.product.register',payload,id,c).result;
+  assert.equal(done.ok,true,JSON.stringify(done));assert.equal(done.data.sequence_no,c.sequence_no+1);
+  const productId=done.data.new_products[0].entity.product_id;
+  assert.ok(done.data.items.every(x=>x.linked_product_id===productId));
+  assert.equal(done.data.aliases[0].auto_match_product_id,productId);
+  assert.equal(done.data.sync.changes.record_items.length,2);assert.equal(done.data.sync.changes.receipt_name_mappings.length,1);
+  assert.equal(f.call('record.product.register',payload,id).result.ok,true);
+  assert.equal(f.db.products.length,3);
+  console.log('Compound receipt product: sibling rows, alias learning, partial recovery and replay OK');
+ }
+
+ // The actual managed GAS implementation plus a real fake-IndexedDB client,
+ // not a mocked compound response. Simulate lost responses after commits.
+ {
+  const {JSDOM}=await import('jsdom');
+  const {IDBFactory,IDBKeyRange}=await import('fake-indexeddb');
+  const f=fixture(api,true);f.init();
+  const seed=f.call('record.create',{chain_id:'c',record_date:'2026-12-04',record_type:'receipt',items:[1,2].map(()=>({raw_name:'読み取り名',linked_product_id:null,quantity:1,line_total_tax_included:100}))},'compound-client-receipt-seed').result.data;
+  const db=new IDBFactory(),sent=[];
+  let loseAction='record.create.compound';
+  const input=readFileSync(new URL('../input-validation.js',import.meta.url),'utf8'),packages=readFileSync(new URL('../product-package.js',import.meta.url),'utf8');
+  const open=()=>{
+   const dom=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://example.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
+   const w=dom.window;
+   Object.defineProperty(w,'indexedDB',{configurable:true,value:db});Object.defineProperty(w,'IDBKeyRange',{configurable:true,value:IDBKeyRange});
+   w.fetch=async(_url,options)=>{
+    const req=JSON.parse(options.body);sent.push(req);
+    const result=f.call(req.action,req.payload,req.operation_id,req.sync_cursor,req.snapshot_protocol,req.compact_snapshot).result;
+    if(result.ok&&req.action===loseAction){loseAction=null;throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT')}
+    return {ok:true,text:async()=>JSON.stringify(result)};
+   };
+   w.eval(input);w.eval(packages);w.eval(client);
+   w.document.dispatchEvent(new w.Event('DOMContentLoaded',{bubbles:true}));return dom;
+  };
+  const wait=async(predicate,label)=>{
+   const end=Date.now()+10000;
+   while(!predicate()){if(Date.now()>end)throw Error(label+' '+JSON.stringify({state:live.state(),actions:sent.map(r=>r.action)}));await new Promise(r=>setTimeout(r,10))}
+  };
+  let phone=open(),live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy,'compound client bootstrap');
+  const sequence=f.call('bootstrap').result.data.sequence_no;
+  const newRecord=await live.saveRecord({chain_id:'__new__',chain_name:'追加店舗',record_type:'receipt',record_date:'2026-12-04',manual_products:true,items:['新規手入力A','新規手入力B','新規手入力A'].map(product_name=>({product_name,quantity:1,line_total_tax_included:100}))});
+  assert.ok(newRecord?.record_id.startsWith('local-'));
+  await wait(()=>loseAction===null&&!live.state().busy,'compound record commit with lost response');
+  assert.equal(live.state().queued,1);assert.equal(live.state().blocked,false);
+  // Simulate the previous release's erroneous self-reference hold. Startup
+  // must clear only that hold and replay the exact persisted request.
+  await new Promise((resolve,reject)=>{
+   const req=db.open('kurashi-stock-operations-v1',1);
+   req.onerror=()=>reject(req.error);req.onsuccess=()=>{
+    const conn=req.result,tx=conn.transaction('workspace','readwrite'),store=tx.objectStore('workspace'),read=store.get('primary');
+    read.onsuccess=()=>{
+     const ws=read.result,head=ws.queue[0];
+     ws.blocked={id:head.id,reason:'PRODUCT_REFERENCE',productId:head.newProducts[0].clientId,message:'old self-reference hold'};
+     store.put(ws,'primary');
+    };
+    tx.oncomplete=()=>{conn.close();resolve()};tx.onerror=()=>reject(tx.error);
+   };
+  });
+  const localRecordId=newRecord.record_id;
+  phone.window.close();phone=open();live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound record replay');
+  const records=sent.filter(x=>x.action==='record.create.compound');
+  assert.equal(records.length,2);assert.equal(records[0].operation_id,records[1].operation_id);assert.deepEqual(records[0].payload,records[1].payload);
+  let snapshot=f.call('bootstrap').result.data;
+  assert.equal(snapshot.sequence_no,sequence+1);
+  const created=snapshot.records.find(x=>x.record_id===live.resolveRecordId(localRecordId));
+  assert.ok(created);assert.equal(snapshot.record_items.filter(x=>x.record_id===created.record_id).length,3);
+  assert.equal(snapshot.products.filter(x=>x.name.startsWith('新規手入力')).length,2);
+  assert.equal(snapshot.retail_chains.filter(x=>x.canonical_name==='追加店舗').length,1);
+  loseAction='record.product.register';
+  const product=await live.registerReceiptItemProduct(seed.items[0].record_item_id,'明細から登録する商品');
+  assert.ok(product.product_id.startsWith('local-'));
+  await wait(()=>loseAction===null&&!live.state().busy,'compound product commit with lost response');
+  assert.equal(live.state().queued,1);assert.equal(live.state().blocked,false);
+  phone.window.close();phone=open();live=phone.window.KurashiLive;
+  await wait(()=>live.state().loaded&&!live.state().busy&&live.state().queued===0,'compound product replay');
+  const writes=sent.filter(x=>x.action==='record.product.register');
+  assert.equal(writes.length,2);assert.equal(writes[0].operation_id,writes[1].operation_id);assert.deepEqual(writes[0].payload,writes[1].payload);
+  snapshot=f.call('bootstrap').result.data;
+  assert.equal(snapshot.sequence_no,sequence+2);
+  const productId=live.confirmedProductId(product.product_id);
+  assert.ok(snapshot.products.some(x=>x.product_id===productId&&x.name==='明細から登録する商品'));
+  assert.ok(snapshot.record_items.filter(x=>x.record_id===seed.record.record_id).every(x=>x.linked_product_id===productId));
+  assert.equal(snapshot.receipt_name_mappings.find(x=>x.receipt_name_id===seed.aliases[0].receipt_name_id).auto_match_product_id,productId);
+  phone.window.close();
+  console.log('Compound managed client: actual GAS, optimistic IDs, durable replay and mapping OK');
+ }

@@ -1,7 +1,7 @@
 # くらしストック｜現行データモデル
 
 2026-12-06更新。試作 v0.99.71のコードに基づく（物理スキーマ変更なし）。列順の正本は [gas/Setup.gs](gas/Setup.gs)。現行機能は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)、同期詳細は [OPERATION_QUEUE.md](OPERATION_QUEUE.md)。
-物理スキーマ2は9シート76列、2-syncは同じ9シート78列。APIのschema_versionは両者とも2。本番・試作ともに2-syncへ移行済み。現行テーブル以外の旧アーカイブは保存し、同期処理の対象にしない。
+物理スキーマ2は9シート76列、2-syncは同じ9シート78列。APIのschema_versionは両者とも2。試作は2-sync-owner（9シート79列）。本番は2-sync（78列）から所有者列を追加する。
 
 ## 1. 物理スキーマ（2-sync）
 
@@ -40,3 +40,8 @@
 - kurashiInspectSyncMigrationで現行ヘッダー、家庭、参照、操作ジャーナル、連番を診断。バックアップ・端末キュー確認を別途実施してからkurashiMigrateSyncSchemaを所有者が明示実行する。
 - 2-sync-migratingを経由し、列追加・同期管理の初期化・flush・整合確認後に2-syncへ確定。既存ID・履歴を保持。試作から本番へデータをコピーしない。
 - 移行の詳細は本番反映時の手順書・受入条件に従う。旧命名、旧スキーマ、以前の移行関数の記述はGit履歴で参照し、現行Sheetに再実行しない。
+
+## 所有者対応（2-sync-owner、本番候補v1.0.1）
+- 明示移行後は household_items の末尾に owner を1列追加（合計9シート79列）。shared / kazumasa / miyuu。既存空欄は論理的にsharedとして扱う。既存ID、購入履歴、操作ジャーナル、連番を保持する。
+- 所有者と正規化名称の組み合わせが日用品の一意性の単位。products.household_item_id の単一参照は維持する。
+- 移行は全端末の未反映操作・下書きを確認し、対象ブックとプロパティのバックアップ検証後、所有者がGASエディタで kurashiMigrateOwnerSchema を実行する。2-sync-owner-migrating を経て79列へ確定。同期世代を変更し全取得を強制する。既存ジャーナルは書き換えない。APIスキーマは2。owner_enabled が真のbootstrap/manifestを取得してから端末で所有者入力を有効化する。

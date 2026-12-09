@@ -9,7 +9,7 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const live=readFileSync(new URL('../live-client.js',import.meta.url),'utf8');
 const gas=readFileSync(new URL('../gas/Api.gs',import.meta.url),'utf8');
 
-assert.match(app,/^const APP_VERSION='(?:0\.99\.\d+|1\.0\.0)';/,'Household-first preview or formal release version');
+assert.match(app,/^const APP_VERSION='(?:0\.99\.\d+|1\.0\.\d+)';/,'Household-first preview or formal release version');
 assert.match(app,/const key='household_pwa_v99_household_items'/);
 assert.match(app,/const catalogueKey='household_pwa_v99_products'/);
 assert.match(app,/householdFirstPreview\?'household_pwa_v99_preview_records'/);
@@ -21,9 +21,7 @@ assert.match(app,/householdFirstPreview\?\[\]:makeSeed\(\)/);
 assert.match(app,/window\.location\?\.pathname\?\.includes\('\/previews\/preview-v99-household-first\/'\)/);
 assert.match(html,/<script[^>]+src="live-client\.js/);
 assert.doesNotMatch(html,/accounts\.google\.com\/gsi\/client/);
-assert.match(app,/selected=window\.KurashiLive\.resolveHouseholdItemId\(entity\.household_item_id\)/);
-assert.match(app,/selected=newId/);
-assert.match(app,/page=editing\?editReturnPage:'compare'/);
+// New-item navigation is verified through the actual submit and DOM paths below.
 assert.match(app,/const registerAction=UI.button/);
 assert.match(app,/普段の買い物で購入する商品を登録しましょう/);
 assert.match(app,/productCreateOrigin=page==='productPick'\?'productPick':'compare'/);
@@ -553,12 +551,17 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  ctx.saveItem('牛乳');assert.deepEqual(calls.pop(),['duplicate','a',false]);
  ctx.saveItem('牛乳2');assert.deepEqual(calls.pop(),['duplicate','d',true]);
  ctx.saveItem('特選牛乳');assert.equal(calls.pop(),'dialog');assert.match(ctx.dialog.message,/牛乳/);
- ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['commit','特選牛乳']);
+ ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['commit','特選牛乳','shared']);
  ctx.items.push({id:'f',name:'特選牛乳'});
  ctx.saveItem('特選牛乳',true);assert.deepEqual(calls.pop(),['duplicate','f',false]);
  ctx.page='edit';ctx.selected='e';ctx.dialog=null;
- ctx.saveItem('別物');assert.deepEqual(calls.pop(),['commit','別物']);assert.equal(ctx.dialog,null);
+ ctx.saveItem('別物');assert.deepEqual(calls.pop(),['commit','別物','shared']);assert.equal(ctx.dialog,null);
  ctx.saveItem('おいしい牛乳');assert.deepEqual(calls.pop(),['duplicate','b',false]);
+ ctx.page='add';ctx.selected=null;
+ ctx.saveItem('牛乳',false,'kazumasa');assert.deepEqual(calls.pop(),['commit','牛乳','kazumasa']);
+ ctx.items.push({id:'k',name:'牛乳',owner:'kazumasa'});
+ ctx.saveItem('牛乳',false,'kazumasa');assert.deepEqual(calls.pop(),['duplicate','k',false]);
+ ctx.saveItem('牛乳',false,'miyuu');assert.deepEqual(calls.pop(),['commit','牛乳','miyuu']);
  assert.equal(calls.length,0);
  console.log('Similar household warnings and exact-duplicate precedence: OK');
 }
@@ -681,6 +684,7 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
     calls.push({url,method:options.method,cache:options.cache,body:options.body});
     const result=responses.shift();
     if(!result)throw Error('unexpected extra retry');
+    if(result.transportError)throw Error(result.transportError);
     return {ok:true,text:async()=>JSON.stringify(result)};
    }});
   vm.runInContext(code,ctx);
@@ -711,5 +715,74 @@ assert.doesNotMatch(editorCss,/\.placeholder\b/);
  const other=await transport([{ok:false,error:{code:'BAD_REQUEST',message:'invalid'}}]);
  await assert.rejects(other.result,e=>e.code==='BAD_REQUEST');
  assert.equal(other.calls.length,1,'Other errors retain existing handling');
- console.log('POST_ONLY recovery: fresh URL, unchanged operation ID, bounded retry OK');
+ const network=await transport([{transportError:'Load failed'},success],'sync.snapshot.page',{table:'household_items'});
+ assert.equal((await network.result).status,'ready');assert.equal(network.calls.length,2);
+ assert.equal(network.calls[0].body,network.calls[1].body);
+ const repeated=await transport([{transportError:'Load failed'},{transportError:'Load failed'}],'sync.delta',{});
+ await assert.rejects(repeated.result,/Load failed/);assert.equal(repeated.calls.length,2);
+ const uncertain=await transport([{transportError:'Load failed'}],'item.update',{name:'test'},'op-network-uncertain');
+ await assert.rejects(uncertain.result,/Load failed/);assert.equal(uncertain.calls.length,1,'Uncertain writes use durable retry path, not read retry');
+ assert.equal(JSON.parse(read.calls[0].body).compact_snapshot,true);
+ console.log('POST_ONLY and read transport recovery: fresh URL, unchanged operation ID, bounded retry OK');
 }
+
+// New daily-item registration returns to the list; editing preserves its origin.
+{
+ const calls=[],ctx=vm.createContext({liveMode:true,ownerPayload:()=>({}),page:'add',selected:null,items:[{id:'new',name:'洗剤',inStock:false}],openSwipeId:null,editReturnPage:'compare',window:{KurashiLive:{save:async()=>({household_item_id:'local-new'}),resolveHouseholdItemId:()=> 'new'}},document:{getElementById:()=>null},fieldNotice:()=>{throw Error('save failed')},revealItem:(item,options)=>calls.push([item.id,options.keepFilters,options.offerProduct]),current:()=>({id:'new',version:1}),render:()=>calls.push('render')});
+ vm.runInContext(app.slice(app.indexOf('function commitItem('),app.indexOf('// 入力欄自体は再作成しない。')),ctx);
+ ctx.commitItem('洗剤');await Promise.resolve();await Promise.resolve();
+ assert.deepEqual(calls,[['new',true,true]]);
+ ctx.page='edit';ctx.commitItem('洗剤');await Promise.resolve();await Promise.resolve();
+ assert.equal(ctx.page,'compare');assert.equal(calls.at(-1),'render');
+ const shown=[], row={classList:{add:name=>shown.push(name)}};
+ const list=vm.createContext({duplicateItemId:null,selected:null,query:'洗剤',onlyOut:true,page:'add',openSwipeId:null,document:{querySelector:()=>row},norm:v=>v,householdMatches:(i,q)=>i.name.includes(q),persist:()=>{},render:()=>{},scrollNewItemIfOffscreen:id=>shown.push(id),enqueueActionSnackbar:o=>shown.push(o.kind)});
+ vm.runInContext(app.slice(app.indexOf('function revealItem('),app.indexOf('// A duplicate warning')),list);
+ list.revealItem({id:'new',name:'洗剤',inStock:false},{keepFilters:true,offerProduct:true});
+ assert.equal(list.page,'list');assert.equal(list.query,'洗剤');assert.equal(list.onlyOut,true);assert.deepEqual(shown,['new','just-added','new-item']);
+ list.revealItem({id:'other',name:'歯ブラシ',inStock:true},{keepFilters:true});
+ assert.equal(list.query,'');assert.equal(list.onlyOut,false);
+ console.log('New household item list reveal and product entry: OK');
+}
+
+ // All three action snackbar kinds use the same scroll dismissal logic.
+ {
+  const target={closest:()=>null},inside={closest:()=>true};
+  const ctx=vm.createContext({activeActionSnack:null,actionSnackScrollIntent:null,dismissActionSnackbar:()=>{ctx.activeActionSnack=null;ctx.actionSnackScrollIntent=null;}});
+  vm.runInContext(app.slice(app.indexOf('function noteActionSnackbarScroll('),app.indexOf('function enqueueActionSnackbar(')),ctx);
+  for(const kind of ['new-item','household','stock']){
+   ctx.activeActionSnack={kind};
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,kind);
+   ctx.noteActionSnackbarScroll({type:'touchmove',target:inside});
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,kind);
+   ctx.noteActionSnackbarScroll({type:'touchmove',target});
+   ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack,null);
+  }
+  ctx.activeActionSnack={kind:'new-item'};
+  ctx.noteActionSnackbarScroll({type:'wheel',target});
+  ctx.activeActionSnack={kind:'stock'};
+  ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack.kind,'stock','old scroll intent cannot dismiss a new notification');
+  ctx.noteActionSnackbarScroll({type:'keydown',key:'ArrowDown',target});
+  ctx.handleActionSnackbarScroll({target});assert.equal(ctx.activeActionSnack,null);
+  console.log('Common snackbar: user scroll dismissal, auto scroll and stale gesture protection OK');
+ }
+
+ // Per-product cache: changing one purchase preserves the other product's
+ // computed minima, while re-linking or deleting rows invalidates both sides.
+ {
+  const code=app.slice(app.indexOf('const recordJoin='),app.indexOf('function chainMinimaFromRows('));
+  const end=app.indexOf('\n}',app.indexOf('function chainMinimaFromRows('))+2;
+  const core=app.slice(app.indexOf('function chainMinimaFromRows('),end);
+  const ctx=vm.createContext({liveMode:true,liveRecords:{records:[],record_items:[]},allPreviewRecords:()=>ctx.liveRecords.records,allPreviewItems:()=>ctx.liveRecords.record_items,window:{},localStorage:{}});
+  vm.runInContext(code+core,ctx);
+  const records=[{record_id:'r',record_type:'receipt',record_date:'2026-12-01',chain_id:'c'}];
+  const rows=[{record_item_id:'a',record_id:'r',linked_product_id:'p',quantity:1,line_total_tax_included:100},{record_item_id:'b',record_id:'r',linked_product_id:'q',quantity:1,line_total_tax_included:200}];
+  const today=new Date('2026-12-08T12:00:00');
+  const update=details=>{ctx.liveRecords={records,record_items:details};return ctx.refreshPriceHistoryCache(records,details)};
+  const min=id=>ctx.chainMinima(id,'1y',records,ctx.liveRecords.record_items,today);
+  update(rows);const p=min('p'),q=min('q');assert.equal(p[0].price,100);assert.equal(q[0].price,200);
+  assert.equal(update(rows.map(r=>({...r,product_name_candidate:'ignored'}))),false);assert.equal(min('p'),p);
+  assert.equal(update([{...rows[0],line_total_tax_included:150},rows[1]]),true);assert.equal(min('p')[0].price,150);assert.equal(min('q'),q);
+  update([{...rows[0],linked_product_id:'q'},rows[1]]);assert.equal(min('p').length,0);assert.equal(min('q')[0].price,100);
+  update([]);assert.equal(min('q').length,0);
+  console.log('Per-product price history cache: unaffected minima retained, relink and deletion invalidation OK');
+ }

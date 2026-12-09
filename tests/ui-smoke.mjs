@@ -2297,3 +2297,13 @@ assert.deepEqual(Array.from(ui.listPriceText(inventoryTest)),['春キャベツ',
 ui.catalogue().products.pop();
 
 assert.ok(ui.detailHomeView().includes('値札読取')&&ui.detailHomeView().includes('準備中'),'Price tag reader is explicitly disabled');
+
+// Owner identities are separate card attributes, not grouping or tabs.
+{
+ const saved=ui.getItems();
+ ui.setItems([{id:'owner-a',name:'シャンプー',owner:'kazumasa',inStock:true,order:1},{id:'owner-b',name:'シャンプー',owner:'miyuu',inStock:false,order:2}]);
+ const markup=ui.listView();
+ assert.match(markup,/data-owner="kazumasa"/);assert.match(markup,/data-owner="miyuu"/);
+ assert.match(markup,/シャンプー（かずまさ）/);assert.match(markup,/シャンプー（みゆう）/);
+ assert.doesNotMatch(markup,/data-owner-tab/);ui.setItems(saved);
+}
