@@ -1,0 +1,120 @@
+name: Clean retired production GAS editor helpers
+on:
+  push:
+    branches: [release-v1.0.1-preparation]
+    paths: ['.github/workflows/production-v101-editor-cleanup.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kurashi-production-gas
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+      PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Validate all regressions and production bundle
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts fake-indexeddb@6.2.4 jsdom@26.1.0
+          node scripts/test-preview.mjs
+          node tests/production-gas-bundle.mjs
+          node tests/production-v1-release.mjs
+      - name: Verify and remove obsolete editor-only migration helpers
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = ec36d37436c2f42468a39c467e05cf0e52c8d293
+          root="$RUNNER_TEMP/prod-v101"
+          mkdir -p "$root"/{baseline,editor,deployed,verified}
+          git archive ec36d37436c2f42468a39c467e05cf0e52c8d293 gas scripts/build-production-gas.mjs | tar -x -C "$root/baseline"
+          node "$root/baseline/scripts/build-production-gas.mjs" "$root/baseline/bundle"
+          node scripts/build-production-gas.mjs "$root/new-bundle"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const root=process.env.RUNNER_TEMP+'/prod-v101',url=process.env.PROD_GAS_EXEC_URL||'';
+          if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url)||url.includes('AKfycbwn-SfXqRBIjJWVUUIKEsJuaUR6DLAEWbMVR-_rEB3iVZy2zi0ZNSA7JjNmyykvKjvdoQ'))throw Error('WRONG_PRODUCTION_URL');
+          JSON.parse(process.env.CLASPRC_JSON);
+          fs.writeFileSync(path.join(process.env.HOME,'.clasprc.json'),process.env.CLASPRC_JSON,{mode:0o600});
+          for(const dir of ['editor','deployed','verified'])fs.writeFileSync(root+'/'+dir+'/.clasp.json',JSON.stringify({scriptId:'1jwI1-JXga74JntHGKfqCm0luDYJueEPDCfQBrbF1SIcE3EHdrlC67bBn',rootDir:'.'}));
+          NODE
+          cd "$root/editor"
+          npx --yes @google/clasp@3 pull > "$root/pull.log" 2>&1
+          npx --yes @google/clasp@3 list-deployments > "$root/deployments.txt" 2>&1
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const root=process.env.RUNNER_TEMP+'/prod-v101',id=process.env.PROD_GAS_EXEC_URL.match(/\/s\/([^/]+)\/exec$/)[1];
+          const lines=fs.readFileSync(root+'/deployments.txt','utf8').split(/\r?\n/).filter(l=>l.includes(id));
+          if(lines.length!==1||lines[0].match(/@\s*(\d+)\b/)?.[1]!=='7')throw Error('PRODUCTION_DEPLOYMENT_NOT_VERSION_7');
+          NODE
+          cd "$root/deployed"
+          npx --yes @google/clasp@3 pull --versionNumber 7 > "$root/version-pull.log" 2>&1
+          curl --fail --silent --location --max-time 90 -H 'Content-Type: text/plain;charset=utf-8' --data '{"action":"bootstrap","payload":{},"client_schema_version":2,"schema_version":2,"snapshot_protocol":1}' "$PROD_GAS_EXEC_URL" > "$root/bootstrap.json"
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import vm from 'node:vm';
+          const root=process.env.RUNNER_TEMP+'/prod-v101',repo=process.env.GITHUB_WORKSPACE;
+          const read=f=>fs.readFileSync(f,'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').trimEnd();
+          const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
+          const editor=root+'/editor',deployed=root+'/deployed',files=list(deployed);
+          const x=JSON.parse(read(root+'/bootstrap.json')),d=x.data;
+          if(x.ok!==true||d?.status!=='snapshot_manifest'||d.schema_version!==2||d.owner_enabled||!d.generation_id||!Number.isSafeInteger(d.sequence_no))throw Error('PRODUCTION_BOOTSTRAP_NOT_READY:'+String(x.error?.code||'UNKNOWN'));
+          console.log('PRODUCTION_READONLY_OK sequence='+d.sequence_no);
+          const helper='ProductionV101OwnerBackup.js',localHelper=repo+'/diagnostics/ProductionV101OwnerBackup.gs';
+          const core=['Api','Setup'].map(n=>{const matches=files.filter(f=>f===n+'.js'||f===n+'.gs');if(matches.length!==1)throw Error('MISSING_CORE_'+n);return matches[0]});
+          for(const f of core)if(read(deployed+'/'+f)!==read(root+'/baseline/bundle/'+f.replace(/\.js$/,'.gs')))throw Error('DEPLOYED_BASELINE_MISMATCH:'+f);
+          const extras=files.filter(f=>!core.includes(f));
+          if(!extras.includes('appsscript.json')||extras.some(f=>f!=='appsscript.json'&&!/\.(gs|js)$/.test(f)))throw Error('UNEXPECTED_PROJECT_LAYOUT');
+          const current=list(editor);
+          if(current.some(f=>!files.includes(f)&&f!==helper)||files.some(f=>!current.includes(f)))throw Error('EDITOR_LAYOUT_CHANGED');
+          for(const f of extras)if(read(editor+'/'+f)!==read(deployed+'/'+f))throw Error('UNREVIEWED_EDITOR_SOURCE:'+f);
+          if(!core.every(f=>read(editor+'/'+f)===read(root+'/new-bundle/'+f.replace(/\.js$/,'.gs')))||!current.includes(helper)||read(editor+'/'+helper)!==read(localHelper))throw Error('STAGED_CANDIDATE_NOT_VERIFIED');
+          // Only files whose former role is explicitly retired. The v7
+          // deployed source remains an immutable copy. Unknown files stay.
+          const retired=new Set(['ProductionRecoveryBackup','ProductionV1Backup','ProductionV2ManualVerify','SchemaV2','SchemaAudit']);
+          const removing=extras.filter(f=>retired.has(f.replace(/\.(js|gs)$/,'')));
+          const known=new Set();
+          for(const file of removing){
+            const src=read(editor+'/'+file);
+            for(const m of src.matchAll(/^(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)\b/gm))known.add(m[1]);
+          }
+          for(const file of current.filter(f=>!removing.includes(f)&&/\.(js|gs)$/.test(f))){
+            const src=read(editor+'/'+file);
+            for(const name of known)if(new RegExp('\\b'+name.replace(/\$/g,'\\$')+'\\b').test(src))throw Error('RETIRED_SOURCE_STILL_REFERENCED:'+file+':'+name);
+          }
+          fs.cpSync(editor,root+'/stage',{recursive:true});
+          for(const file of removing)fs.unlinkSync(root+'/stage/'+file);
+          console.log('RETIRED_EDITOR_FILES '+JSON.stringify(removing));
+          console.log('RETAINED_EDITOR_FILES '+JSON.stringify(list(root+'/stage')));
+          const scripts=list(root+'/stage').filter(f=>/\.(js|gs)$/.test(f)).map(f=>read(root+'/stage/'+f));
+          const names=new Set();
+          for(const s of scripts)for(const m of s.matchAll(/^function\s+([A-Za-z_$][\w$]*)\s*\(/gm)){if(names.has(m[1]))throw Error('DUPLICATE_FUNCTION:'+m[1]);names.add(m[1])}
+          new vm.Script(scripts.join('\n;\n'));
+          if(!names.has('kurashiBackupProductionV101')||!names.has('kurashiMigrateOwnerSchema'))throw Error('MISSING_MIGRATION_FUNCTION');
+          NODE
+          cd "$root/stage"
+          npx --yes @google/clasp@3 push --force > "$root/push.log" 2>&1
+          cd "$root/verified"
+          npx --yes @google/clasp@3 pull > "$root/verify.log" 2>&1
+          npx --yes @google/clasp@3 list-deployments > "$root/deployments-after.txt" 2>&1
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const root=process.env.RUNNER_TEMP+'/prod-v101';
+          const read=f=>fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n').trimEnd();
+          const list=d=>fs.readdirSync(d).filter(f=>!f.startsWith('.')).sort();
+          const files=list(root+'/stage');
+          if(JSON.stringify(files)!==JSON.stringify(list('.'))||files.some(f=>read(f)!==read(root+'/stage/'+f)))throw Error('STAGED_SOURCE_MISMATCH');
+          if(read(root+'/deployments.txt')!==read(root+'/deployments-after.txt'))throw Error('DEPLOYMENT_CHANGED');
+          console.log('PRODUCTION_V101_EDITOR_CLEANUP_VERIFIED');
+          NODE
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/prod-v101" "$HOME/.clasprc.json"
