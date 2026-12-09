@@ -1,6 +1,6 @@
 # くらしストック｜本番環境の運用・移行準備
 
-2026-12-06更新。本番v1.0.0／試作v0.99.71。一般的な移行手順と今回の実施記録を区別する。**本番移行は利用者の明示承認後に限る。**
+2026-12-09更新。本番v1.0.1／試作v0.99.81。一般的な移行手順と今回の実施記録を区別する。**本番移行は利用者の明示承認後に限る。**
 
 ## 1. 維持する環境
 | 項目 | 試作 | 本番 |
@@ -8,7 +8,7 @@
 | ブランチ | preview-v99-household-first | main |
 | PWA | /household-pwa/previews/preview-v99-household-first/ | /household-pwa/ |
 | GAS／Sheets | 既存の試作専用 | 既存の本番専用 |
-| スキーマ | 2-sync（9シート78列） | 2-sync（9シート78列、旧アーカイブ12シートは別途保持） |
+| スキーマ | 2-sync-owner（9シート79列） | 2-sync-owner（9シート79列、旧アーカイブ12シートは別途保持） |
 | IndexedDB | kurashi-stock-operations-v99-flat | kurashi-stock-operations-production-v1 |
 | 認証 | temporary-household | temporary-household |
 
@@ -44,3 +44,8 @@
 - 既存本番の公開版を変えず、候補APIとSetupおよび本番専用バックアップ関数をエディタのみに配置。旧公開版のソース一致・バージョン7・本番専用接続先を検証する。
 - 全端末の未反映操作・下書きがないことを確認して利用を停止。GASエディタで kurashiBackupProductionV101 を実行し、全シートと設定のコピーが検証済みであることを確認する。続いて kurashiMigrateOwnerSchema を実行し、78→79列、連番不変、世代変更の結果を確認する。
 - その後、既存デプロイメントのみ更新し読み取り検証、最後にmainを公開する。切替途中に旧APIが拒否するのは想定内。旧APIに単純に戻さず、問題時は利用停止と保全を優先。旧バックアップで新しいデータを上書きしない。
+
+### v1.0.1 実施記録
+- バックアップ検証：全21物理シート、設定、連番215、prepared 0。所有者列移行完了：79列、連番215不変、世代更新。
+- 旧移行用GASファイル8件をエディタから削除し、Git・旧デプロイメントに履歴を保持。
+- GASバージョン8公開・ソース一致：[公開記録](https://github.com/Tokky0117/household-pwa/actions/runs/48288119203)。公開直後の分割取得でSCHEMA_CUTOVER_REQUIREDが出たため、書き込み・再配信を伴わない[再検証](https://github.com/Tokky0117/household-pwa/actions/runs/48297885104)を実施。本番PWA公開・配信一致はmainのActions、本番実機確認は利用者の結果を参照。

@@ -1,6 +1,6 @@
 # くらしストック｜継続改善バックログ
 
-更新：2026-12-06。本番v1.0.0／試作v0.99.71。現行仕様は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)。
+更新：2026-12-09。本番v1.0.1／試作v0.99.81。現行仕様は [CURRENT_REQUIREMENTS.md](CURRENT_REQUIREMENTS.md)。
 実装済みと実機受入済みを区別する。下記は現時点の確認事項・仕様差であり、無断の仕様変更指示ではない。
 
 | ID | 対象 | 確認事項 | 優先度 | 状態 |
@@ -19,3 +19,5 @@
 
 ## 履歴
 [過去の改善項目・完了記録（固定コミット）](https://github.com/Tokky0117/household-pwa/blob/8c15824f2385173779f043aebde71ee153ccc0ca/IMPROVEMENT_BACKLOG.md)。履歴を現行課題として再登録しない。
+
+- v1.0.1：試作実機9項目OK。自動削除・複数端末は実機未確認（自動テスト成功）、定量的速度測定未実施。本番実機確認は別途。

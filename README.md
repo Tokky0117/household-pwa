@@ -4,9 +4,9 @@
 
 | 環境 | ブランチ | ソースバージョン | 状況 |
 | --- | --- | --- | --- |
-| 本番 | main | v1.0.0 | 移行版、実機受入は別途 |
+| 本番 | main | v1.0.1 | 本番実機受入は別途 |
 | 試作 | preview-v99-household-first | v0.99.81 | 受入済み（9/11実機OK・残2自動テストOK） |
-| 本番候補 | release-v1.0.1-preparation | v1.0.1 | バックアップ・所有者列移行・公開前 |
+| 本番移行記録 | release-v1.0.1-preparation | v1.0.1 | 移行・検証履歴。再実行禁止 |
 | 本番移行記録 | release-v1.0.0-preparation | v1.0.0 | 移行・検証の履歴。再実行禁止 |
 
 - [本番アプリ](https://tokky0117.github.io/household-pwa/) ／ [試作アプリ](https://tokky0117.github.io/household-pwa/previews/preview-v99-household-first/)
@@ -15,7 +15,7 @@
 - [画面別UI仕様](SCREEN_UI_SPEC.md) ／ [共通UIのガイドライン](UI_GUIDELINES.md) ／ [コード整理履歴](CODE_MAINTENANCE_AUDIT.md)
 - [残課題・実機受入](IMPROVEMENT_BACKLOG.md) ／ [本番運用・移行準備](PRODUCTION_SETUP.md)
 
-本番は9シート78列（2-sync）、試作は79列（2-sync-owner）。APIスキーマ2。本番の旧アーカイブは保持する。GAS、Sheets、IndexedDB、公開URLは環境ごとに分離し、ユーザー承認なしにmainや本番GASを変更しない。
+本番・試作とも9シート79列（2-sync-owner）。APIスキーマ2。本番の旧アーカイブは保持する。GAS、Sheets、IndexedDB、公開URLは環境ごとに分離し、ユーザー承認なしにmainや本番GASを変更しない。
 新規構築・旧移行関数の再実行・試作データの本番コピーは禁止。現行スキーマ正本はgas/Setup.gs、ビルドはscripts/build-production*.mjs、公開・自動テストは.github/workflows/pages-previews.yml。試作GASのコード変更時は.github/workflows/gas-stage-v99.ymlでも全21スイートを実行する。テストファイルのみの変更ではGAS再公開しない。
 
 ## 実装・試作公開の完了条件（恒久ルール）
