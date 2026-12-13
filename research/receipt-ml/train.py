@@ -11,6 +11,7 @@ import re
 import unicodedata
 from pathlib import Path
 from collections import Counter
+from reconstruct import reconstruct,receipt_score,aggregate,self_test as reconstruction_self_test
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -173,6 +174,12 @@ def train_and_compare(docs):
         part["observations"]+=d["observations"]
         part["goldTokens"]+=d["goldTokens"]
         if s!="train":
+            # Keep only OCR text, held-out truth and existing baseline counters.
+            # The reconstruction function receives features/text only.
+            if "truth" in g:
+                d["receiptTruth"]=g["truth"]
+                d["ocrTexts"]=[o["text"] for o in doc["ocr"]["observations"]]
+                d["baseline"]={k:m[k] for k in ("goldItems","predictedItems","nameMatches","tupleMatches","tupleExact","countExact","totalExact")}
             data.append(d)
             continue
         f, labels=d["features"],d["labels"]
@@ -208,8 +215,15 @@ def train_and_compare(docs):
             actual, predicted = [], []
             oracle_counts = np.zeros(3,dtype=int)
             cascade_counts = np.zeros(3,dtype=int)
+            receipt_scores,baseline_scores=[],[]
+            abstained_fields=0
             for d in [d for d in data if d["split"] == s]:
                 f, labels = d["features"], d["labels"]
+                if "receiptTruth" in d:
+                    candidate=reconstruct(f,d["ocrTexts"],role_model,link_model,pair_features)
+                    receipt_scores.append(receipt_score(d["receiptTruth"],candidate))
+                    baseline_scores.append(d["baseline"])
+                    abstained_fields+=candidate["abstainedFields"]
                 if not labels:
                     continue
                 ids = list(labels)
@@ -234,6 +248,9 @@ def train_and_compare(docs):
                 "unseenRoles":sorted(set(actual)-set(ry)),
                 "linkOracleRoles":links_metrics(*map(int,oracle_counts)),
                 "linkPredictedRoles":links_metrics(*map(int,cascade_counts))}
+            if receipt_scores:
+                results[s]["receiptComparison"]={"scope":"all observations, printed name/quantity/gross amount and footer only",
+                    "baseline":aggregate(baseline_scores),"ml":aggregate(receipt_scores),"abstainedFields":abstained_fields}
         report["models"][kind] = results
     report["peakProcessRssKiB"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
@@ -295,6 +312,7 @@ def self_test():
         b.add("label",[i])
     assert a.seen["label"]==100 and len(a.rows["label"])==3
     assert np.array_equal(a.arrays()[0],b.arrays()[0])
+    reconstruction_self_test()
     print("TRAINING_CONTRACT_SELF_TEST passed")
 
 if __name__ == "__main__":
