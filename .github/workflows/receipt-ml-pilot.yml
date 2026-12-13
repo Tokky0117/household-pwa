@@ -1,0 +1,37 @@
+name: Synthetic receipt OCR research pilot
+on:
+  push:
+    branches: [preview-v99-household-first]
+    paths:
+      - 'research/receipt-ml/**'
+      - '.github/workflows/receipt-ml-pilot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pilot:
+    if: github.ref == 'refs/heads/preview-v99-household-first'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned OCR dependencies and browser
+        run: |
+          npm ci --prefix ocr-lab --ignore-scripts
+          (cd ocr-lab && npx playwright install --with-deps chromium)
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Test research contracts
+        run: node research/receipt-ml/test.mjs
+      - name: Build isolated research OCR engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RECEIPT_ML_BUILD_DIR="$RUNNER_TEMP/receipt-ml-engine"
+          (cd ocr-lab && npx vite build --config ../research/receipt-ml/vite.config.mjs && OCR_LAB_OUT="$RECEIPT_ML_BUILD_DIR" node prepare-assets.mjs)
+      - name: Evaluate 6 layout families, clean and degraded PNGs
+        shell: bash
+        run: node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-results" 1
