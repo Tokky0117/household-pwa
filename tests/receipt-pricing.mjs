@@ -192,4 +192,95 @@ check('canonical persistence contract rejects tampering and extra metadata',()=>
  }
 });
 
+
+// Stage 3 adapters: all data is synthetic; no image or OCR of an actual receipt.
+const v2Sample="解析形式：写真から再解析（価格情報）\n店舗：試験店舗\n購入日：2026-12-04\n税込合計：1089\n購入点数：3\n税区分：外税\n税額内訳：外税/10/99\n税率別小計：外税/10/課税/一括割引後/990/3\n一括割引：外税/110/1,2/なし\n明細1\n商品名：匿名商品A\n数量：1\n税区分：外税\n課税区分：課税\n税率：10\n印字金額：300\n金額種別：割引前\n印字単価：不明\n割引前金額：300\n個別値引き：0\n商品名候補：なし\n内容量：不明\n明細2\n商品名：匿名商品B\n数量：2\n税区分：外税\n課税区分：課税\n税率：10\n印字金額：800\n金額種別：割引前\n印字単価：400\n割引前金額：800\n個別値引き：0\n商品名候補：なし\n内容量：不明\n取込終了";
+const adapterSource=['receipt-line-rules.js','receipt-item-assembler.js','receipt-validation.js','receipt-amounts.js','receipt-structure.js','receipt-pricing.js','input-validation.js','receipt-chatgpt-import.js'].map(file=>readFileSync(new URL('../'+file,import.meta.url),'utf8')).join('\n');
+const {structure,imports}=vm.runInNewContext(adapterSource+';({structure:KurashiReceiptStructure,imports:KurashiReceiptImport})');
+
+check('OCR pricing separates adjacent classification discounts from printed line amounts',()=>{
+ const parsed=structure.parse('※ 商品A ¥100\n分類一括割引 10% -10\n※ 商品B ¥200\n分類一括割引 10%\n-20\n小計 ¥270\n外税額 8% ¥22\n合計 ¥292');
+ const evidence=structure.pricingInput(parsed);
+ assert.equal(evidence.status,'candidate',JSON.stringify(evidence));
+ assert.deepEqual(plain(evidence.input.groupDiscounts.map(g=>g.lineKeys)),[['line-1'],['line-2']]);
+ assert.deepEqual(plain(evidence.input.lines.map(l=>l.individualDiscount)),[0,0]);
+ const calculated=pricing.calculate(evidence.input);
+ assert.equal(calculated.status,'calculated',JSON.stringify(calculated));
+ assert.deepEqual(plain(calculated.lines.map(l=>l.displayAmount)),[100,200]);
+ assert.deepEqual(plain(calculated.lines.map(l=>l.line_total_tax_included)),[97,195]);
+ assert.deepEqual(plain(calculated.lines.map(l=>l.line_total_before_discount_tax_included)),[108,216]);
+ assert.deepEqual(plain(parsed.items.map(l=>l.netAmount)),[90,180],'legacy path unchanged');
+});
+check('OCR group discount scope, per-rate printed tax and unknown scope',()=>{
+ const parsed=structure.parse('匿名A ¥300\n------------\n匿名B ¥200\n匿名C ¥200\nまとめ値引 -¥40\n------------\n小計 10%対象(3点) ¥660\n消費税等外税(10%) ¥66\n合計 ¥726');
+ const evidence=structure.pricingInput(parsed);
+ assert.equal(evidence.status,'candidate',JSON.stringify(evidence));
+ const result=pricing.calculate(evidence.input);
+ assert.equal(result.status,'calculated',JSON.stringify(result));
+ assert.deepEqual(plain(result.lines.map(l=>l.displayAmount)),[300,200,200]);
+ assert.deepEqual(plain(result.lines.map(l=>l.netAmount)),[300,180,180]);
+ for(const raw of [
+  '商品A ¥100\n商品B ¥100\n一括割引 -20\n小計 ¥180\n外税額 10% ¥18\n合計 ¥198',
+  '商品A ¥100\n小計 ¥100\n一括割引 -10\n外税額 10% ¥9\n合計 ¥99',
+  '商品A ¥100\n商品名欠落\n分類一括割引 10% -10\n小計 ¥90\n外税額 10% ¥9\n合計 ¥99'
+ ]){
+  assert.equal(structure.pricingInput(structure.parse(raw)).status,'unresolved',raw);
+ }
+});
+check('AI pricing v2 readable output, independent calculation, strict assist identity',()=>{
+ const rebuilt=imports.parseChatGptPricingResponse(v2Sample);
+ assert.equal(rebuilt.version,'kurashi-receipt-rebuild-2');
+ assert.equal(rebuilt.calculation.status,'calculated');
+ assert.equal(rebuilt.photoConfirmed,false);
+ assert.deepEqual(plain(rebuilt.calculation.lines.map(l=>l.displayAmount)),[300,800]);
+ assert.deepEqual(plain(rebuilt.calculation.lines.map(l=>l.line_total_tax_included)),[297,792]);
+ assert.deepEqual(plain(rebuilt.calculation.lines.map(l=>l.line_total_before_discount_tax_included)),[330,880]);
+ const unknown=imports.parseChatGptPricingResponse(v2Sample.replace('一括割引：外税/110/1,2/なし','一括割引：外税/110/不明/なし'));
+ assert.equal(unknown.calculation.status,'unresolved');
+ assert.equal(imports.parseChatGptPricingResponse(v2Sample.replace('税込合計：1089','税込合計：1088')).calculation.status,'unresolved');
+ const assist=v2Sample.replace('写真から再解析（価格情報）','読み取り結果の修正（価格情報）')
+  .replace('商品名：匿名商品A','行ID：a\n読み取り名：匿名商品A')
+  .replace('商品名：匿名商品B','行ID：b\n読み取り名：匿名商品B');
+ const reference={items:[{rowId:'a',ocrName:'匿名商品A'},{rowId:'b',ocrName:'匿名商品B'}]};
+ assert.equal(imports.parseChatGptPricingResponse(assist,reference).version,'kurashi-receipt-assist-2');
+ assert.throws(()=>imports.parseChatGptPricingResponse(assist,{items:[...reference.items].reverse()}),/PRICING_OCR_IDENTITY_MISMATCH/);
+ assert.throws(()=>imports.parseChatGptPricingResponse(assist.replace('読み取り名：匿名商品A','読み取り名：別商品'),reference),/PRICING_OCR_IDENTITY_MISMATCH/);
+ assert.match(imports.makeChatGptPricingPrompt(reference),/税込明細への配賦計算はアプリが行う/);
+});
+
+
+check('trial backup wrapper verifies original copy and interrupted migration',()=>{
+ const diagnostic=readFileSync(new URL('../diagnostics/SchemaV2.gs',import.meta.url),'utf8');
+ const wrapper=diagnostic.slice(diagnostic.indexOf('function kurashiMigrateTrialPricingAfterQueueCheck(){'));
+ const owner={records:['record_id'],record_items:['record_item_id'],households:['household_id']};
+ const next={...owner,records:['record_id','receipt_pricing'],
+  record_items:['record_item_id','line_pricing','line_total_before_discount_tax_included']};
+ const clone=v=>JSON.parse(JSON.stringify(v));
+ let current=Object.fromEntries(Object.entries(owner).map(([name,h])=>[name,{values:[[...h],['row']],formulas:[[''],['']]}]));
+ current.extra={values:[['retained']],formulas:[['']]};
+ let backup=null,contents=null,version='2-sync-owner',wrong=false,access='PRIVATE';
+ const state={committed_sequence:5,pending:null,generation_id:'old',delta_floor:3};
+ const properties={SPREADSHEET_ID:'trial',KURASHI_SCHEMA_VERSION:version,KURASHI_SYNC_CONTROL:JSON.stringify(state),OTHER:'private'};
+ const props={getProperties:()=>({...properties}),getProperty:k=>properties[k],setProperty:(k,v)=>{properties[k]=v}};
+ const backupBook={getId:()=> 'backup'};
+ const book={getId:()=> 'trial',copy:()=>{backup=clone(current);return backupBook}};
+ const file={getId:()=> 'properties',getSharingAccess:()=>access,setSharing:a=>{access=a},getBlob:()=>({getDataAsString:()=>contents})};
+ const drive={Access:{PRIVATE:'PRIVATE'},Permission:{NONE:'NONE'},createFile:(_n,v)=>{contents=v;return file},getFileById:()=>file};
+ const run=new Function('kurashiV2TrialBook_','kurashiPricingMigration_','kurashiV2Capture_','kurashiV2Eq_','DriveApp','MimeType',
+  'SpreadsheetApp','KURASHI_OWNER_SCHEMA','KURASHI_PRICING_SCHEMA','KURASHI_SYNC_STATE_',wrapper+';return kurashiMigrateTrialPricingAfterQueueCheck;')(
+  ()=>({getId:()=>wrong?'not-trial':'trial'}),(_write,verify)=>verify(book,props,version,state),
+  b=>clone(b===book?current:backup),(a,b)=>JSON.stringify(a)===JSON.stringify(b),drive,{PLAIN_TEXT:'text/plain'},
+  {openById:()=>backupBook},owner,next,'KURASHI_SYNC_CONTROL');
+ wrong=true;assert.throws(run,/WRONG_TRIAL_WORKBOOK/);wrong=false;
+ assert.equal(run(),true);
+ assert.equal(JSON.parse(contents).OTHER,'private');
+ assert.equal(JSON.parse(properties.KURASHI_PRICING_BACKUP).sequence,5);
+ version='2-sync-owner-pricing-migrating';properties.KURASHI_SCHEMA_VERSION=version;
+ current.records.values[0].push('receipt_pricing');current.records.values[1].push('');
+ current.records.formulas.forEach(r=>r.push(''));
+ assert.equal(run(),true);
+ current.records.values[1][0]='changed';
+ assert.throws(run,/PRICING_ORIGINAL_BACKUP_MISMATCH/);
+});
+
 console.log('Receipt pricing: '+passed+' scenario groups passed');

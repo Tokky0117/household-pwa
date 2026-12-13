@@ -7,7 +7,8 @@
   quantityUnit,quantityUnitKo,quantityPrice,pointQuantityPrice,pointQuantityUnit,rateSubtotal,externalRateTax,pointCode,divider,janQuantityPrice,pricedWithYen,pricedPlain,name,validJan13}=lineRules;
  function parse(source){
   const rawText=String(source||''), items=[], warnings=[], adjustments=[];
-  const taxBreakdown=[],rateBases=new Map(),rateCounts=new Map(),rateSubtotals=new Map();
+  const taxBreakdown=[],rateBases=new Map(),rateCounts=new Map(),rateSubtotals=new Map(),pricingGroups=[];
+  let pricingDiscountUncertain=false;
   let rateSummaryConflict=false,groupStart=null;
   const lines=rawText.split(/\r?\n/);
   const lineTokens=lines.map((raw,i)=>({...lineRules.classifyLine(raw),line:i+1}));
@@ -24,9 +25,20 @@
    last=itemAssembler.makeItem(rawName,q,unit,amount,indices,lines);
    items.push(last);pending=null;return last;
   };
-  const discount=(amount,i)=>{
+  const discount=(amount,i,label='')=>{
    if(!last){adjustments.push({amount:-amount,sourceLine:i});warn('unassigned_discount',i);return;}
+   const before=last.netAmount;
+   const prev=last.sourceLines.at(-1);
+   const adjacent=prev===i-1||prev===i-2&&lineTokens[i-2]?.text===label;
+   const attributable=adjacent&&!pending;
    Object.assign(last,itemAssembler.applyDiscount(last,amount,i,lines[i-1]));
+   // A classification-wide offer printed directly after a product is a
+   // separate adjustment, even if the legacy net total allocates it here.
+   if(/^分類一括割引/.test(label)&&before>=amount&&attributable){
+    pricingGroups.push({amount,itemIndices:[items.indexOf(last)],allocations:[amount],sourceLine:i});
+   }else if(/一括|まとめ|全品/.test(label)){
+    pricingDiscountUncertain=true;
+   }
   };
   for(let i=0;i<lines.length;i++){
    const l=lineTokens[i].text;if(!l)continue;const ix=i+1;let m;
@@ -93,7 +105,12 @@
     if(rateBases.has(rate)&&rateBases.get(rate)!==base)warn('conflicting_tax_rate_bases',ix);
     rateBases.set(rate,base);continue;
    }
-   if(summary)continue;
+   if(summary){
+    // A footer-level offer without an explicit scope must never be inferred
+    // from a store name or treated as a product's individual discount.
+    if(!lineRules.isPaymentOrFooter(l)&&lineRules.isDiscountLabel(l))pricingDiscountUncertain=true;
+    continue;
+   }
    if(divider.test(l)){groupStart=items.length;pending=null;continue;}
    if(pointCode.test(l)){if(pending){warn('unpriced_name',pending.line);pending=null;}continue;}
    // Some OCR layouts split "分類一括割引 10%" and its negative amount.
@@ -101,8 +118,9 @@
    if(discountPending!==null){
     const negative=lineRules.readNegativeAmount(l,true);
     if(negative!==null){
-     discount(negative,ix);discountPending=null;continue;
+     discount(negative,ix,lineTokens[discountPending-1].text);discountPending=null;continue;
     }
+    pricingDiscountUncertain=true;
     discountPending=null;
    }
    if(registerMetadata.test(l)){pending=null;continue;}
@@ -169,10 +187,12 @@
       const ranked=[...parts].sort((a,b)=>b.rem-a.rem||a.index-b.index);
       for(let j=0;j<left;j++)ranked[j].part++;
       for(const x of parts)Object.assign(x.row,itemAssembler.applyDiscount(x.row,x.part,ix,lines[i]));
+      pricingGroups.push({amount:inlineDiscount,itemIndices:rows.map(row=>items.indexOf(row)),allocations:parts.map(x=>x.part),sourceLine:ix});
       groupStart=null;
      }else {warn('unassigned_discount',ix);adjustments.push({amount:-inlineDiscount,sourceLine:ix});}
-    }else if(inlineDiscount!==null)discount(inlineDiscount,ix);
+    }else if(inlineDiscount!==null)discount(inlineDiscount,ix,l);
     else if(last)discountPending=ix;
+    else pricingDiscountUncertain=true;
     // Discount rows never count as products.
     pending=null;continue;
    }
@@ -271,6 +291,7 @@
     pending={raw:lines[i],line:ix};
    }else {pending=null;}
   }
+  if(discountPending!==null)pricingDiscountUncertain=true;
   if(splitQuantity)warn('ambiguous_quantity_row',splitQuantity.quantityLine);
   if(janPending)warn('jan_incomplete_item',janPending.line);
   if(pending)warn('unpriced_name',pending.line);
@@ -307,6 +328,7 @@
   const external=/外税|^税(?:8|10)%/m.test(normalizedText);
   const included=/内税|内消費税|内\s*(?:8|10)%|消費税.*\)/.test(normalizedText)||items.some(x=>x.taxBasis==='included');
   const taxBasis=external?'excluded':included?'included':'unknown';
+  const hasExplicitIncludedItem=items.some(x=>x.taxBasis==='included');
   for(const item of items){item.taxBasis=taxBasis;item.taxIncludedAmount=taxBasis==='included'?item.netAmount:null;}
   const taxAllocation=rateSummaryConflict?{status:'unresolved',reason:'tax_rate_base_mismatch'}:root.KurashiReceiptAmounts.allocateExternalTax(items,{taxBasis,taxBreakdown,taxTotal,subtotal,receiptTotal,rateBases,rawText:normalizedText});
   if(taxBasis==='excluded'&&taxAllocation.status!=='allocated')warn('unresolved_tax_allocation',null);
@@ -347,8 +369,14 @@
   }
   const unresolvedRows=[...unresolvedByLine.values()].sort((a,b)=>a.line-b.line);
   const lineRoles=lineTokens.map(t=>({line:t.line,role:t.role}));
+  // Numeric evidence for the new pricing contract; leave the legacy
+  // parse fields intact until the review UI is migrated.
+  const pricingEvidence={groups:pricingGroups,discountScopeUncertain:pricingDiscountUncertain,
+   rateBases:[...rateBases].map(([rate,amount])=>({rate,amount,count:rateCounts.get(rate)??null})),
+   basisConflict:external&&hasExplicitIncludedItem,
+   taxCategoryUncertain:/非課税|不課税|免税/.test(normalizedText)};
   return {rawText,items,adjustments,warnings,receiptTotal,subtotal,taxTotal,
-   taxBreakdown,taxBasis,taxAllocation,printedCount,
+   taxBreakdown,taxBasis,taxAllocation,printedCount,pricingEvidence,
    reconciliation:validation.reconciliation,validation,lineRoles,unresolvedRows};
  }
  // Backward-compatible public adapter: all warning scope decisions are shared.
@@ -395,5 +423,55 @@
   if(result.length>12000)throw Error('MERCHANDISE_TOO_LONG');
   return result;
  }
- root.KurashiReceiptStructure={parse,warningScopes,merchandiseExcerpt};
+
+ // Convert only supported numeric evidence into the new calculator input.
+ // No raw OCR text, product names or photo bytes are stored in this object.
+ // A candidate is not photo confirmation, even if the arithmetic matches.
+ function pricingInput(receipt){
+  const e=receipt?.pricingEvidence;
+  const unresolved=reason=>({status:'unresolved',reason,input:null});
+  if(!e||!receipt.items?.length)return unresolved('missing_pricing_evidence');
+  if(e.discountScopeUncertain||receipt.adjustments?.length)return unresolved('uncertain_discount_scope');
+  if(e.basisConflict||e.taxCategoryUncertain||!['included','excluded'].includes(receipt.taxBasis))
+   return unresolved('uncertain_tax_basis_or_category');
+  if(receipt.warnings?.some(w=>/^(?:conflicting_|ambiguous_|unassigned_|orphan_|invalid_item|invalid_quantity|unreadable_printed_count|incomplete_coupon|discount_quantity_mismatch)/.test(w.code)))
+   return unresolved('uncertain_structure');
+  const used=receipt.items.flatMap(x=>x.sourceLines||[]);
+  if(receipt.warnings?.some(w=>w.code==='unpriced_name'&&w.line>=Math.min(...used)&&w.line<=Math.max(...used)))return unresolved('uncertain_structure');
+  if(receipt.items.some(x=>x.issues?.some(issue=>['negative_net','unit_quantity_mismatch','quantity_ocr_ambiguous'].includes(issue))))
+   return unresolved('uncertain_line_amount');
+  const taxBasis=receipt.taxBasis;
+  // Only actual printed tax rows are evidence; the calculator may derive
+  // one missing external tax amount from a known rate and printed total.
+  const printedTaxes=receipt.taxBreakdown.filter(t=>!t.evidence&&Number.isSafeInteger(t.sourceLine))
+   .map(t=>({taxBasis,taxRate:t.rate,amount:t.amount}));
+  const knownRates=[...new Set([...printedTaxes.map(t=>t.taxRate),...e.rateBases.map(t=>t.rate),
+   ...receipt.taxBreakdown.filter(t=>t.evidence==='printed-total-minus-verified-net-items').map(t=>t.rate)])];
+  const reducedMark=/[※＊*].{0,14}(?:軽減税率|軽減税|8\s*%)/.test(receipt.rawText)||
+   /(?:軽減税率|軽減税|8\s*%).{0,14}[※＊*]/.test(receipt.rawText);
+  const rowKey=i=>'line-'+(i+1);
+  const groupAmounts=receipt.items.map(()=>0);
+  for(const g of e.groups)g.itemIndices.forEach((index,j)=>groupAmounts[index]+=g.allocations[j]);
+  const lines=receipt.items.map((item,i)=>{
+   let rate=knownRates.length===1?knownRates[0]:null;
+   if(knownRates.length===2&&knownRates.includes(8)&&knownRates.includes(10)&&reducedMark)
+    rate=/^\s*[※＊*]/.test(item.rawName)?8:10;
+   return {version:1,lineKey:rowKey(i),quantity:item.quantity,taxBasis,taxCategory:'taxable',taxRate:rate,
+    printedAmount:item.grossAmount,printedAmountRole:'gross',printedUnitPrice:Number.isSafeInteger(item.unitPrice)?item.unitPrice:null,
+    grossAmount:item.grossAmount,individualDiscount:item.discount-groupAmounts[i],excluded:false};
+  });
+  const groupDiscounts=e.groups.map((g,i)=>({key:'discount-'+(i+1),amount:g.amount,taxBasis,
+   lineKeys:g.itemIndices.map(rowKey),taxAmounts:null}));
+  const printedSubtotals=e.rateBases.map(t=>({taxBasis,taxRate:t.rate,taxCategory:'taxable',
+   phase:'after-group',amount:t.amount,count:t.count}));
+  if(receipt.subtotal!==null)printedSubtotals.push({taxBasis,taxRate:null,taxCategory:null,
+   phase:'after-group',amount:receipt.subtotal,count:null});
+  const input={version:1,taxBasis,printedTotal:receipt.receiptTotal,printedCount:receipt.printedCount,
+   printedTaxes,printedSubtotals,groupDiscounts,lines};
+  // Actual arithmetic is performed by the same receipt-pricing module used
+  // in GAS. Do not transform a failed calculation into a valid legacy amount.
+  return {status:'candidate',input,photoConfirmed:false};
+ }
+
+ root.KurashiReceiptStructure={parse,warningScopes,merchandiseExcerpt,pricingInput};
 })(typeof window==='undefined'?globalThis:window);

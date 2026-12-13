@@ -664,7 +664,7 @@ function kurashiMigrateOwnerSchema(){
 // Read-only inspection and explicitly invoked migration. Never routed through
 // doPost. Back up the trial workbook and properties; drain every device queue
 // before running. A partially extended sheet is not served by the API.
-function kurashiPricingMigration_(write){
+function kurashiPricingMigration_(write,verifyBackup=null){
  const lock=LockService.getScriptLock();
  if(!kurashiAcquireLock_(lock))kurashiFail_('BUSY','移行確認が混み合っています');
  try{
@@ -702,6 +702,8 @@ function kurashiPricingMigration_(write){
    const result={status:version===newVersion?'PRICING_MIGRATION_ALREADY_COMPLETE':'PRICING_MIGRATION_READY',...info,extended_tables:extended};
    console.log(JSON.stringify(result));return result;
   }
+  const backupVerified=verifyBackup?verifyBackup(book,props,version,state):false;
+  if(verifyBackup&&backupVerified!==true)kurashiSyncConflict_();
   props.setProperty('KURASHI_SCHEMA_VERSION',moving);
   for(const table of ['records','record_items']){
    if(extended.includes(table))continue;
@@ -720,7 +722,7 @@ function kurashiPricingMigration_(write){
   const updated={...state,generation_id:Utilities.getUuid(),delta_floor:state.committed_sequence};
   kurashiSyncWriteState_(updated);
   SpreadsheetApp.flush();props.setProperty('KURASHI_SCHEMA_VERSION',newVersion);
-  const result={status:'PRICING_MIGRATION_COMPLETE',...info,generation_id:updated.generation_id};
+  const result={status:'PRICING_MIGRATION_COMPLETE',...info,generation_id:updated.generation_id,...(backupVerified?{workbookBackupVerified:true,propertiesBackupVerified:true}:{})};
   console.log(JSON.stringify(result));return result;
  }finally{
   kurashiMigrationSchema_=null;kurashiPricingMigrationLayout_=null;kurashiSyncStateCache_=undefined;

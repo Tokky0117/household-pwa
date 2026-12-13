@@ -9,6 +9,7 @@ import '../receipt-line-rules.js';
 import '../receipt-item-assembler.js';
 import '../receipt-validation.js';
 import '../receipt-structure.js';
+import '../receipt-pricing.js';
 import {PaddleOCR} from '@paddleocr/paddleocr-js';
 import {prepareImage} from './prepare-image.js';
 import {normalizeJapaneseOcr} from './normalize-japanese.js';
@@ -44,6 +45,11 @@ export async function scanReceiptImage(file,{mode='gray',crop=null}={}){
   // orphan-name warning; validate the final assembled items, not stale ones.
   parsed.validation=window.KurashiReceiptValidation.validateReceipt(parsed);
   parsed.reconciliation=parsed.validation.reconciliation;
+  parsed.pricingCandidate=window.KurashiReceiptStructure.pricingInput(parsed);
+  if(parsed.pricingCandidate.status==='candidate'){
+   const result=window.KurashiReceiptPricing.calculate(parsed.pricingCandidate.input);
+   parsed.pricingCandidate={...parsed.pricingCandidate,calculation:result};
+  }
   return {
    engine:'PP-OCRv6_small',
    parsed,originalText:baseLayout.text,text:normalized.text,

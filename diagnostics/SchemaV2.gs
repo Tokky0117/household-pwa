@@ -534,3 +534,75 @@ function kurashiApplySchemaV2AfterQueueCheck(){
     p.deleteProperty('KURASHI_V2_DEPLOYMENT_VERIFIED');
   }
 }
+
+
+/** Trial-only owner entrypoint. Run after all trial devices have synchronized
+ * and closed. Both backups are created and verified under the same script lock
+ * as the physical schema migration. No receipt or property values are logged.
+ * For an interrupted migration, verify the original backup instead of backing
+ * up a half-migrated workbook. Existing completed migrations are read-only.
+ */
+function kurashiMigrateTrialPricingAfterQueueCheck(){
+ const trial=kurashiV2TrialBook_();
+ return kurashiPricingMigration_(true,(book,props,version,state)=>{
+  if(book.getId()!==trial.getId())throw Error('WRONG_TRIAL_WORKBOOK');
+  const markerKey='KURASHI_PRICING_BACKUP';
+  const canonical=x=>JSON.stringify(x);
+  const snapshot=kurashiV2Capture_(book);
+  if(version==='2-sync-owner'){
+   const propertyValues=props.getProperties();
+   const stamp=new Date().toISOString();
+   const backup=book.copy('くらしストック_試作_価格情報移行前_'+stamp);
+   if(backup.getId()===book.getId()||!kurashiV2Eq_(kurashiV2Capture_(backup),snapshot))
+    throw Error('PRICING_WORKBOOK_BACKUP_VERIFICATION_FAILED');
+   // Script properties may contain credentials. Do not put them in a sheet
+   // that may be shared with household members. Keep a separate Drive file.
+   const payload=canonical(propertyValues);
+   const file=DriveApp.createFile('くらしストック_試作_価格情報移行前_設定_'+stamp+'.json',payload,MimeType.PLAIN_TEXT);
+   if(file.getSharingAccess()!==DriveApp.Access.PRIVATE)file.setSharing(DriveApp.Access.PRIVATE,DriveApp.Permission.NONE);
+   if(file.getSharingAccess()!==DriveApp.Access.PRIVATE||
+      file.getBlob().getDataAsString('UTF-8')!==payload||
+      canonical(Object.entries(props.getProperties()).sort())!==canonical(Object.entries(propertyValues).sort()))
+    throw Error('PRICING_PROPERTIES_BACKUP_VERIFICATION_FAILED');
+   props.setProperty(markerKey,canonical({version:1,workbookId:book.getId(),
+    backupId:backup.getId(),propertiesFileId:file.getId(),sequence:state.committed_sequence}));
+   return true;
+  }
+  if(version!=='2-sync-owner-pricing-migrating')throw Error('PRICING_BACKUP_STATE_INVALID');
+  let marker,originalProps;
+  try{marker=JSON.parse(props.getProperty(markerKey));
+   originalProps=JSON.parse(DriveApp.getFileById(marker.propertiesFileId).getBlob().getDataAsString('UTF-8'));
+  }catch(_){throw Error('PRICING_ORIGINAL_BACKUP_REQUIRED')}
+  if(marker.version!==1||marker.workbookId!==book.getId()||marker.backupId===book.getId()||
+     marker.sequence!==state.committed_sequence||
+     originalProps.SPREADSHEET_ID!==book.getId()||originalProps.KURASHI_SCHEMA_VERSION!=='2-sync-owner')
+   throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+  const original=kurashiV2Capture_(SpreadsheetApp.openById(marker.backupId));
+  if(Object.keys(original).sort().join('|')!==Object.keys(snapshot).sort().join('|'))
+   throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+  for(const [name,before] of Object.entries(original)){
+   const current=snapshot[name],width=before.values[0].length;
+   const expected=KURASHI_OWNER_SCHEMA[name],next=KURASHI_PRICING_SCHEMA[name];
+   if(current.values.length!==before.values.length||current.formulas.length!==before.formulas.length)
+    throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+   if(!expected||expected.length===next.length){
+    if(!kurashiV2Eq_(current,before))throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+    continue;
+   }
+   if(!kurashiV2Eq_(current.values.map(row=>row.slice(0,width)),before.values)||
+      !kurashiV2Eq_(current.formulas.map(row=>row.slice(0,width)),before.formulas)||
+      current.values.slice(1).some(row=>row.slice(width).some(v=>v!==''&&v!==null))||
+      current.formulas.some(row=>row.slice(width).some(Boolean)))
+    throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+  }
+  const ignored=new Set([markerKey,'KURASHI_SCHEMA_VERSION',KURASHI_SYNC_STATE_]);
+  const stable=p=>Object.fromEntries(Object.keys(p).filter(k=>!ignored.has(k)).sort().map(k=>[k,p[k]]));
+  if(canonical(stable(originalProps))!==canonical(stable(props.getProperties())))
+   throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+  const beforeState=JSON.parse(originalProps[KURASHI_SYNC_STATE_]);
+  const stableState=v=>Object.fromEntries(Object.keys(v).filter(k=>!['generation_id','delta_floor'].includes(k)).sort().map(k=>[k,v[k]]));
+  if(canonical(stableState(beforeState))!==canonical(stableState(state)))
+   throw Error('PRICING_ORIGINAL_BACKUP_MISMATCH');
+  return true;
+ });
+}

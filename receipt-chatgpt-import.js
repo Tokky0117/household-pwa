@@ -492,8 +492,171 @@ function makeChatGptOcrAssistPrompt(ocrReference){
   ...(diagnostics.length?['','商品コードの行対応診断：',...diagnostics]:[])
  ].join('\n');
 }
+
+// Price-evidence contract v2. Kept separate from the active legacy importer
+// until the review screen can edit and persist the complete evidence model.
+// User-facing output remains a copyable Japanese text block, not JSON.
+const PRICING_ASSIST_VERSION='kurashi-receipt-assist-2';
+const PRICING_REBUILD_VERSION='kurashi-receipt-rebuild-2';
+function parseChatGptPricingResponse(source,reference=null){
+ if(typeof source!=='string'||!source.trim()||source.length>30000)throw Error('PRICING_TEXT_SIZE');
+ let t=source.trim().replace(/^以下をコピーしてアプリに貼り付けてください。\s*/u,'');
+ const fence=/^\x60\x60\x60(?:text)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60(?=\s|$)/u.exec(t);
+ if(fence)t=fence[1];
+ const header=Object.create(null),rows=[];let row=null,ended=false;
+ for(const line of t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)){
+  if(line==='取込終了'){ended=true;break;}
+  const start=/^明細(\d+)$/u.exec(line);
+  if(start){
+   if(Number(start[1])!==rows.length+1)throw Error('PRICING_LINE_ORDER');
+   row=Object.create(null);rows.push(row);continue;
+  }
+  const field=/^([^：:]+)[：:]\s*(.*)$/u.exec(line);
+  if(!field)throw Error('PRICING_TEXT_FORMAT');
+  const dest=row||header;
+  if(Object.prototype.hasOwnProperty.call(dest,field[1]))throw Error('PRICING_FIELD_DUPLICATE');
+  dest[field[1]]=field[2];
+ }
+ if(!ended||rows.length<1||rows.length>100)throw Error('PRICING_TEXT_FORMAT');
+ const rebuild=header['解析形式']==='写真から再解析（価格情報）';
+ if(!rebuild&&header['解析形式']!=='読み取り結果の修正（価格情報）')throw Error('PRICING_RESPONSE_VERSION');
+ function exact(obj,keys){
+  if(Object.keys(obj).sort().join('|')!==keys.slice().sort().join('|'))throw Error('PRICING_FIELDS');
+ }
+ exact(header,['解析形式','店舗','購入日','税込合計','購入点数','税区分','税額内訳','税率別小計','一括割引']);
+ const text=v=>v==='不明'||v==='なし'?null:v;
+ const number=(v,max=100000000)=>{
+  if(v==='不明')return null;
+  if(!/^\d+$/u.test(v||'')||!optionalInteger(Number(v),max))throw Error('PRICING_NUMBER');
+  return Number(v);
+ };
+ function enumValue(v,map){
+  if(v==='不明')return null;
+  if(!Object.prototype.hasOwnProperty.call(map,v))throw Error('PRICING_ENUM');
+  return map[v];
+ }
+ const basis=v=>enumValue(v,{'外税':'excluded','内税':'included','混在':'mixed'});
+ const category=v=>enumValue(v,{'課税':'taxable','非課税':'exempt','不課税':'non-taxable'});
+ const rate=v=>{const r=number(v,10);if(r!==null&&![0,8,10].includes(r))throw Error('PRICING_RATE');return r;};
+ const phase=v=>enumValue(v,{'割引前':'gross','一括割引前':'before-group','一括割引後':'after-group'});
+ const role=v=>enumValue(v,{'割引前':'gross','個別割引後':'net'})??'unknown';
+ const rowKey=n=>'line-'+n;
+ const date=text(header['購入日'])?.replaceAll('/','-')??null;
+ if(date!==null&&!root.KurashiInputValidation.validDate(date))throw Error('DATE_INVALID');
+ const storeName=cleanText(text(header['店舗']),80,{optional:true});
+ const items=rows.map((r,index)=>{
+  exact(r,[...(rebuild?['商品名']:['行ID','読み取り名']),'数量','税区分','課税区分','税率',
+   '印字金額','金額種別','印字単価','割引前金額','個別値引き','商品名候補','内容量']);
+  let qty=null,unit=null;
+  if(r['内容量']!=='不明'){
+   const m=/^(\d+(?:\.\d+)?)\s*(個|本|枚|g|kg|mL|L)$/u.exec(r['内容量']);
+   if(!m)throw Error('INVALID_PRODUCT_PACKAGE');
+   qty=Number(m[1]);unit=m[2];
+  }
+  const suggestion=parseProductSuggestion({existingName:null,newName:text(r['商品名候補']),
+   packageQuantity:qty,packageUnit:unit});
+  const evidence={version:1,lineKey:rowKey(index+1),quantity:number(r['数量'],999),
+   taxBasis:basis(r['税区分']),taxCategory:category(r['課税区分']),taxRate:rate(r['税率']),
+   printedAmount:number(r['印字金額']),printedAmountRole:role(r['金額種別']),
+   printedUnitPrice:number(r['印字単価']),grossAmount:number(r['割引前金額']),
+   individualDiscount:number(r['個別値引き']),excluded:false};
+  if(evidence.quantity===0||evidence.taxBasis==='mixed')throw Error('PRICING_LINE_VALUE');
+  if(rebuild){
+   const name=cleanText(text(r['商品名']),120,{optional:true});
+   return {name,productSuggestion:suggestion,linePricing:evidence};
+  }
+  if(typeof r['行ID']!=='string'||!(/^[A-Za-z0-9_-]{1,80}$/).test(r['行ID'])||
+     typeof r['読み取り名']!=='string'||r['読み取り名'].length>120||
+     /[\r\n\t<>]/.test(r['読み取り名'])||privatePattern.test(r['読み取り名'])||cardPattern.test(r['読み取り名']))
+   throw Error('INVALID_OCR_ASSIST_ITEM');
+  return {rowId:r['行ID'],ocrName:r['読み取り名'],productSuggestion:suggestion,linePricing:evidence};
+ });
+ if(!rebuild){
+  let ref;try{ref=typeof reference==='string'?JSON.parse(reference):reference}catch(_){throw Error('OCR_REFERENCE_INVALID')}
+  if(!Array.isArray(ref?.items)||ref.items.length!==items.length||
+     new Set(items.map(x=>x.rowId)).size!==items.length||
+     items.some((x,i)=>x.rowId!==ref.items[i]?.rowId||x.ocrName!==ref.items[i]?.ocrName))
+   throw Error('PRICING_OCR_IDENTITY_MISMATCH');
+ }
+ function entries(value,parse){
+  if(value==='なし')return [];
+  if(value==='不明')return null;
+  const parts=value.split(/[;；]/u);
+  if(parts.length>100)throw Error('PRICING_ENTRY_LIMIT');
+  return parts.map(v=>parse(v.split('/').map(x=>x.trim())));
+ }
+ const splitRate=v=>v==='全体'?null:rate(v);
+ const splitCategory=v=>v==='全体'?null:category(v);
+ const printedTaxes=entries(header['税額内訳'],p=>{
+  if(p.length!==3)throw Error('PRICING_TAX_FORMAT');
+  return {taxBasis:basis(p[0]),taxRate:rate(p[1]),amount:number(p[2])};
+ });
+ const printedSubtotals=entries(header['税率別小計'],p=>{
+  if(p.length!==6)throw Error('PRICING_SUBTOTAL_FORMAT');
+  if(p[1]==='不明'||p[2]==='不明'||p[3]==='不明')throw Error('PRICING_SUBTOTAL_SCOPE_UNKNOWN');
+  return {taxBasis:basis(p[0]),taxRate:splitRate(p[1]),taxCategory:splitCategory(p[2]),
+   phase:phase(p[3]),amount:number(p[4]),count:number(p[5],10000)};
+ });
+ const groupDiscounts=entries(header['一括割引'],p=>{
+  if(p.length!==4)throw Error('PRICING_DISCOUNT_FORMAT');
+  let lineKeys=null;
+  if(p[2]!=='不明'){
+   if(!/^\d+(?:,\d+)*$/u.test(p[2]))throw Error('PRICING_DISCOUNT_SCOPE');
+   const indices=p[2].split(',').map(Number);
+   if(indices.some(n=>n<1||n>items.length)||new Set(indices).size!==indices.length)throw Error('PRICING_DISCOUNT_SCOPE');
+   lineKeys=indices.map(rowKey);
+  }
+  const taxBasis=basis(p[0]);
+  const taxAmounts=p[3]==='不明'||p[3]==='なし'?null:p[3].split('+').map(part=>{
+   const fields=part.split(':');
+   if(fields.length!==3)throw Error('PRICING_DISCOUNT_TAX_SPLIT');
+   return {taxBasis,taxRate:rate(fields[0]),taxCategory:category(fields[1]),amount:number(fields[2])};
+  });
+  return {amount:number(p[1]),taxBasis,lineKeys,taxAmounts};
+ })?.map((g,i)=>({key:'discount-'+(i+1),...g}))??null;
+ const pricingInput={version:1,taxBasis:basis(header['税区分']),
+  printedTotal:number(header['税込合計']),printedCount:number(header['購入点数'],10000),
+  printedTaxes,printedSubtotals,groupDiscounts,lines:items.map(i=>i.linePricing)};
+ const calculation=root.KurashiReceiptPricing?
+  root.KurashiReceiptPricing.calculate(pricingInput):{status:'unresolved',reason:'pricing_engine_unavailable'};
+ return {version:rebuild?PRICING_REBUILD_VERSION:PRICING_ASSIST_VERSION,receiptDate:date,storeName,
+  items,pricingInput,calculation,photoConfirmed:false};
+}
+function makeChatGptPricingPrompt(reference){
+ let r;try{r=typeof reference==='string'?JSON.parse(reference):reference}catch(_){throw Error('OCR_REFERENCE_INVALID')}
+ if(!Array.isArray(r?.items)||!r.items.length||r.items.length>100||
+   r.items.some(i=>typeof i.rowId!=='string'||typeof i.ocrName!=='string'))throw Error('OCR_REFERENCE_INVALID');
+ const template=[
+  '店舗：不明','購入日：不明','税込合計：不明','購入点数：不明','税区分：外税',
+  '税額内訳：外税/10/27','税率別小計：外税/10/課税/一括割引後/270/1',
+  '一括割引：外税/30/1/なし','明細1'];
+ const row=['数量：1','税区分：外税','課税区分：課税','税率：10','印字金額：300',
+  '金額種別：割引前','印字単価：不明','割引前金額：300','個別値引き：0',
+  '商品名候補：なし','内容量：不明'];
+ return [
+  'くらしストック｜レシート写真の確認（価格情報）',
+  '写真がない・開けない場合は「レシート写真を添付してください。」のみ返す。写真を独立して目視し、参考読み取りは後で比較する。',
+  '行数・順番・名前の対応が1対1なら読み取り結果の修正、欠落・余分・結合分割・コードのみなら写真から再解析。同じ商品の別行を統合しない。レジ袋も検算に含める。',
+  '印字金額は行の全購入数量分。税抜印字なら税抜、税込印字なら税込。税抜を税込に換算しない。一括割引を印字明細に反映しない。商品固有の値引きと一括割引を分け、既に値引き後の印字額なら金額種別を個別割引後とする。支払ポイントを値引きにしない。',
+  '印字単価は割引前・同じ税基準の単価のみ。割引前金額が印字又は独立した算術で確認できないときは不明。税・割引額やその対象は印字から確認し、店舗名や金額差だけで推測しない。税込明細への配賦計算はアプリが行う。',
+  '一括割引の印字が商品ごとの分類一括割引なら、各割引の対象明細番号を記す。個別値引き欄に重複計上しない。複数の割引は印字順。税率・合計・数量と元値が不明なら不明。確認済みの無割引は0。',
+  '商品名候補は正式名称1件だけ。可能ならJAN等で確認し、容量を推測しない。内容量は個・本・枚・g・kg・mL・L、購入数量とは区別する。登録済みかはアプリが判定。',
+  '項目名を維持し、円記号・桁区切り・%を付けない整数で記入。税区分は外税/内税/混在/不明（明細は混在不可）、課税区分は課税/非課税/不課税/不明、税率は8/10/0/不明。',
+  '税額内訳は税区分/税率/印字税額。税率別小計は税区分/税率または全体/課税区分または全体/割引前・一括割引前・一括割引後のいずれか/印字金額/印字点数。範囲・段階が不明なら税率別小計全体を不明とする。',
+  '一括割引は税区分/印字割引額/対象明細番号（カンマ区切り、不明可）/税率別印字割引額（例 8:課税:10+10:課税:20、印字なしはなし）。内訳・小計・割引が複数ならセミコロンで区切る。印字なしはなし、確認不能は不明。税額・割引を二重計上しない。',
+  '以下の数値は形式例であり、写真の値に置き換える。A/Bのいずれか一つだけ。回答冒頭に「以下をコピーしてアプリに貼り付けてください。」と書き、textコードブロック1つ、末尾に取込終了。その後に短い読み取り結果の説明。カード・会員・住所・電話・決済情報は禁止。',
+  '形式A：\n'+['解析形式：読み取り結果の修正（価格情報）',...template,'行ID：元の行ID','読み取り名：元の読み取り名',...row,'取込終了'].join('\n'),
+  '形式B：\n'+['解析形式：写真から再解析（価格情報）',...template,'商品名：写真の印字商品名',...row,'取込終了'].join('\n'),
+  '明細ブロックを全商品分繰り返す。Aでは行ID・読み取り名・行順・行数を完全一致。Bでは元行IDを使わない。写真から確定できない値は不明。重大な矛盾が解消できない場合は確認事項を説明する。',
+  '参考読み取り結果（写真より優先しない）：',
+  ...r.items.map((x,i)=>(i+1)+'. 行ID='+x.rowId+' / 読み取り名='+JSON.stringify(x.ocrName)+' / 数量候補='+String(x.quantity??'不明')+
+   ' / 税込計算候補='+String(x.taxIncludedAmount??'不明')+' / 税抜候補='+String(x.taxExcludedAmount??'不明'))
+ ].join('\n');
+}
+
 root.KurashiReceiptImport={
- IMPORT_VERSION,ASSIST_VERSION,REBUILD_VERSION,
+ IMPORT_VERSION,ASSIST_VERSION,REBUILD_VERSION,PRICING_ASSIST_VERSION,PRICING_REBUILD_VERSION,
+ parseChatGptPricingResponse,makeChatGptPricingPrompt,
  parseChatGptOcrRebuildJson,parseChatGptOcrResponse,
  parseChatGptReceiptJson,editChatGptReceiptDraft,
  draftQuality,makeChatGptReceiptPrompt,

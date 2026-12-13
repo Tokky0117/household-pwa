@@ -77,3 +77,9 @@ groupDiscountsはkey、amount、taxBasis、lineKeys、taxAmounts（null又は明
 - ワイヤの receipt_pricing は厳密なオブジェクト（version、taxBasis、printedTotal、printedCount、printedSubtotals、printedTaxes、groupDiscounts、lineKeys、excludedLines）。lineKeysは除外も含む全行の印字順。excludedLinesは{reason,linePricing}、reasonはcheckout-bag/user-excluded。登録する各itemsのline_pricingは計算入力の行証拠（versionを追加、excluded=false）で、行数量・既存税込額・割引前税込額を計算と照合する。原文や任意追加キーを受け付けない。GASは正規化JSON文字列を列に保存し、計算値も同じJSONにcalculatedとして保持する。画面編集は保存済みのcalculated部分を入力証拠に転用しない。割引前不明はnull（Sheets空欄）。価格付き手入力はUI対応前のため未対応。
 - 純粋モジュールreceipt-pricing.jsを正本とし、既存2ファイルGAS配備構成およびシェルの互換性を維持するため、gas/Api.gsとlive-client.jsへ同一内容を生成済みブロックとして格納。テストで正本との完全一致を強制。IndexedDBの既存キュー/楽観表示、record.create/compound/update、差分同期経路に価格フィールドを渡す。未送信の旧更新を価格付き記録へ投影しない。旧操作ID・requestは変更しない。
 - 保存・同期用コードは試作に反映するが、画面から新価格データを作るOCR/AI取込・UIの連携は後続工程。物理列追加の実行は未実施。
+
+## 11. OCR・AI価格証拠アダプター（移行前）
+- receipt-structure.js の pricingEvidence / pricingInput は旧税込配賦済みの結果を変更せず、印字金額・個別割引・一括割引の対象行と額を分離する。分類一括割引は直前の明細への対応が確認できるときのみ一括割引として保持。区切り付きまとめ値引きは対象明細群を保持。税率別小計・税額を計算入力へ渡す。範囲不明の一括割引、混在税基準・税区分の不確実性、構造上の矛盾は要確認扱いとする。合計欄の全体割引の対象が不明なときはAI/利用者確認が必要。OCRモデルは未変更。
+- OCRエンジンは新しいpricingCandidateを返し、共通計算関数で検算する。旧レビュー経路を残す。画面表示・購入保存へ自動反映するのは次工程。
+- AI価格形式v2（makeChatGptPricingPrompt / parseChatGptPricingResponse）は従来同様の読みやすいテキスト。税抜・税込の印字金額とその役割、明示的な税率・個別値引き・一括割引の対象行・税率別小計・税額を受け取る。AIが計算した税込配賦額を信頼せず共通関数で再計算する。Aは元OCR行ID/原文/順序/件数の完全一致を要求、Bは新規行キー。未知の額・対象は未確定。旧v1の公開プロンプト・取込処理は画面の連携完了まで維持する。
+- 試作の実ブック移行は全端末の未反映操作と下書きの確認・終了後に、GAS所有者が kurashiMigrateTrialPricingAfterQueueCheck を実行する。試作Script IDを確認し、同じロック内で全物理シートとスクリプトプロパティのバックアップを作成・検証してから82列に移行する。設定バックアップは機密情報を含むため非共有のDriveファイルに保存し、値やファイルIDをログに出さない。中断後の再実行では元バックアップを照合する。実ブック操作・バックアップは所有者実行まで未実施。
