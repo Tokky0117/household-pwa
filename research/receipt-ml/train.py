@@ -1,0 +1,256 @@
+"""Research-only supervised experiment on aligned synthetic OCR observations.
+No household data, no model deployment. Scores are conditional on gold alignment.
+"""
+import argparse
+import json
+import math
+import re
+import unicodedata
+from pathlib import Path
+from collections import Counter
+import numpy as np
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import precision_recall_fscore_support, accuracy_score
+
+SPLITS = ("train", "validation", "test")
+FIELDS = {"product_code", "quantity", "unit_price", "line_amount", "tax_marker",
+          "individual_discount", "group_discount"}
+PATTERNS = (r"\d", r"[¥￥円]", r"^[-−]", r"[@×]", r"個|点|コ",
+            r"税|対象|%|軽減", r"割引|値引|クーポン", r"合計|小計|総額",
+            r"預り|釣り|現金|支払|カード|ポイント", r"領収|店舗|レシート",
+            r"^\d{4}[/.-]", r"^[0-9,.\-¥円]+$", r"^[0-9]{6,13}$",
+            r"明細|商品", r"^[A-Za-z0-9]+$", r"税込|内税", r"税抜|外税")
+
+def text_features(text):
+    s = unicodedata.normalize("NFKC", str(text)).strip()
+    n = max(1, len(s))
+    return [min(n, 120)/120, sum(c.isdigit() for c in s)/n,
+            sum("\u3040" <= c <= "\u30ff" or "\u4e00" <= c <= "\u9fff" for c in s)/n,
+            sum(c.isspace() for c in s)/n] + [float(bool(re.search(p, s))) for p in PATTERNS]
+
+def observation_features(observations, metadata):
+    """Features come only from the actual OCR stream and image dimensions."""
+    w, h = float(metadata["width"]), float(metadata["height"])
+    if not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
+        raise ValueError("invalid OCR frame")
+    base = {}
+    for i, o in enumerate(observations):
+        poly = o.get("poly")
+        if not isinstance(poly, list) or len(poly) != 4:
+            continue
+        try:
+            coords = np.asarray(poly, dtype=float)
+        except (ValueError, TypeError):
+            continue
+        if coords.shape != (4, 2) or not np.isfinite(coords).all():
+            continue
+        x, y = coords.min(axis=0)
+        X, Y = coords.max(axis=0)
+        if X <= x or Y <= y:
+            continue
+        confidence = o.get("confidence")
+        confidence = float(confidence) if isinstance(confidence, (float, int)) and math.isfinite(confidence) else -1.
+        g = np.array([x/w, y/h, X/w, Y/h, (x+X)/(2*w), (y+Y)/(2*h), (X-x)/w, (Y-y)/h])
+        base[i] = (g, np.array(text_features(o["text"])), confidence)
+    result = {}
+    for i, (g, t, c) in base.items():
+        near = sorted((abs(g[5]-a[0][5])+0.3*abs(g[4]-a[0][4]), j)
+                      for j, a in base.items() if j != i)
+        context = []
+        for _, j in near[:2]:
+            other, tt, _ = base[j]
+            context.extend([other[4]-g[4], other[5]-g[5], *tt])
+        context.extend([0.] * ((2-min(len(near), 2))*(2+len(t))))
+        result[i] = np.array([*g, *t, c, *context])
+    return result
+
+def pair_features(anchor, field):
+    return np.concatenate([anchor, field, field[:8]-anchor[:8], np.abs(field[:8]-anchor[:8])])
+
+def check_partition(docs):
+    groups, samples = {}, {}
+    variants = set()
+    for d in docs:
+        m, g = d["metrics"], d["gold"]
+        split, group, sample = m["split"], m["layoutGroup"], m["sampleId"]
+        if split not in SPLITS or g["source"]["kind"] != "synthetic":
+            raise ValueError("only partitioned synthetic data allowed")
+        if (split, group, sample) != (g["split"], g["layoutGroup"], g["sampleId"]):
+            raise ValueError("manifest mismatch")
+        if groups.setdefault(group, split) != split or samples.setdefault(sample, (group, split)) != (group, split):
+            raise ValueError("layout/sample leakage")
+        v = (sample, m["variant"])
+        if v in variants:
+            raise ValueError("duplicate variant")
+        variants.add(v)
+    if set(groups.values()) != set(SPLITS):
+        raise ValueError("missing partition")
+
+def prepare(d):
+    o = d["ocr"]
+    feats = observation_features(o["observations"], o["metadata"])
+    labels = {}
+    token_ids = set()
+    tokens = {t["id"]: t for t in d["gold"]["tokens"]}
+    for a in d["alignment"]:
+        i = a["observationIndex"]
+        if a["status"] != "aligned" or i not in feats:
+            continue
+        t = tokens.get(a["goldTokenId"])
+        if i in labels or a["goldTokenId"] in token_ids or not t or t["role"] != a["role"] or t["itemKeys"] != a["itemKeys"]:
+            raise ValueError("invalid gold alignment")
+        token_ids.add(t["id"])
+        labels[i] = (t["role"], set(t["itemKeys"]))
+    return {"features": feats, "labels": labels, "split": d["metrics"]["split"],
+            "observations": len(o["observations"]), "goldTokens": len(tokens)}
+
+def pairs(d, roles=None):
+    """Candidate anchors/fields, including non-matching pairs.
+    Gold-role evaluation and predicted-role evaluation are reported separately."""
+    labels = d["labels"]
+    if roles is None:
+        roles = {i: v[0] for i, v in labels.items()}
+    return [(i,j) for i in labels if roles.get(i) == "item_name"
+            for j in labels if j != i and roles.get(j) in FIELDS]
+
+def true_links(d):
+    return {(i,j) for i,j in pairs(d) if d["labels"][i][1] & d["labels"][j][1]}
+
+def model(kind):
+    if kind == "gbdt":
+        return HistGradientBoostingClassifier(max_iter=60, max_leaf_nodes=15,
+                min_samples_leaf=5, l2_regularization=1., class_weight="balanced",
+                early_stopping=False, random_state=42)
+    return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000,
+                         class_weight="balanced", random_state=42))
+
+def train_and_compare(docs):
+    check_partition(docs)
+    data = [prepare(d) for d in docs]
+    train = [d for d in data if d["split"] == "train"]
+    rx, ry, px, py = [], [], [], []
+    for d in train:
+        f, labels = d["features"], d["labels"]
+        for i, (role, _) in labels.items():
+            rx.append(f[i]); ry.append(role)
+        pos = true_links(d)
+        for i,j in pairs(d):
+            px.append(pair_features(f[i], f[j])); py.append(int((i,j) in pos))
+    if len(set(ry)) < 2 or set(py) != {0,1}:
+        raise ValueError("insufficient aligned training labels or links")
+    report = {"scope": "aligned synthetic OCR observations only; not receipt accuracy",
+              "trainRoleLabels": dict(Counter(ry)), "trainPairLabels": dict(Counter(py)),
+              "partitions": {}, "models": {}}
+    for s in SPLITS:
+        ds = [d for d in data if d["split"] == s]
+        report["partitions"][s] = {"images": len(ds),
+            "aligned": sum(len(d["labels"]) for d in ds),
+            "observations": sum(d["observations"] for d in ds),
+            "goldTokens": sum(d["goldTokens"] for d in ds)}
+        if not ds or not any(d["labels"] for d in ds):
+            raise ValueError("empty aligned partition: "+s)
+    def links_metrics(tp, fp, fn):
+        precision = tp/(tp+fp) if tp+fp else None
+        recall = tp/(tp+fn) if tp+fn else None
+        f1 = 2*tp/(2*tp+fp+fn) if 2*tp+fp+fn else None
+        return {"tp":tp,"fp":fp,"fn":fn,"precision":precision,"recall":recall,"f1":f1}
+    for kind in ("logistic", "gbdt"):
+        role_model = model(kind).fit(np.asarray(rx), ry)
+        link_model = model(kind).fit(np.asarray(px), py)
+        results = {}
+        # Neither validation nor test labels influence fitting or thresholds.
+        for s in ("validation", "test"):
+            actual, predicted = [], []
+            oracle_counts = np.zeros(3,dtype=int)
+            cascade_counts = np.zeros(3,dtype=int)
+            for d in [d for d in data if d["split"] == s]:
+                f, labels = d["features"], d["labels"]
+                if not labels:
+                    continue
+                ids = list(labels)
+                pred = dict(zip(ids, role_model.predict(np.asarray([f[i] for i in ids]))))
+                actual.extend(labels[i][0] for i in ids)
+                predicted.extend(pred[i] for i in ids)
+                true = true_links(d)
+                for candidates, counts in ((pairs(d),oracle_counts),(pairs(d,pred),cascade_counts)):
+                    selected = set()
+                    if candidates:
+                        x = np.asarray([pair_features(f[i],f[j]) for i,j in candidates])
+                        prob = link_model.predict_proba(x)[:,list(link_model.classes_).index(1)]
+                        selected = {p for p,q in zip(candidates,prob) if q >= .5}
+                    counts += [len(selected & true),len(selected-true),len(true-selected)]
+            p,r,f,_ = precision_recall_fscore_support(actual,predicted,average="macro",zero_division=0)
+            classes = sorted(set(actual)|set(predicted))
+            _,_,per_f,support = precision_recall_fscore_support(actual,predicted,labels=classes,zero_division=0)
+            results[s] = {"roleAccuracy":accuracy_score(actual,predicted),
+                "roleMacroF1":f,"roleMacroPrecision":p,"roleMacroRecall":r,
+                "roleSupport":dict(zip(classes,map(int,support))),
+                "roleF1":dict(zip(classes,map(float,per_f))),
+                "unseenRoles":sorted(set(actual)-set(ry)),
+                "linkOracleRoles":links_metrics(*map(int,oracle_counts)),
+                "linkPredictedRoles":links_metrics(*map(int,cascade_counts))}
+        report["models"][kind] = results
+    return report
+
+def load(directory):
+    path = Path(directory).resolve()
+    summary = json.loads((path/"summary.json").read_text())
+    docs = []
+    for row in summary["results"]:
+        if row["status"] != "ok":
+            raise ValueError("OCR errors must be resolved before training")
+        key = row["key"]
+        if not re.fullmatch(r"synthetic-\d+-\d+-\d+-(clean|degraded)",key):
+            raise ValueError("invalid sample key")
+        d = json.loads((path/(key+".json")).read_text())
+        if d["metrics"] != row:
+            raise ValueError("summary mismatch")
+        docs.append(d)
+    if len(docs) != summary["summary"]["all"]["attempted"]:
+        raise ValueError("missing observations")
+    return docs
+
+def self_test():
+    # Artificial observations, NOT PaddleOCR, just test feature/fit/evaluation contracts.
+    docs = []
+    for k in range(6):
+        split = SPLITS[0 if k<4 else k-3]
+        sample = "mock-"+str(k)
+        roles = ["item_name","line_amount","item_name","line_amount","payment"]
+        texts = ["牛乳","¥120","食パン","¥200","現金"]
+        keys = [["i1"],["i1"],["i2"],["i2"],[]]
+        tokens = [{"id":str(i),"role":r,"itemKeys":keys[i]} for i,r in enumerate(roles)]
+        obs = [{"text":t,"poly":[[10+(i%2)*60,10+(i//2)*30],[35+(i%2)*60,10+(i//2)*30],
+                 [35+(i%2)*60,20+(i//2)*30],[10+(i%2)*60,20+(i//2)*30]]} for i,t in enumerate(texts)]
+        align = [{"observationIndex":i,"goldTokenId":str(i),"role":r,"itemKeys":keys[i],"status":"aligned"} for i,r in enumerate(roles)]
+        docs.append({"gold":{"source":{"kind":"synthetic"},"split":split,"layoutGroup":sample,"sampleId":sample,"tokens":tokens},
+                     "metrics":{"split":split,"layoutGroup":sample,"sampleId":sample,"variant":"clean"},
+                     "ocr":{"observations":obs,"metadata":{"width":120,"height":120}},"alignment":align})
+    report = train_and_compare(docs)
+    assert report["partitions"]["train"]["images"] == 4
+    assert report["trainPairLabels"] == {1:8,0:8}
+    assert set(report["models"]) == {"gbdt","logistic"}
+    bad = json.loads(json.dumps(docs))
+    bad[-1]["gold"]["layoutGroup"] = bad[-1]["metrics"]["layoutGroup"] = "mock-0"
+    try:
+        check_partition(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("leak accepted")
+    print("TRAINING_CONTRACT_SELF_TEST passed")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", nargs="?")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+    elif args.directory:
+        print("STRUCTURE_ML_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory)),ensure_ascii=False,allow_nan=False))
+    else:
+        parser.error("directory or --self-test required")
