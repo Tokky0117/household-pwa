@@ -71,11 +71,11 @@ assert.ok(context.dragScrollSpeed(55,50,600)<0);
 assert.ok(context.dragScrollSpeed(590,50,600)>0);
 
 // Validate transfer payloads independently of the phone-specific paste destination.
-const transferCode=app.slice(app.indexOf('function receiptAiPrompt(){'),app.indexOf('function receiptChatGptView(){'));
+const transferCode=app.slice(app.indexOf('function pricingCapability(){'),app.indexOf('function receiptChatGptView(){'));
 const photos=[1,2,3].map(i=>new Blob([String(i)],{type:'image/png'}));
 let copied=null,shareCalls=0,notice='';
-const transferContext={Blob,scanPhotos:photos,scanDraft:{source:'ocr'},catalogue:{products:[]},
- receiptOcrReference:()=>'',window:{KurashiReceiptImport:{makeChatGptOcrAssistPrompt:()=> 'prompt'}},
+const transferContext={Blob,liveMode:false,scanPhotos:photos,scanDraft:{source:'ocr'},catalogue:{products:[]},
+ receiptOcrReference:()=>'',window:{KurashiReceiptImport:{makeChatGptOcrAssistPrompt:()=> 'prompt',makeChatGptPricingPrompt:()=> 'pricing prompt'},KurashiLive:{state:()=>({receiptPricingEnabled:true})}},
  ClipboardItem:class {constructor(data){this.data=data;}},
  navigator:{clipboard:{write:items=>{copied=items;return Promise.resolve()}},canShare:()=>true,share:()=>{shareCalls++;return Promise.resolve()}},
  say:text=>{notice=text}};
@@ -88,6 +88,10 @@ for(const count of [1,3]){
  assert.equal(await copied[0].data['text/plain'].text(),'prompt');
  for(let i=0;i<count;i++)assert.equal(await copied[i+1].data['image/png'],photos[i]);
 }
+transferContext.liveMode=true;
+vm.runInContext('transferReceiptPhotos()',transferContext);
+assert.equal(await copied[0].data['text/plain'].text(),'pricing prompt','Migrated environment copies the v2 pricing prompt');
+assert.equal(copied.length,4,'v2 prompt and all three photos are copied');
 assert.equal(shareCalls,0,'the photo transfer never opens a share sheet');
 assert.doesNotMatch(app,/chatGptSharePhotos|navigator\.share\(/,'the retired share action must not return');
 transferContext.scanPhotos=[];

@@ -4353,7 +4353,7 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
   assert.match(form.querySelector('#scan-sum-text').textContent,/99円/);
   form.querySelector('[name="date"]').value='2026-12-05';
   form.dispatchEvent(new phone.window.Event('submit',{bubbles:true,cancelable:true}));
-  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'pricing update confirmed');
+  await waitFor(()=>sequence===2&&phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'pricing update confirmed');
   assert.equal(sequence,2);
   assert.equal(recordItems[0].line_total_before_discount_tax_included,110);
   assert.equal(records[0].record_date,'2026-12-05');
