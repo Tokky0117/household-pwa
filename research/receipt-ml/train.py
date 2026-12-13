@@ -13,6 +13,7 @@ from pathlib import Path
 from collections import Counter
 from reconstruct import reconstruct,receipt_score,aggregate,self_test as reconstruction_self_test
 from enhance import enrich,context_pair,reconstruct_context,self_test as context_self_test
+from evidence import reconstruct_evidence,field_score,field_aggregate,self_test as evidence_self_test
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -182,6 +183,7 @@ def train_and_compare(docs,enhanced=False):
             # The reconstruction function receives features/text only.
             if "truth" in g:
                 d["receiptTruth"]=g["truth"]
+                d["family"]=str(g["source"].get("structuralFamily",g["layoutGroup"]))
                 d["ocrTexts"]=[o["text"] for o in doc["ocr"]["observations"]]
                 d["baseline"]={k:m[k] for k in ("goldItems","predictedItems","nameMatches","tupleMatches","tupleExact","countExact","totalExact")}
             data.append(d)
@@ -221,6 +223,7 @@ def train_and_compare(docs,enhanced=False):
             cascade_counts = np.zeros(3,dtype=int)
             receipt_scores,baseline_scores=[],[]
             abstained_fields=0
+            variants={"strict":[],"evidence":[]} if enhanced else {"baseline":[]}
             for d in [d for d in data if d["split"] == s]:
                 f, labels = d["features"], d["labels"]
                 if "receiptTruth" in d:
@@ -229,6 +232,13 @@ def train_and_compare(docs,enhanced=False):
                     receipt_scores.append(receipt_score(d["receiptTruth"],candidate))
                     baseline_scores.append(d["baseline"])
                     abstained_fields+=candidate["abstainedFields"]
+                    def record(which,c):
+                        variants[which].append({"family":d["family"],"receipt":receipt_score(d["receiptTruth"],c),
+                            "fields":field_score(d["receiptTruth"],c),"diagnostics":c.get("diagnostics",{})})
+                    record("strict" if enhanced else "baseline",candidate)
+                    if enhanced:
+                        alternative=reconstruct_evidence(f,d["ocrTexts"],d["context"],role_model,link_model)
+                        record("evidence",alternative)
                 if not labels:
                     continue
                 ids = list(labels)
@@ -256,6 +266,26 @@ def train_and_compare(docs,enhanced=False):
             if receipt_scores:
                 results[s]["receiptComparison"]={"scope":"all observations, printed name/quantity/gross amount and footer only",
                     "baseline":aggregate(baseline_scores),"ml":aggregate(receipt_scores),"abstainedFields":abstained_fields}
+            if receipt_scores:
+                def summarize(rows):
+                    a=aggregate([x["receipt"] for x in rows])
+                    return {"receipt":a,"fields":field_aggregate([x["fields"] for x in rows],a["tupleMatches"]),
+                            "diagnostics":dict(sum((Counter(x["diagnostics"]) for x in rows),Counter()))}
+                results[s]["reconstructionVariants"]={k:{"overall":summarize(rows),
+                    "byFamily":{family:summarize([x for x in rows if x["family"]==family])
+                                for family in sorted({x["family"] for x in rows})}}
+                    for k,rows in variants.items() if rows}
+        # Development comparison only. Choose using validation only and require
+        # no decline in precision among complete candidates; never select by test.
+        if enhanced and "reconstructionVariants" in results["validation"]:
+            v=results["validation"]["reconstructionVariants"]
+            a,b=v["strict"]["overall"],v["evidence"]["overall"]
+            ap=a["fields"]["completePrecision"];bp=b["fields"]["completePrecision"]
+            af=a["receipt"]["tupleF1"] or 0.;bf=b["receipt"]["tupleF1"] or 0.
+            selected="evidence" if bf>af and bp is not None and (ap is None or bp>=ap) else "strict"
+            results["validationSelection"]={"variant":selected,"rule":"higher validation tuple F1 with no loss in complete-candidate precision",
+                "testForSelected":results["test"]["reconstructionVariants"][selected]["overall"],
+                "deploymentApproved":False}
         report["models"][kind] = results
     report["peakProcessRssKiB"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
@@ -319,6 +349,7 @@ def self_test():
     assert np.array_equal(a.arrays()[0],b.arrays()[0])
     reconstruction_self_test()
     context_self_test()
+    evidence_self_test()
     improved=train_and_compare(docs,enhanced=True)
     assert set(improved["models"])=={"gbdt"}
     assert improved["trainPairLabels"]==report["trainPairLabels"]
