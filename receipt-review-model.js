@@ -69,7 +69,23 @@ function ocrReference(draft,chainLabel){
   ...(nameLinkDiagnostics.length?{nameLinkDiagnostics}:{})
  },null,2);
 }
-function fromOcrItem(item,{rowId,taxBasis}={}){
+// Retain bags for full receipt arithmetic and AI reference, omit from save.
+ function isCheckoutBag(value){
+  const label=String(value||'').normalize('NFKC').replace(/[\s*※]/g,'');
+  return /^(?:有料)?レジ袋(?:(?:[1-9]\d*(?:L|リットル|号|枚))|SS|S|M|L|LL|XL|特大|大|中|小|ミニ|有料|料金|代)*$/i.test(label);
+ }
+ function excludeCheckoutBags(draft){
+  for(const item of draft.items||[]){
+   if(isCheckoutBag(item.ocrRawName??item.name)){
+    item.autoExcluded='checkout-bag';item.pendingDeletion=true;
+   }
+  }
+  return draft;
+ }
+ function excludedBags(draft){
+  return (draft?.items||[]).filter(item=>item.autoExcluded==='checkout-bag'&&item.pendingDeletion);
+ }
+ function fromOcrItem(item,{rowId,taxBasis}={}){
   const printedName=String(item.name||'').trim();
   const price=validAmount(item.taxIncludedAmount)?item.taxIncludedAmount:'';
   const issues=[...(item.issues||[])];
@@ -153,7 +169,7 @@ function fromOcrItem(item,{rowId,taxBasis}={}){
      result?.version!=='kurashi-receipt-rebuild-1'||
      !Array.isArray(result.items)||!result.items.length)
    throw Error('写真からの明細再解析データを確認してください');
-  return {source:'chatgpt-rebuild',date:result.receiptDate||previous.date||'',dateFallback:!result.receiptDate&&!!previous.dateFallback,
+  return excludeCheckoutBags({source:'chatgpt-rebuild',date:result.receiptDate||previous.date||'',dateFallback:!result.receiptDate&&!!previous.dateFallback,
    chainId:previous.chainId||null,chainName:previous.chainName||'',
    total:result.receiptTotal??null,
    printedCount:result.printedCount??null,ocrReplacedCount:previous.items.length,
@@ -167,14 +183,22 @@ function fromOcrItem(item,{rowId,taxBasis}={}){
     productId:'',manuallyLinked:false,autoLinked:false,
     quantityOrigin:'chatgpt-photo-candidate',amountOrigin:'chatgpt-photo-candidate',
     issues:[]
-   }))}
+   }))});
  }
  // ReviewModel is derived from the old draft. It never marks any item
  // photo-confirmed, even if quantity/total arithmetic matches exactly.
  function evaluateDraft(draft,formItems=null){
-  const items=formItems??draft?.items??[];
-  return validation.evaluateDraft({
-   items,printedCount:draft?.printedCount??null,total:draft?.total??null
+  const items=formItems??(draft?.items||[]).filter(item=>!item.pendingDeletion);
+  const excluded=excludedBags(draft);
+  const adjust=(printed,key,valid)=> {
+   if(!Number.isSafeInteger(printed))return null;
+   if(excluded.some(x=>x[key]===''||x[key]==null||!valid(Number(x[key]))))return null;
+   const adjusted=printed-excluded.reduce((sum,x)=>sum+Number(x[key]),0);
+   return adjusted>=0?adjusted:null;
+  };
+  return validation.evaluateDraft({items,
+   printedCount:adjust(draft?.printedCount,'quantity',validQuantity),
+   total:adjust(draft?.total,'amount',validAmount)
   });
  }
  function buildReviewModel(draft,{formItems=null}={}){
@@ -214,5 +238,5 @@ function fromOcrItem(item,{rowId,taxBasis}={}){
    individuallyConfirmed:false};
  }
  root.KurashiReceiptReview={VERSION,ocrRows,ocrReference,fromOcrItem,
-  applyAssistance,fromChatGptRebuild,evaluateDraft,buildReviewModel};
+  applyAssistance,fromChatGptRebuild,evaluateDraft,buildReviewModel,isCheckoutBag,excludeCheckoutBags,excludedBags};
 })(typeof window==='undefined'?globalThis:window);

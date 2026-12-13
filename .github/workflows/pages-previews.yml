@@ -2,8 +2,8 @@ name: Preview all branches on GitHub Pages
 
 on:
   push:
-    branches:
-      - '**'
+    branches-ignore:
+      - 'release-v1.*-preparation'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ !startsWith(github.ref, 'refs/heads/release-v1.') }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -44,6 +45,18 @@ jobs:
           test -s ocr-lab/dist-app/models/rec.tar
           test -s ocr-lab/dist-app/runtime/ort-wasm-simd-threaded.wasm
 
+      # Never publish the trial parser as the production OCR engine.
+      - name: Build independent main OCR for production and other previews
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git worktree add --detach "$RUNNER_TEMP/ocr-main" refs/remotes/origin/main
+          cd "$RUNNER_TEMP/ocr-main"
+          npm ci --prefix ocr-lab --ignore-scripts
+          (cd ocr-lab && npx vite build --config vite.app.config.mjs && OCR_LAB_OUT="$PWD/dist-app" node prepare-assets.mjs)
+          test -s ocr-lab/dist-app/engine.js
+
       - name: Build isolated static previews
         env:
           PROD_GAS_EXEC_URL: ${{ vars.KURASHI_PRODUCTION_GAS_EXEC }}
@@ -51,6 +64,9 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          # Fail closed if a newer source arrived during the independent build.
+          test "$(git -C "$RUNNER_TEMP/ocr-main" rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/preview-v99-household-first)"
           mkdir -p _site/previews
           files=(index.html app.js styles.css manifest.webmanifest icon.svg sw.js live-client.js receipt-chatgpt-import.js product-package.js receipt-validation.js receipt-review-model.js japanese-reading.js input-validation.js product-stock-model.js THIRD_PARTY_NOTICES.md)
 
@@ -85,9 +101,13 @@ jobs:
               exit 1
             fi
             mkdir -p _site/ocr-engine
-            cp -a ocr-lab/dist-app/. _site/ocr-engine/
-            node scripts/build-production.mjs "_site/live-client.js"
+            cp -a "$RUNNER_TEMP/ocr-main/ocr-lab/dist-app/." _site/ocr-engine/
+            node "$RUNNER_TEMP/ocr-main/scripts/build-production.mjs" "_site/live-client.js"
             # A formal release must not retain the preview-only app name.
+            if grep -Eq "^const APP_VERSION='[1-9][0-9]*\\." _site/app.js; then
+              node --input-type=module -e 'import fs from "node:fs"; const f="_site/manifest.webmanifest"; const m=JSON.parse(fs.readFileSync(f,"utf8")); m.name=m.short_name="くらしストック"; fs.writeFileSync(f,JSON.stringify(m));'
+              sed -i 's/くらしストック99/くらしストック/g' _site/index.html
+            fi
             sed -i 's/くらしストック_試作/くらしストック/g; s/PWA試作/PWA/g' _site/index.html _site/manifest.webmanifest
             sed -i 's/<span>試作 v/<span>v/' _site/app.js
             revision="$(git rev-parse --short=12 refs/remotes/origin/main)"
@@ -98,7 +118,7 @@ jobs:
 
           while IFS= read -r remote_ref; do
             branch="${remote_ref#origin/}"
-            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 ]] && continue
+            [[ "$branch" == main || "$branch" == gh-pages || "$branch" == HEAD || "$branch" == production-v1 || "$branch" == release-v1.*-preparation ]] && continue
             # URL-safe branch name; original slashes become hyphens.
             slug="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
             [[ -n "$slug" ]] || continue
@@ -117,7 +137,11 @@ jobs:
               # Avoid v94 or future branch regressions from v46-only copying.
               if grep -Fq 'ocr-engine/engine.js' "$dest/app.js"; then
                 mkdir -p "$dest/ocr-engine"
-                cp -a ocr-lab/dist-app/. "$dest/ocr-engine/"
+                if [[ "$branch" == preview-v99-household-first ]]; then
+                  cp -a ocr-lab/dist-app/. "$dest/ocr-engine/"
+                else
+                  cp -a "$RUNNER_TEMP/ocr-main/ocr-lab/dist-app/." "$dest/ocr-engine/"
+                fi
                 for required in engine.js models/det.tar models/rec.tar runtime/ort-wasm-simd-threaded.wasm; do
                   test -s "$dest/ocr-engine/$required" || {
                     echo "::error::Missing OCR asset for $branch: $required"
@@ -161,7 +185,10 @@ jobs:
           touch _site/.nojekyll
 
       - name: Verify assembled Pages files and OCR settings
-        run: node tests/preview-asset-integrity.mjs _site
+        run: |
+          node tests/preview-asset-integrity.mjs _site
+          cmp "$RUNNER_TEMP/ocr-main/ocr-lab/dist-app/engine.js" _site/ocr-engine/engine.js
+          cmp ocr-lab/dist-app/engine.js _site/previews/preview-v99-household-first/ocr-engine/engine.js
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -184,6 +211,8 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+          # Large multi-branch OCR artifacts can exceed the default 10 minutes.
+          timeout: 1800000
 
       - name: Verify live production application shell matches assembled release
         shell: bash
@@ -194,7 +223,8 @@ jobs:
           test -n "$expected"
           for attempt in 1 2 3 4 5 6; do
             ok=true
-            for file in index.html app.js live-client.js sw.js; do
+            for file in index.html app.js live-client.js sw.js styles.css input-validation.js product-package.js receipt-validation.js receipt-review-model.js receipt-chatgpt-import.js japanese-reading.js manifest.webmanifest; do
+              [[ -f "_site/$file" ]] || { if [[ "$file" == input-validation.js && "$expected" == 0.* ]]; then continue; fi; exit 1; }
               if ! curl --fail --silent --show-error --location --max-time 30 \
                 -H 'Cache-Control: no-cache' "$base$file?release-check=$GITHUB_RUN_ID-$attempt" \
                 -o "$RUNNER_TEMP/live-$file" || ! cmp -s "_site/$file" "$RUNNER_TEMP/live-$file"; then
@@ -203,7 +233,12 @@ jobs:
               fi
             done
             if [ "$ok" = true ]; then
-              echo "Live production app v$expected matches all four assembled shell files."
+              if ! curl --fail --silent --show-error --location --max-time 60 -H 'Cache-Control: no-cache' "$base/ocr-engine/engine.js?release-check=$GITHUB_RUN_ID-$attempt" -o "$RUNNER_TEMP/live-production-engine.js" || ! cmp -s "_site/ocr-engine/engine.js" "$RUNNER_TEMP/live-production-engine.js"; then
+                echo "Live production OCR engine mismatch (attempt $attempt)"
+                sleep 10
+                continue
+              fi
+              echo "Live production app v$expected and OCR engine match assembled release files."
               exit 0
             fi
             sleep 10
@@ -229,7 +264,12 @@ jobs:
               fi
             done
             if [ "$ok" = true ]; then
-              echo "Live trial shell matches assembled release."
+              if ! curl --fail --silent --show-error --location --max-time 60 -H 'Cache-Control: no-cache' "$base/ocr-engine/engine.js?release-check=$GITHUB_RUN_ID-$attempt" -o "$RUNNER_TEMP/live-trial-engine.js" || ! cmp -s "$dir/ocr-engine/engine.js" "$RUNNER_TEMP/live-trial-engine.js"; then
+                echo "Live trial OCR engine mismatch (attempt $attempt)"
+                sleep 10
+                continue
+              fi
+              echo "Live trial shell and OCR engine match assembled release."
               exit 0
             fi
             sleep 10

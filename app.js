@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.81';
+const APP_VERSION='0.99.82';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -982,14 +982,15 @@ function scanProductState(item,review){
  return receiptProductState(product,ai,review.originalOcrName||review.photoName||item.name,scanDraft?.chainId);
 }
 function compactReviewNames(item,state,review,i){
- const raw=review.originalOcrName||'読み取り不可';
- const hasRaw=item.inputOrigin!=='photo'&&item.ocrRawName!==undefined;
+ const raw=review.originalOcrName||review.photoName||'読み取り不可';
+ const hasRaw=!!review.photoName||item.ocrRawName!==undefined;
  const warning=(item.issues||[]).some(reason=>/商品名|商品コード|名称|名前/.test(String(reason)))||isUnconfirmedBarcodeLine(item);
  const changed=state.origin==='ai'&&scanAiFieldChanged(i+1,'商品名候補');
  const primary=receiptStatePrimary(state,changed);
- // Photo-confirmed names are still editable; never suppress their input.
- if(!hasRaw)return primary+UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'読み取り結果',
-  value:item.name,maxlength:120,required:true,hint:true,fieldClass:'scan-read-name'+(scanAiFieldChanged(i+1,'読み取り名')?' scan-ai-updated':'')});
+ // Known photo-derived names share the read-only OCR presentation.
+ // An unknown name still needs a correction field before it can be saved.
+ if(!hasRaw)return primary+UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'商品名（要確認）',
+  value:item.name,maxlength:120,required:true,hint:true,fieldClass:'scan-read-name'});
  const hide=!warning&&(state.kind==='matched'||state.kind==='candidate'&&raw===state.name);
  return primary+'<div class="scan-read-name scan-raw-secondary"'+(hide?' hidden':'')+'>'+
   '<span class="scan-raw-prefix">読み取り結果：</span>'+
@@ -1023,6 +1024,7 @@ function scanFormView(){
    const status=summary?receiptStateStatus(state):'';
    return `<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
     <div class="scan-item-content">
+    ${item.autoExcluded&&item.pendingDeletion?'<p class="hint">レジ袋を登録対象から除外</p>':''}
     <div class="scan-item-head"><div class="scan-card-heading">${status}</div><div class="scan-item-tools">
      ${item.pendingDeletion?
       UI.button({label:'戻す',variant:'tertiary',action:'scanRestoreItem',icon:'undo',
@@ -1060,6 +1062,7 @@ function scanFormView(){
   <div class="panel scan-review-total">
    <p id="scan-sum-text" class="scan-total-figure" aria-live="polite">${isShelf?'販売価格合計':'税込合計'}：—</p>
    ${isShelf?'':'<p id="scan-count-text" class="scan-total-count">購入点数：—</p>'}
+   ${window.KurashiReceiptReview.excludedBags(scanDraft).length?'<p class="hint">レジ袋を除いた登録対象の合計・点数</p>':''}
    ${scanDraft.taxBasis==='unknown'&&scanDraft.source==='ocr'?'<p class="scan-state-note scan-state-warning">税率を確認</p>':''}
    ${scanDraft.taxBasis==='excluded'&&scanDraft.taxAllocationStatus!=='allocated'?'<p class="scan-state-note scan-state-warning">税込金額を確認</p>':''}
 ${['manual','edit'].includes(scanDraft.source)?'':`
@@ -1288,8 +1291,10 @@ async function runReceiptScan(){
    taxAllocationReason:allocationReasons.find(Boolean)||null,
    taxDiagnostics:taxDiagnostics.length===1?taxDiagnostics[0]:null,
    chainId:chain?.id||null,chainName:'',reviewEvidence,warnings:[...scanWarnings]};
+  window.KurashiReceiptReview.excludeCheckoutBags(scanDraft);
   scanNewStoreMode=false;
   scanDraft.items.forEach(item=>{
+   if(item.pendingDeletion)return;
    item.productId=isUnconfirmedBarcodeLine(item)?'':scanMatchProduct(item.ocrRawName,scanDraft.chainId);
    item.autoLinked=!!item.productId;
   });
@@ -3167,7 +3172,8 @@ function syncScanReview(){
     continue;
    }
    const previousName=it.name,previousId=String(it.productId||'');
-  const nextName=['manual','photo'].includes(it.inputOrigin)||it.ocrRawName===undefined?
+  const nextName=it.inputOrigin==='photo'&&!form.elements.namedItem('name-'+i)?String(it.name||''):
+   ['manual','photo'].includes(it.inputOrigin)||it.ocrRawName===undefined?
    String(d.get('name-'+i)||''):String(it.ocrRawName||'');
   const wasAutomatic=!it.manuallyLinked&&!!previousId&&
    (it.autoLinked===true||scanMatchProduct(previousName,previousChainId)===previousId);
@@ -3346,7 +3352,7 @@ function submitReceiptConfirmation(form,d){
      quantity:Number(d.get('qty-'+i)),line_total_tax_included:String(d.get('amount-'+i)||'').trim()===''?NaN:Number(d.get('amount-'+i))};
    }
    const verified=['manual','photo'].includes(item.inputOrigin)||item.ocrRawName===undefined;
-   const confirmedName=verified?String(d.get('name-'+i)||'').trim():'';
+   const confirmedName=verified?String(item.inputOrigin==='photo'&&!form.elements.namedItem('name-'+i)?item.name||'':d.get('name-'+i)||'').trim():'';
    const candidate=item.productSuggestion;
    // One product-name candidate is shown. An unclassified AI name stays
    // candidate_match_type='' and cannot be bulk-registered automatically.
@@ -4610,18 +4616,18 @@ function refreshScanTotalUI(){
  const codes=(scanDraft.warnings||[]).map(w=>typeof w==='string'?w:w?.code);
  const tm=result.checks.total==='mismatch',cm=result.checks.count==='mismatch';
  if(totalWarning){
-  const unknownTotal=scanDraft.total==null&&['ocr','chatgpt-rebuild'].includes(scanDraft.source);
+  const unknownTotal=result.receiptTotal==null&&['ocr','chatgpt-rebuild'].includes(scanDraft.source);
   totalWarning.hidden=!(tm||unknownTotal||codes.includes('conflicting_receipt_totals'));
   totalWarning.innerHTML=(tm?
    '<div class="scan-compare-warning-head">レシートの合計と一致しません</div>'+
-   '<div class="scan-compare-data"><span>レシート記載額</span><strong>'+yen(result.receiptTotal)+'</strong></div>':
+   '<div class="scan-compare-data"><span>'+ (window.KurashiReceiptReview.excludedBags(scanDraft).length?'レジ袋除外後の記載額':'レシート記載額')+'</span><strong>'+yen(result.receiptTotal)+'</strong></div>':
    '<div class="scan-compare-warning-head">レシートの合計額を特定できませんでした</div>');
  }
  if(countWarning){
   countWarning.hidden=!(cm||codes.includes('conflicting_printed_counts'));
   countWarning.innerHTML=cm?
    '<div class="scan-compare-warning-head">レシートの購入点数と一致しません</div>'+
-   '<div class="scan-compare-data"><span>レシート記載点数</span><strong>'+result.printedCount+'点</strong></div>':
+   '<div class="scan-compare-data"><span>'+ (window.KurashiReceiptReview.excludedBags(scanDraft).length?'レジ袋除外後の記載点数':'レシート記載点数')+'</span><strong>'+result.printedCount+'点</strong></div>':
    '<div class="scan-compare-warning-head">レシート記載点数を確認</div>';
  }
 }

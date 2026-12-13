@@ -1908,8 +1908,9 @@ assert.ok(photoRebuildReview.includes('>読み取り状況</h2>')&&
  photoRebuildReview.includes('読み取り結果の確認'),
  'photo replacement uses the shared reading-status heading without redundant instructions');
 assert.doesNotMatch(photoRebuildReview,/name="photoReviewOk"/);
-assert.equal((photoRebuildReview.match(/name="name-\d+"/g)||[]).length,5,
- 'all five image-derived line names are editable');
+assert.equal((photoRebuildReview.match(/name="name-\d+"/g)||[]).length,0,
+ 'known image-derived line names are read-only');
+assert.match(photoRebuildReview,/data-ocr-row="0"/);
 assert.equal(imports.parseChatGptOcrResponse(suggestionJson).version,'kurashi-receipt-assist-1',
  'old OCR name-only corrections remain compatible');
 assert.match(imports.makeChatGptOcrAssistPrompt(ocrRef),/2種類の解析形式/);
@@ -2307,3 +2308,45 @@ assert.ok(ui.detailHomeView().includes('値札読取')&&ui.detailHomeView().incl
  assert.match(markup,/シャンプー（かずまさ）/);assert.match(markup,/シャンプー（みゆう）/);
  assert.doesNotMatch(markup,/data-owner-tab/);ui.setItems(saved);
 }
+
+// Synthetic receipt regression: no household data.
+
+const splitRate=structure.parse([
+ '1234567890123 3倍','レジ袋 3L* ¥5',
+ '匿名商品A ¥100','*匿名食品','2点 @50 ¥100',
+ '------------','匿名商品B ¥200','匿名商品C ¥200','まとめ値引 -¥40','------------',
+ '小計 10%対象(4点) ¥465','小計 8%対象(2点) ¥100',
+ '消費税等外税(10%) ¥46','消費税等外税(8%) ¥8','合計 ¥619','*は軽減税率対象商品'
+].join('\n'));
+assert.equal(splitRate.items.length,5);
+assert.equal(splitRate.printedCount,6);
+assert.equal(splitRate.subtotal,565);
+assert.equal(splitRate.taxTotal,54);
+assert.equal(splitRate.taxAllocation.status,'allocated');
+assert.equal(splitRate.items[2].quantity,2);
+assert.equal(splitRate.items[2].name,'匿名食品');
+assert.deepEqual(Array.from(splitRate.items.slice(3),x=>x.discount),[20,20]);
+assert.equal(splitRate.items.reduce((sum,x)=>sum+x.taxIncludedAmount,0),619);
+const pointGlyph=structure.parse('匿名商品\n2点 050 ¥100\n小計 ¥100\n外税10% ¥10\n合計 ¥110');
+assert.equal(pointGlyph.items[0].quantity,2);
+assert.equal(pointGlyph.items[0].quantitySource,'inferred_candidate');
+const wrongPoint=structure.parse('匿名商品\n2点 @50 ¥101\n合計 ¥101');
+assert.equal(wrongPoint.items.length,0);
+const bagModel=review.excludeCheckoutBags({source:'ocr',total:219,printedCount:3,items:[
+ {name:'レジ袋 3L*',ocrRawName:'レジ袋 3L*',quantity:1,amount:6},
+ {name:'ゴミ袋',ocrRawName:'ゴミ袋',quantity:1,amount:105},
+ {name:'ポリ袋',ocrRawName:'ポリ袋',quantity:1,amount:108}
+]});
+assert.equal(bagModel.items.filter(x=>x.pendingDeletion).length,1);
+assert.equal(review.evaluateDraft(bagModel).amountSum,213);
+assert.equal(review.evaluateDraft(bagModel).checks.total,'match');
+assert.equal(review.evaluateDraft(bagModel).checks.count,'match');
+assert.equal(JSON.parse(review.ocrReference(bagModel,()=>null)).items.length,3);
+delete bagModel.items[0].pendingDeletion;
+assert.equal(review.evaluateDraft(bagModel).amountSum,219);
+const rebuiltBags=review.fromChatGptRebuild(bagModel,{
+ version:'kurashi-receipt-rebuild-1',receiptTotal:219,printedCount:3,
+ items:[{name:'レジ袋 3L*',quantity:1,amount:6},{name:'匿名商品',quantity:2,amount:213}]
+},()=>null);
+assert.equal(rebuiltBags.items.filter(x=>x.pendingDeletion).length,1);
+assert.equal(review.evaluateDraft(rebuiltBags).checks.total,'match');

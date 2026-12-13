@@ -4,10 +4,11 @@
  const lineRules=root.KurashiReceiptLineRules;
  const itemAssembler=root.KurashiReceiptItemAssembler;
  const {norm,num,skuRow,ambiguousUnitRow,registerMetadata,janHeader,janTaxPrice,
-  quantityUnit,quantityUnitKo,quantityPrice,janQuantityPrice,pricedWithYen,pricedPlain,name,validJan13}=lineRules;
+  quantityUnit,quantityUnitKo,quantityPrice,pointQuantityPrice,pointQuantityUnit,rateSubtotal,externalRateTax,pointCode,divider,janQuantityPrice,pricedWithYen,pricedPlain,name,validJan13}=lineRules;
  function parse(source){
   const rawText=String(source||''), items=[], warnings=[], adjustments=[];
-  const taxBreakdown=[],rateBases=new Map();
+  const taxBreakdown=[],rateBases=new Map(),rateCounts=new Map(),rateSubtotals=new Map();
+  let rateSummaryConflict=false,groupStart=null;
   const lines=rawText.split(/\r?\n/);
   const lineTokens=lines.map((raw,i)=>({...lineRules.classifyLine(raw),line:i+1}));
   let pending=null,last=null,janPending=null,coupon=false,summary=false,discountPending=null,countPending=false;
@@ -47,6 +48,19 @@
      printedCount=+m[1];printedCounts.push(printedCount);continue;
     }
    }
+   if(m=l.match(rateSubtotal)){
+    const rate=+m[1],base=num(m[3]),count=m[2]===undefined?null:+m[2];
+    if((rateSubtotals.has(rate)&&(rateSubtotals.get(rate)!==base||rateCounts.get(rate)!==count))||
+       (rateBases.has(rate)&&rateBases.get(rate)!==base)){
+     rateSummaryConflict=true;warn('conflicting_tax_rate_bases',ix);
+    }
+    rateSubtotals.set(rate,base);rateBases.set(rate,base);rateCounts.set(rate,count);
+    summary=true;pending=null;janPending=null;continue;
+   }
+   if(m=l.match(externalRateTax)){
+    taxTotal=(taxTotal||0)+num(m[2]);taxBreakdown.push({rate:+m[1],amount:num(m[2]),sourceLine:ix});
+    summary=true;pending=null;janPending=null;continue;
+   }
    const tax=l.match(/^(?:\(?(?:内|税)\s*(8|10)%(?: 対象 [¥]?[\d,]+)?\s*[¥]([\d,]+)\)?|内消費税 (8|10)\.00% ¥([\d,]+)|(?:8|10)%\s*対象\s+[¥]?[\d,]+\s*\(\s*消費税\s*[¥]?([\d,]+)\s*\))$/);
    const targetTax=l.match(/^\(\s*(8|10)%\s*対象消費税\s*[¥]?([\d,]+)\s*\)$/);
    if(tax&&!/^税\s*(?:8|10)\s*%/.test(l)){const amount=num(tax[2]||tax[4]||tax[5]);taxBreakdown.push({rate:Number(tax[1]||tax[3]||l.match(/^(8|10)/)[1]),amount,sourceLine:ix});}
@@ -80,6 +94,8 @@
     rateBases.set(rate,base);continue;
    }
    if(summary)continue;
+   if(divider.test(l)){groupStart=items.length;pending=null;continue;}
+   if(pointCode.test(l)){if(pending){warn('unpriced_name',pending.line);pending=null;}continue;}
    // Some OCR layouts split "分類一括割引 10%" and its negative amount.
    // Pair only the immediately following standalone negative number.
    if(discountPending!==null){
@@ -145,10 +161,41 @@
    if(coupon){continue;}
    if(lineRules.isDiscountLabel(l)){
     const inlineDiscount=lineRules.readNegativeAmount(l,false);
-    if(inlineDiscount!==null)discount(inlineDiscount,ix);
+    if(inlineDiscount!==null&&/^まとめ\s*(?:値引|割引)/.test(l)&&groupStart!==null&&items.length>groupStart){
+     const rows=items.slice(groupStart),base=rows.reduce((sum,row)=>sum+row.netAmount,0);
+     if(base>0&&inlineDiscount<=base&&new Set(rows.map(row=>/^\s*[※*]/.test(norm(row.rawName)))).size===1){
+      const parts=rows.map((row,index)=>({row,index,part:Math.floor(row.netAmount*inlineDiscount/base),rem:(row.netAmount*inlineDiscount)%base}));
+      const left=inlineDiscount-parts.reduce((sum,x)=>sum+x.part,0);
+      const ranked=[...parts].sort((a,b)=>b.rem-a.rem||a.index-b.index);
+      for(let j=0;j<left;j++)ranked[j].part++;
+      for(const x of parts)Object.assign(x.row,itemAssembler.applyDiscount(x.row,x.part,ix,lines[i]));
+      groupStart=null;
+     }else {warn('unassigned_discount',ix);adjustments.push({amount:-inlineDiscount,sourceLine:ix});}
+    }else if(inlineDiscount!==null)discount(inlineDiscount,ix);
     else if(last)discountPending=ix;
     // Discount rows never count as products.
     pending=null;continue;
+   }
+   if(m=l.match(pointQuantityPrice)){
+    const q=+m[1],unit=num(m[2]),amount=num(m[3]);
+    if(q>0&&unit>0&&q*unit===amount){
+     if(pending){
+      const item=add(pending.raw,q,unit,amount,[pending.line,ix]);
+      if(item)item.quantitySource=l.includes('@')?'printed':'inferred_candidate';
+     }else if(last&&last.sourceLines?.at(-1)===ix-1&&last.discount===0&&last.grossAmount===amount){
+      Object.assign(last,itemAssembler.applyQuantity(last,q,unit,ix,lines[i]));
+      if(!l.includes('@'))last.quantitySource='inferred_candidate';
+     }else warn('orphan_quantity_price',ix);
+    }else warn('ambiguous_quantity_row',ix);
+    pending=null;continue;
+   }
+   if(m=l.match(pointQuantityUnit)){
+    const q=+m[1],unit=num(m[2]);
+    if(q>0&&unit>0&&pending)splitQuantity={raw:pending.raw,nameLine:pending.line,quantity:q,unit,quantityLine:ix};
+    else if(q>0&&unit>0&&last&&last.sourceLines?.at(-1)===ix-1&&last.discount===0&&last.grossAmount===q*unit)
+     Object.assign(last,itemAssembler.applyQuantity(last,q,unit,ix,lines[i]));
+    else warn('ambiguous_quantity_row',ix);
+    continue;
    }
    if(m=l.match(quantityUnit)){
     if(+m[1]<1||+m[1]>99){warn('invalid_quantity',ix);continue;}
@@ -231,6 +278,18 @@
   // Competing totals/counts often indicate a second receipt in the photo.
   // Never silently replace an earlier value with the last OCR match.
   if(new Set(receiptTotals).size>1){receiptTotal=null;warn('conflicting_receipt_totals',null);}
+  if(rateSubtotals.size&&!rateSummaryConflict){
+   const rates=taxBreakdown.map(t=>t.rate);
+   if(rates.length===rateSubtotals.size&&rates.every(rate=>rateSubtotals.has(rate))&&new Set(rates).size===rates.length){
+    const rateSubtotalSum=[...rateSubtotals.values()].reduce((sum,value)=>sum+value,0);
+    if(subtotal!==null&&subtotal!==rateSubtotalSum){warn('conflicting_tax_rate_bases',null);rateSummaryConflict=true;}
+    else subtotal=rateSubtotalSum;
+    if(!rateSummaryConflict&&[...rateCounts.values()].every(Number.isSafeInteger)){
+     const count=[...rateCounts.values()].reduce((sum,value)=>sum+value,0);
+     printedCounts.push(count);printedCount=count;
+    }
+   }
+  }
   if(new Set(printedCounts).size>1){printedCount=null;warn('conflicting_printed_counts',null);}
   if(taxTotal===null&&taxBreakdown.length)taxTotal=taxBreakdown.reduce((s,x)=>s+x.amount,0);
   const sum=items.reduce((s,x)=>s+x.netAmount,0);
@@ -249,7 +308,7 @@
   const included=/内税|内消費税|内\s*(?:8|10)%|消費税.*\)/.test(normalizedText)||items.some(x=>x.taxBasis==='included');
   const taxBasis=external?'excluded':included?'included':'unknown';
   for(const item of items){item.taxBasis=taxBasis;item.taxIncludedAmount=taxBasis==='included'?item.netAmount:null;}
-  const taxAllocation=root.KurashiReceiptAmounts.allocateExternalTax(items,{taxBasis,taxBreakdown,taxTotal,subtotal,receiptTotal,rateBases,rawText:normalizedText});
+  const taxAllocation=rateSummaryConflict?{status:'unresolved',reason:'tax_rate_base_mismatch'}:root.KurashiReceiptAmounts.allocateExternalTax(items,{taxBasis,taxBreakdown,taxTotal,subtotal,receiptTotal,rateBases,rawText:normalizedText});
   if(taxBasis==='excluded'&&taxAllocation.status!=='allocated')warn('unresolved_tax_allocation',null);
   if(taxBasis==='unknown')warn('unknown_tax_basis',null);
   const validation=root.KurashiReceiptValidation.validateReceipt({
