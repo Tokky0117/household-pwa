@@ -8,13 +8,14 @@ import {createHash,randomUUID} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {chromium} from '../../ocr-lab/node_modules/playwright/index.mjs';
 import {makeReceipt,validateGold} from './generate.mjs';
-import {makeTemplateReceipt,makePlan} from './scale.mjs';
+import {makeTemplateReceipt,makeStructuralReceipt,makePlan} from './scale.mjs';
 import {rasterize} from './rasterize.mjs';
 import {alignObservations,score} from './metrics.mjs';
 import {checkpointIdentity,checkResumeRecord,capacityEstimate} from './checkpoint.mjs';
 const [buildArg,outArg,nArg='1',...flags]=process.argv.slice(2);
-if(!buildArg||!outArg||flags.some(x=>!['--expanded','--keep-images','--resume'].includes(x)&&!/^--images=\d+$/.test(x))||new Set(flags).size!==flags.length||flags.filter(x=>x.startsWith('--images=')).length>1)throw Error('usage: node research/receipt-ml/run-ocr.mjs BUILD_DIR NEW_OUTPUT_DIR count-per-template [--expanded] [--images=N] [--keep-images] [--resume]');
-const n=Number(nArg),templates=flags.includes('--expanded')?60:6,keepImages=flags.includes('--keep-images');
+if(!buildArg||!outArg||flags.some(x=>!['--expanded','--structural','--keep-images','--resume'].includes(x)&&!/^--images=\d+$/.test(x))||new Set(flags).size!==flags.length||flags.filter(x=>x.startsWith('--images=')).length>1)throw Error('usage: node research/receipt-ml/run-ocr.mjs BUILD_DIR NEW_OUTPUT_DIR count-per-template [--expanded] [--structural] [--images=N] [--keep-images] [--resume]');
+const structural=flags.includes('--structural');
+const n=Number(nArg),templates=flags.includes('--expanded')?60:structural?12:6,keepImages=flags.includes('--keep-images');
 const planned=Number(flags.find(x=>x.startsWith('--images='))?.split('=')[1]??templates*n*2);
 const plan=makePlan(templates,n,planned);
 const resume=flags.includes('--resume');
@@ -35,7 +36,7 @@ const buildInfo=JSON.parse(readFileSync(join(build,'build-info.json'),'utf8'));
 if(buildInfo.model!=='PP-OCRv6_small'||buildInfo.backend!=='wasm'||buildInfo.threads!==1)throw Error('unexpected OCR build');
 const hash=f=>createHash('sha256').update(readFileSync(join(build,f))).digest('hex');
 const codeHashes=Object.fromEntries(['generate.mjs','scale.mjs','rasterize.mjs','metrics.mjs','run-ocr.mjs','checkpoint.mjs'].map(name=>[name,createHash('sha256').update(readFileSync(new URL('./'+name,import.meta.url))).digest('hex')]));
-const identity={schemaVersion:1,templates,planned,plan,keepImages,engineSha256:hash('engine.js'),modelHashes:{det:hash('models/det.tar'),rec:hash('models/rec.tar')},codeHashes,fontHashes,buildInfo,node:process.version,playwright:JSON.parse(readFileSync(new URL('../../ocr-lab/node_modules/playwright/package.json',import.meta.url),'utf8')).version};
+const identity={schemaVersion:1,structural,templates,planned,plan,keepImages,engineSha256:hash('engine.js'),modelHashes:{det:hash('models/det.tar'),rec:hash('models/rec.tar')},codeHashes,fontHashes,buildInfo,node:process.version,playwright:JSON.parse(readFileSync(new URL('../../ocr-lab/node_modules/playwright/package.json',import.meta.url),'utf8')).version};
 const identityFile=join(actual,'run-plan.json');
 if(resume){
  if(!lstatSync(identityFile).isFile()||checkpointIdentity(JSON.parse(readFileSync(identityFile,'utf8')))!==checkpointIdentity(identity))throw Error('resume plan/build mismatch');
@@ -76,7 +77,7 @@ try{
  await page.goto(origin+'/');
  await page.evaluate(async()=>{window.researchEngine=await import('/engine.js');});
  for(const {template,index} of plan){
-  const gold=templates===60?makeTemplateReceipt(template,index):makeReceipt(template,index);validateGold(gold);
+  const gold=structural?makeStructuralReceipt(template,index):templates===60?makeTemplateReceipt(template,index):makeReceipt(template,index);validateGold(gold);
   for(const variant of ['clean','degraded']){
    const key=gold.sampleId+'-'+variant;
    const checkpoint=join(actual,key+'.json.gz');
@@ -120,7 +121,7 @@ const aggregate=rows=>{
  const yes=k=>ok.filter(x=>x[k]===true).length;
  return {attempted:rows.length,completed:ok.length,errors:rows.length-ok.length,goldItems:sum('goldItems'),predictedItems:sum('predictedItems'),nameMatches:sum('nameMatches'),tupleMatches:sum('tupleMatches'),taxMatches:sum('taxMatches'),discountMatches:sum('discountMatches'),tupleExact:yes('tupleExact'),totalExact:yes('totalExact'),countExact:yes('countExact'),groupExact:yes('groupExact'),fullTrackedExact:yes('fullTrackedExact'),calculatedButTrackedMismatch:yes('calculatedButTrackedMismatch'),aligned:sum('aligned'),goldTokens:sum('goldTokens'),observations:sum('observations'),alignedChars:sum('alignedChars'),alignedEdits:sum('alignedEdits'),meanMs:ok.length?Math.round(sum('elapsedMs')/ok.length):null};
 };
-const summary={schemaVersion:2,templates,plannedImages:planned,storage:{keepImages,resumed,newCompleted,pngBytesGeneratedThisRun:pngBytes,pngBytesStored:storedPngBytes,compressedObservationBytes:compressedBytes,peakSampledNodeRss:peakNodeRss,wallMs:Date.now()-started},buildInfo,engineSha256:hash('engine.js'),modelHashes:{det:hash('models/det.tar'),rec:hash('models/rec.tar')},all:aggregate(results),byVariant:Object.fromEntries(['clean','degraded'].map(v=>[v,aggregate(results.filter(x=>x.variant===v))])),bySplit:Object.fromEntries(['train','validation','test'].map(s=>[s,aggregate(results.filter(x=>x.split===s))]))};
+const summary={schemaVersion:2,structural,templates,plannedImages:planned,storage:{keepImages,resumed,newCompleted,pngBytesGeneratedThisRun:pngBytes,pngBytesStored:storedPngBytes,compressedObservationBytes:compressedBytes,peakSampledNodeRss:peakNodeRss,wallMs:Date.now()-started},buildInfo,engineSha256:hash('engine.js'),modelHashes:{det:hash('models/det.tar'),rec:hash('models/rec.tar')},all:aggregate(results),byVariant:Object.fromEntries(['clean','degraded'].map(v=>[v,aggregate(results.filter(x=>x.variant===v))])),bySplit:Object.fromEntries(['train','validation','test'].map(s=>[s,aggregate(results.filter(x=>x.split===s))]))};
 const summaryTemp=join(actual,'summary.'+randomUUID()+'.part');
 writeFileSync(summaryTemp,JSON.stringify({summary,results},null,2),{flag:'wx'});renameSync(summaryTemp,join(actual,'summary.json'));
 console.log('SYNTHETIC_OCR_PILOT '+JSON.stringify(summary));

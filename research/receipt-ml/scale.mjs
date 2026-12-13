@@ -67,7 +67,7 @@ export function makeTemplateReceipt(template,index,seed=20261213){
  return {...gold,sampleId,source:{...gold.source,generatorVersion:2,seed,family:template,structuralFamily:family,templateProfile:profile},templateId:`template-${template}`,image:{file:sampleId+".svg",width:w,height:margin*2+rows.length*gap},rows:newRows,tokens};
 }
 export function makePlan(templates,count,maxImages=templates*count*2){
- if(![6,60].includes(templates)||!Number.isSafeInteger(count)||count<1||count>1000||
+ if(![6,12,60].includes(templates)||!Number.isSafeInteger(count)||count<1||count>1000||
     !Number.isSafeInteger(maxImages)||maxImages<templates*2||maxImages>templates*count*2||maxImages%2!==0)
   throw Error("invalid balanced image plan");
  // Round robin by template: all are represented before a second sample is emitted.
@@ -77,4 +77,51 @@ export function makePlan(templates,count,maxImages=templates*count*2){
   plan.push({template:t,index:i});
  }
  return plan;
+}
+
+export function makeStructuralReceipt(template,index,seed=20261213){
+ if(!Number.isSafeInteger(template)||template<0||template>=60||!Number.isSafeInteger(seed)||seed<0||seed>0xffffffff)throw Error("invalid structural template");
+ const family=template%12,profile=Math.floor(template/12),versionSeed=(seed+300003)>>>0;
+ const sampleId=`synthetic-${versionSeed}-${template}-${index}`;
+ const base=makeTemplateReceipt(profile*6+(family<6?family:2),index,versionSeed);
+ const split=family<4||family>=6&&family<=9?"train":family===4||family===10?"validation":"test";
+ const source={...base.source,generatorVersion:3,seed:versionSeed,family:template,structuralFamily:family,templateProfile:profile};
+ const common={...base,sampleId,source,split,layoutGroup:"synthetic-family-"+family,templateId:"structural-v3-"+template,image:{...base.image,file:sampleId+".svg"}};
+ if(family<6)return common;
+ const byId=new Map(base.tokens.map(t=>[t.id,t]));
+ const all=base.rows.map(r=>r.tokenIds.map(id=>{const {text,role,itemKeys,value}=byId.get(id);return {text,role,itemKeys:[...itemKeys],value};}));
+ const first=all.findIndex(r=>r.some(t=>t.itemKeys.length));
+ const last=all.findLastIndex(r=>r.some(t=>t.itemKeys.length));
+ const header=all.slice(0,first),footer=all.slice(last+1);
+ const groupRows=all.slice(first,last+1).filter(r=>r.some(t=>t.role==="group_discount"));
+ const rows=[...header],row=(...tokens)=>{if(tokens.some(t=>!t))throw Error("missing field");rows.push(tokens);};
+ const section=text=>row({text,role:"header",value:null,itemKeys:[]});
+ const field=(key,role)=>{const a=base.tokens.filter(t=>t.role===role&&t.itemKeys.length===1&&t.itemKeys[0]===key);if(a.length!==1)throw Error("missing/duplicate field "+role);const {text,value,itemKeys}=a[0];return {text,value,itemKeys:[...itemKeys],role};};
+ const ref=(key,role="item_reference")=>({text:[`明細 ${key}`,`番号 ${key}`,`No.${key}`,`商品 ${key}`,`行 ${key}`][profile],role,itemKeys:[key],value:key});
+ const items=base.truth.items.map(i=>{
+  const key=i.key;return {key,n:field(key,"item_name"),a:field(key,"line_amount"),q:field(key,"quantity"),u:field(key,"unit_price"),c:field(key,"product_code"),t:field(key,"tax_marker"),discount:i.individualDiscount?field(key,"individual_discount"):null,discountLabel:i.individualDiscount?field(key,"individual_discount_label"):null,marker:base.truth.groupDiscounts.some(g=>g.itemKeys.includes(key))?field(key,"group_marker"):null};
+ });
+ const extra=i=>{if(i.discount)row(i.discountLabel,i.discount);if(i.marker)row(i.marker);};
+ // Distinct full-document structures, not merely fonts or price formatting.
+ if(family===6)for(const i of items){row(ref(i.key,"item_anchor"),i.n);row(i.q,i.a);row(i.c,i.u);row(i.t);extra(i);}
+ if(family===7){section("商品一覧");for(const i of items){row(ref(i.key,"item_anchor"),i.n);row(i.c);}
+  section("金額内訳");for(const i of items){row(ref(i.key),i.a);row(i.q,i.u);row(i.t);extra(i);}}
+ if(family===8)for(const i of items){row(ref(i.key,"item_anchor"));row(i.a,i.u);row(i.n,i.c);row(i.q,i.t);extra(i);}
+ if(family===9){section("金額一覧");for(const i of items){row(ref(i.key),i.a);row(i.q,i.u);}
+  section("品名内訳");for(const i of items){row(ref(i.key,"item_anchor"),i.n);row(i.c,i.t);extra(i);}}
+ if(family===10){section("商品内訳");for(const i of items){row(i.n,ref(i.key,"item_anchor"));row(i.c,i.t);}
+  section("数量金額一覧");for(const i of items){row(ref(i.key),i.q);row(i.u,i.a);extra(i);}}
+ if(family===11){section("商品コード・数量");for(const i of items){row(ref(i.key),i.c);row(i.q,i.u);}
+  section("購入明細");for(const i of items){row(ref(i.key,"item_anchor"),i.n);row(i.t,i.a);extra(i);}}
+ rows.push(...groupRows,...footer);
+ const w=Math.max(base.image.width,600),gap=[28,27,31,24,35][profile],margin=[20,16,32,16,36][profile];
+ const tokens=[],newRows=[];
+ for(const [ri,cells] of rows.entries()){
+  const rowId="r"+(ri+1),y=margin+ri*gap;
+  const ws=cells.map(c=>Array.from(c.text).reduce((s,ch)=>s+(/^[\x20-\x7e]$/.test(ch)?10:18),0));
+  if(ws.some(v=>v>w-2*margin)||cells.length>2||cells.length===2&&margin+ws[0]+8>w-margin-ws[1])throw Error("overlap");
+  const rowTokens=cells.map((c,j)=>{const x=j?w-margin-ws[j]:margin;const t={id:"t"+(tokens.length+1),rowId,...c,bbox:[x,y,x+ws[j],y+22]};tokens.push(t);return t;});
+  newRows.push({id:rowId,tokenIds:rowTokens.map(t=>t.id),text:rowTokens.map(t=>t.text).join(" ")});
+ }
+ return {...common,image:{...common.image,width:w,height:margin*2+rows.length*gap},tokens,rows:newRows};
 }

@@ -45,3 +45,23 @@ assert.notEqual(checkpointIdentity({planned:120}),checkpointIdentity({planned:10
 assert.deepEqual(capacityEstimate(1000,100,50000,10000),{remaining:900,projectedTotalMs:500000,projectedObservationBytes:100000});
 assert.throws(()=>capacityEstimate(1000,0,0,0));
 console.log('Resume identity, checkpoint rejection and measured capacity projection passed');
+
+import {makeStructuralReceipt} from './scale.mjs';
+const structuralGroups=new Map(),structuralIds=new Set(),structuralReferences=new Set();
+for(let t=0;t<60;t++)for(let i=0;i<60;i++){
+ const g=makeStructuralReceipt(t,i);validateGold(g);
+ assert.ok(!structuralIds.has(g.sampleId));structuralIds.add(g.sampleId);
+ assert.equal(JSON.stringify(g),JSON.stringify(makeStructuralReceipt(t,i)));
+ if(structuralGroups.has(g.layoutGroup))assert.equal(structuralGroups.get(g.layoutGroup),g.split);
+ structuralGroups.set(g.layoutGroup,g.split);
+ if(g.tokens.some(t=>t.role==='item_reference'))structuralReferences.add(g.split);
+ if(g.source.structuralFamily>=6)for(const item of g.truth.items){
+  assert.equal(g.tokens.filter(t=>t.role==='product_code'&&t.itemKeys[0]===item.key&&t.value===item.code).length,1);
+  assert.equal(g.tokens.filter(t=>t.role==='item_anchor'&&t.itemKeys[0]===item.key).length,1);
+ }
+}
+assert.equal(structuralIds.size,3600);assert.equal(structuralGroups.size,12);
+assert.deepEqual([...structuralReferences].sort(),['test','train','validation']);
+assert.equal(makePlan(12,1,24).length,12);
+assert.equal(makePlan(60,9,1000).length,500);
+console.log('Structural v3: 3600 gold records, 12 structural families, 60 templates; reference labels covered in all partitions');
