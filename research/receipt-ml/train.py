@@ -12,6 +12,7 @@ import unicodedata
 from pathlib import Path
 from collections import Counter
 from reconstruct import reconstruct,receipt_score,aggregate,self_test as reconstruction_self_test
+from enhance import enrich,context_pair,reconstruct_context,self_test as context_self_test
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -93,9 +94,12 @@ def check_partition(docs):
     if set(groups.values()) != set(SPLITS):
         raise ValueError("missing partition")
 
-def prepare(d):
+def prepare(d,enhanced=False):
     o = d["ocr"]
     feats = observation_features(o["observations"], o["metadata"])
+    context=None
+    if enhanced:
+        feats,context=enrich(feats,[v["text"] for v in o["observations"]],text_features)
     labels = {}
     token_ids = set()
     tokens = {t["id"]: t for t in d["gold"]["tokens"]}
@@ -108,7 +112,7 @@ def prepare(d):
             raise ValueError("invalid gold alignment")
         token_ids.add(t["id"])
         labels[i] = (t["role"], set(t["itemKeys"]))
-    return {"features": feats, "labels": labels, "split": d["metrics"]["split"],
+    return {"features": feats, "context":context, "labels": labels, "split": d["metrics"]["split"],
             "observations": len(o["observations"]), "goldTokens": len(tokens)}
 
 def pairs(d, roles=None):
@@ -153,7 +157,7 @@ class Reservoir:
         return (np.asarray([x for rows in self.rows.values() for x in rows],dtype=np.float32),
                 [label for label, rows in self.rows.items() for _ in rows])
 
-def train_and_compare(docs):
+def train_and_compare(docs,enhanced=False):
     # Consume one compressed document at a time; keep only compact split metadata,
     # bounded training reservoirs, and held-out features (no images/raw parsed docs).
     partition_docs, data = [], []
@@ -164,7 +168,7 @@ def train_and_compare(docs):
         g,m=doc["gold"],doc["metrics"]
         partition_docs.append({"gold":{k:g[k] for k in ("source","split","layoutGroup","sampleId")},
                                "metrics":{k:m[k] for k in ("split","layoutGroup","sampleId","variant")}})
-        d=prepare(doc)
+        d=prepare(doc,enhanced)
         s=d["split"]
         if s not in parts:
             raise ValueError("invalid split")
@@ -187,7 +191,7 @@ def train_and_compare(docs):
             roles.add(role,f[i])
         pos=true_links(d)
         for i,j in pairs(d):
-            links.add(int((i,j) in pos),pair_features(f[i],f[j]))
+            links.add(int((i,j) in pos),context_pair(f,d['context'],i,j) if enhanced else pair_features(f[i],f[j]))
     check_partition(partition_docs)
     rx,ry=roles.arrays()
     px,py=links.arrays()
@@ -197,7 +201,7 @@ def train_and_compare(docs):
             "trainRoleLabels":dict(Counter(ry)),"trainPairLabels":dict(Counter(py)),
             "trainRoleSeen":dict(roles.seen),"trainPairSeen":dict(links.seen),
             "reservoirLimits":{"perRole":roles.limit,"perLinkClass":links.limit},
-            "partitions":parts,"models":{}}
+            "partitions":parts,"models":{},"featureVersion":"context-v1" if enhanced else "baseline-v1"}
     for s in SPLITS:
         if not parts[s]["images"] or not parts[s]["aligned"]:
             raise ValueError("empty aligned partition: "+s)
@@ -206,7 +210,7 @@ def train_and_compare(docs):
         recall = tp/(tp+fn) if tp+fn else None
         f1 = 2*tp/(2*tp+fp+fn) if 2*tp+fp+fn else None
         return {"tp":tp,"fp":fp,"fn":fn,"precision":precision,"recall":recall,"f1":f1}
-    for kind in ("logistic", "gbdt"):
+    for kind in (("gbdt",) if enhanced else ("logistic", "gbdt")):
         role_model = model(kind).fit(np.asarray(rx), ry)
         link_model = model(kind).fit(np.asarray(px), py)
         results = {}
@@ -220,7 +224,8 @@ def train_and_compare(docs):
             for d in [d for d in data if d["split"] == s]:
                 f, labels = d["features"], d["labels"]
                 if "receiptTruth" in d:
-                    candidate=reconstruct(f,d["ocrTexts"],role_model,link_model,pair_features)
+                    candidate=(reconstruct_context(f,d["ocrTexts"],d["context"],role_model,link_model)
+                               if enhanced else reconstruct(f,d["ocrTexts"],role_model,link_model,pair_features))
                     receipt_scores.append(receipt_score(d["receiptTruth"],candidate))
                     baseline_scores.append(d["baseline"])
                     abstained_fields+=candidate["abstainedFields"]
@@ -234,7 +239,7 @@ def train_and_compare(docs):
                 for candidates, counts in ((pairs(d),oracle_counts),(pairs(d,pred),cascade_counts)):
                     selected = set()
                     if candidates:
-                        x = np.asarray([pair_features(f[i],f[j]) for i,j in candidates])
+                        x = np.asarray([context_pair(f,d["context"],i,j) if enhanced else pair_features(f[i],f[j]) for i,j in candidates])
                         prob = link_model.predict_proba(x)[:,list(link_model.classes_).index(1)]
                         selected = {p for p,q in zip(candidates,prob) if q >= .5}
                     counts += [len(selected & true),len(selected-true),len(true-selected)]
@@ -313,16 +318,23 @@ def self_test():
     assert a.seen["label"]==100 and len(a.rows["label"])==3
     assert np.array_equal(a.arrays()[0],b.arrays()[0])
     reconstruction_self_test()
+    context_self_test()
+    improved=train_and_compare(docs,enhanced=True)
+    assert set(improved["models"])=={"gbdt"}
+    assert improved["trainPairLabels"]==report["trainPairLabels"]
     print("TRAINING_CONTRACT_SELF_TEST passed")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", nargs="?")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--compare-context", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     elif args.directory:
-        print("STRUCTURE_ML_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory)),ensure_ascii=False,allow_nan=False))
+        print("STRUCTURE_ML_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory)),ensure_ascii=False,allow_nan=False),flush=True)
+        if args.compare_context:
+            print("STRUCTURE_ML_CONTEXT_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory),enhanced=True),ensure_ascii=False,allow_nan=False),flush=True)
     else:
         parser.error("directory or --self-test required")
