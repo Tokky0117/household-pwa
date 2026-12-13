@@ -158,4 +158,38 @@ check('half-yen hypothetical before price, no second tax on it',()=>{
  assert.equal(result.lines[0].line_total_before_discount_tax_included,17);
  assert.equal(result.lines[0].beforeDiscountOrigin,'hypothetical-tax-rounded');
 });
+
+check('canonical persistence contract rejects tampering and extra metadata',()=>{
+ const a={version:1,...line('a',100)};
+ const b={version:1,...line('b',5,{excluded:true})};
+ const parent={version:1,taxBasis:'excluded',printedTotal:116,printedCount:2,
+  printedSubtotals:[],printedTaxes:[tax(10,11)],groupDiscounts:[],
+  lineKeys:['a','b'],excludedLines:[{reason:'checkout-bag',linePricing:b}]};
+ const item={quantity:1,line_total_tax_included:110,line_total_before_discount_tax_included:110,line_pricing:a};
+ const stored=pricing.storage(parent,[item]);
+ assert.equal(stored.status,'calculated',JSON.stringify(stored));
+ assert.equal(JSON.parse(stored.receipt_pricing).excludedTotal,6);
+ assert.equal(JSON.parse(stored.lineFields[0].line_pricing).calculated.displayAmount,100);
+ assert.deepEqual(plain(stored.wireReceipt),parent);
+ assert.deepEqual(plain(stored.wireLines),[a]);
+ for(const [record,lines,reason] of [
+  [{...parent,rawText:'private'},[item],'invalid_pricing_fields'],
+  [parent,[{...item,line_pricing:{...a,rawText:'private'}}],'invalid_pricing_fields'],
+  [parent,[{...item,line_total_tax_included:111}],'pricing_calculation_mismatch'],
+  [parent,[{...item,line_total_before_discount_tax_included:111}],'pricing_calculation_mismatch'],
+  [parent,[{...item,quantity:2}],'pricing_quantity_mismatch'],
+  [{...parent,lineKeys:['a','a']},[item],'invalid_pricing_contract'],
+  [{...parent,excludedLines:[]},[item],'pricing_line_order_mismatch']
+ ]){
+  const r=pricing.storage(record,lines);assert.equal(r.status,'unresolved');assert.equal(r.reason,reason);
+ }
+ const prefix='// BEGIN GENERATED RECEIPT PRICING (canonical receipt-pricing.js)\n';
+ const suffix='// END GENERATED RECEIPT PRICING';
+ for(const file of ['gas/Api.gs','live-client.js']){
+  const text=readFileSync(new URL('../'+file,import.meta.url),'utf8');
+  assert.equal(text.split(prefix).length,2,'one canonical copy: '+file);
+  assert.equal(text.split(prefix)[1].split(suffix)[0],source,'embedded calculator identical: '+file);
+ }
+});
+
 console.log('Receipt pricing: '+passed+' scenario groups passed');

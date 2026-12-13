@@ -136,7 +136,9 @@
      require(list(g.taxAmounts,MAX_LINES)&&g.taxAmounts.length===taxGroups.size,'invalid_discount_tax_split',g.key);
      const shares=new Map();
      for(const t of g.taxAmounts){
-      require(object(t)&&money(t.amount)&&basisOk(t.taxBasis)&&taxCategoryOk(t.taxCategory),'invalid_discount_tax_split',g.key);
+      require(object(t)&&money(t.amount)&&basisOk(t.taxBasis)&&taxCategoryOk(t.taxCategory)&&
+       (t.taxCategory==='taxable'?(rateOk(t.taxRate)||t.taxBasis==='included'&&t.taxRate===null):t.taxRate===0),
+       'invalid_discount_tax_split',g.key);
       const k=taxKey(t.taxBasis,t.taxRate,t.taxCategory);
       require(taxGroups.has(k)&&!shares.has(k),'invalid_discount_tax_split',g.key);
       shares.set(k,t.amount);
@@ -235,5 +237,103 @@
    return {status:'unresolved',reason:error.code,detail:error.detail,photoConfirmed:false};
   }
  }
- root.KurashiReceiptPricing=Object.freeze({VERSION,calculate});
+
+ // Shared persistence boundary. The parent supplies ordered logical keys,
+ // active lines supply evidence, excluded lines remain in the parent.
+ // Reject unrecognized properties rather than carrying raw OCR or arbitrary
+ // metadata into a public snapshot. All allowed strings are ASCII enums/keys.
+ function exact(value,keys){
+  require(object(value)&&Object.keys(value).length===keys.length&&
+   keys.every(k=>Object.prototype.hasOwnProperty.call(value,k)),'invalid_pricing_fields');
+ }
+ const lineKeys=['version','lineKey','quantity','taxBasis','taxCategory','taxRate','printedAmount',
+  'printedAmountRole','printedUnitPrice','grossAmount','individualDiscount','excluded'];
+ const parentKeys=['version','taxBasis','printedTotal','printedCount','printedSubtotals',
+  'printedTaxes','groupDiscounts','lineKeys','excludedLines'];
+ function canonical(value,keys){return Object.fromEntries(keys.map(k=>[k,value[k]]));}
+ function storage(receipt,items){
+  try{
+   exact(receipt,parentKeys);
+   require(receipt.version===VERSION&&list(items,MAX_LINES)&&items.length>0&&
+    list(receipt.lineKeys,MAX_LINES)&&receipt.lineKeys.length>0&&receipt.lineKeys.every(key)&&
+    new Set(receipt.lineKeys).size===receipt.lineKeys.length&&list(receipt.excludedLines,MAX_LINES)&&
+    list(receipt.groupDiscounts,MAX_ADJUSTMENTS)&&list(receipt.printedTaxes,MAX_ADJUSTMENTS)&&
+    list(receipt.printedSubtotals,MAX_ADJUSTMENTS),'invalid_pricing_contract');
+   const evidence=new Map();
+   const readLine=(l,excluded)=>{
+    exact(l,lineKeys);
+    require(l.version===VERSION&&key(l.lineKey)&&l.excluded===excluded&&!evidence.has(l.lineKey),
+     'invalid_or_duplicate_pricing_line');
+    const row=canonical(l,lineKeys);evidence.set(row.lineKey,row);return row;
+   };
+   const active=items.map(item=>{
+    require(object(item)&&quantity(item.quantity)&&money(item.line_total_tax_included)&&
+     nullableMoney(item.line_total_before_discount_tax_included),'invalid_pricing_item');
+    const l=readLine(item.line_pricing,false);
+    require(l.quantity===item.quantity,'pricing_quantity_mismatch',l.lineKey);
+    return l;
+   });
+   const excluded=receipt.excludedLines.map(entry=>{
+    exact(entry,['reason','linePricing']);
+    require(['checkout-bag','user-excluded'].includes(entry.reason),'invalid_exclusion_reason');
+    return {reason:entry.reason,linePricing:readLine(entry.linePricing,true)};
+   });
+   require(evidence.size===receipt.lineKeys.length&&receipt.lineKeys.every(k=>evidence.has(k))&&
+    receipt.lineKeys.filter(k=>!evidence.get(k).excluded).every((k,i)=>k===active[i]?.lineKey),
+    'pricing_line_order_mismatch');
+   const groups=receipt.groupDiscounts.map(g=>{
+    const fields=['key','amount','taxBasis','lineKeys','taxAmounts'];
+    exact(g,fields);
+    require(g.taxAmounts===null||list(g.taxAmounts,MAX_LINES),'invalid_discount_tax_split');
+    const amounts=g.taxAmounts===null?null:g.taxAmounts.map(t=>{
+     const k=['taxBasis','taxRate','taxCategory','amount'];exact(t,k);return canonical(t,k);
+    });
+    return {...canonical(g,fields),taxAmounts:amounts};
+   });
+   const subtotals=receipt.printedSubtotals.map(t=>{
+    const k=['taxBasis','taxRate','taxCategory','phase','amount','count'];exact(t,k);return canonical(t,k);
+   });
+   const taxes=receipt.printedTaxes.map(t=>{
+    const k=['taxBasis','taxRate','amount'];exact(t,k);return canonical(t,k);
+   });
+   const input={version:VERSION,taxBasis:receipt.taxBasis,printedTotal:receipt.printedTotal,
+    printedCount:receipt.printedCount,printedSubtotals:subtotals,printedTaxes:taxes,groupDiscounts:groups,
+    lines:receipt.lineKeys.map(k=>evidence.get(k))};
+   const result=calculate(input);
+   if(result.status!=='calculated')return result;
+   const byKey=new Map(result.lines.map(l=>[l.lineKey,l]));
+   const derived=l=>({displayAmount:l.displayAmount,netAmount:l.netAmount,
+    groupAllocations:l.groupAllocations,allocatedTax:l.allocatedTax,
+    beforeDiscountOrigin:l.beforeDiscountOrigin});
+   const lineFields=active.map((e,i)=>{
+    const l=byKey.get(e.lineKey),item=items[i];
+    require(l.line_total_tax_included===item.line_total_tax_included&&
+     l.line_total_before_discount_tax_included===item.line_total_before_discount_tax_included,
+     'pricing_calculation_mismatch',l.lineKey);
+    const json=JSON.stringify({...e,calculated:derived(l)});
+    require(json.length<=2000,'pricing_line_too_large',l.lineKey);
+    return {line_pricing:json,line_total_before_discount_tax_included:l.line_total_before_discount_tax_included};
+   });
+   const parent={version:VERSION,taxBasis:input.taxBasis,printedTotal:input.printedTotal,
+    printedCount:input.printedCount,printedSubtotals:subtotals,printedTaxes:taxes,groupDiscounts:groups,
+    lineKeys:[...receipt.lineKeys],excludedLines:excluded.map(e=>{
+     const l=byKey.get(e.linePricing.lineKey);
+     return {...e,calculated:{...derived(l),line_total_tax_included:l.line_total_tax_included,
+      line_total_before_discount_tax_included:l.line_total_before_discount_tax_included}};
+    }),calculationVersion:VERSION,total:result.total,count:result.count,
+    registeredTotal:result.registeredTotal,registeredCount:result.registeredCount,
+    excludedTotal:result.excludedTotal,excludedCount:result.excludedCount,taxEvidence:result.taxEvidence};
+   const json=JSON.stringify(parent);
+   require(json.length<=30000,'pricing_receipt_too_large');
+   // Canonicalize wire evidence separately from calculated storage fields.
+   const wireReceipt={...canonical(parent,parentKeys),excludedLines:excluded};
+   return {status:'calculated',receipt_pricing:json,lineFields,wireReceipt,
+    wireLines:active,result};
+  }catch(error){
+   if(!error?.pricingError)throw error;
+   return {status:'unresolved',reason:error.code,detail:error.detail,photoConfirmed:false};
+  }
+ }
+
+ root.KurashiReceiptPricing=Object.freeze({VERSION,calculate,storage});
 })(typeof globalThis==='undefined'?this:globalThis);

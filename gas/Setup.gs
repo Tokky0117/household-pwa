@@ -101,5 +101,10 @@ const KURASHI_SYNC_SCHEMA = {...KURASHI_NEW_SCHEMA,products:[...KURASHI_NEW_SCHE
 // Explicitly migrated owner-enabled layout; earlier schemas remain readable.
 const KURASHI_OWNER_SCHEMA = {...KURASHI_SYNC_SCHEMA,household_items:[...KURASHI_SYNC_SCHEMA.household_items,'owner']};
 
+// Receipt pricing is an explicit append-only migration, not a bootstrap side effect.
+const KURASHI_PRICING_SCHEMA = {...KURASHI_OWNER_SCHEMA,
+ records:[...KURASHI_OWNER_SCHEMA.records,'receipt_pricing'],
+ record_items:[...KURASHI_OWNER_SCHEMA.record_items,'line_pricing','line_total_before_discount_tax_included']};
+
 // Retained only as a fail-closed guard for obsolete owner instructions.
 function setupNewWorkbook(){throw Error('LEGACY_SETUP_DISABLED: explicit schema migration required')}

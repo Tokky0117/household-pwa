@@ -42,9 +42,9 @@ function fixture(src,delta=false,rawJournal=false){
  const content={MimeType:{JSON:'json'},createTextOutput(x){return {setMimeType(){return JSON.parse(x)}}}};
  const utilities={getUuid(){return String(++uuid).padStart(8,'0')},DigestAlgorithm:{SHA_256:1},computeDigest(_,t){return [...createHash('sha256').update(t).digest()]},newBlob(v){const b=typeof v==='string'?Buffer.from(v):Buffer.from(v);return {getBytes:()=>[...b],getDataAsString:()=>b.toString('utf8')}},gzip(b){return rawJournal?b:this.newBlob(gzipSync(Buffer.from(b.getBytes())))},ungzip(b){return this.newBlob(gunzipSync(Buffer.from(b.getBytes())))},base64Encode(v){return Buffer.from(v).toString('base64')},base64Decode(v){return [...Buffer.from(v,'base64')]},formatDate(d){return d.toISOString().slice(0,10)}};
  class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]))}}
- const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema,kurashiMigrateOwnerSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
+ const f=new Function('PropertiesService','SpreadsheetApp','LockService','ContentService','Utilities','Date','console',setup+'\n'+src+'\nreturn {doPost,kurashiInitializeSyncControl,kurashiInspectSyncMigration,kurashiMigrateSyncSchema,kurashiMigrateOwnerSchema,kurashiInspectPricingMigration,kurashiMigratePricingSchema}')(properties,spreadsheet,locks,content,utilities,Clock,console);
  const call=(action,payload={},operation_id,sync_cursor,snapshot_protocol,compact_snapshot)=>{for(const k of Object.keys(count))delete count[k];const result=f.doPost({postData:{contents:JSON.stringify({action,payload,operation_id,sync_cursor,snapshot_protocol,compact_snapshot,client_schema_version:2,schema_version:2})}});assert.equal(locked,false);return {result,count:{...count}}};
- return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),migrateOwner:()=>f.kurashiMigrateOwnerSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
+ return {call,db,formats,props,clock:v=>{clock=v},init:()=>f.kurashiInitializeSyncControl(),inspect:()=>f.kurashiInspectSyncMigration(),migrate:()=>f.kurashiMigrateSyncSchema(),migrateOwner:()=>f.kurashiMigrateOwnerSchema(),inspectPricing:()=>f.kurashiInspectPricingMigration(),migratePricing:()=>f.kurashiMigratePricingSchema(),fail(n,after=0){failTable=n;failAt=after},failCommit(){failProperty=true}};
 }
 function scenario(src){
  const f=fixture(src),steps={};
@@ -695,3 +695,81 @@ console.log('Bundled lock, committed cache, stale replay and interruption passed
   phone.window.close();
   console.log('Compound managed client: actual GAS, optimistic IDs, durable replay and mapping OK');
  }
+
+
+// Pricing migration and journaled storage: synthetic data only.
+{
+ const f=fixture(api,true);f.init();f.migrateOwner();
+ const old={chain_id:'c',record_type:'receipt',record_date:'2026-12-04',
+  items:[{raw_name:'旧商品',linked_product_id:'p',quantity:1,line_total_tax_included:50}]};
+ const oldId='pricing-legacy-create-0001';
+ assert.equal(f.call('record.create',old,oldId).result.ok,true);
+ const line={version:1,lineKey:'a',quantity:1,taxBasis:'excluded',taxCategory:'taxable',taxRate:10,
+  printedAmount:100,printedAmountRole:'gross',printedUnitPrice:null,grossAmount:100,individualDiscount:0,excluded:false};
+ const bag={...line,lineKey:'bag',printedAmount:5,grossAmount:5,excluded:true};
+ const pricing={version:1,taxBasis:'excluded',printedTotal:105,printedCount:2,
+  printedSubtotals:[],printedTaxes:[{taxBasis:'excluded',taxRate:10,amount:10}],
+  groupDiscounts:[{key:'discount',amount:10,taxBasis:'excluded',lineKeys:['a'],taxAmounts:null}],
+  lineKeys:['a','bag'],excludedLines:[{reason:'checkout-bag',linePricing:bag}]};
+ const payload={...old,receipt_pricing:pricing,items:[{...old.items[0],raw_name:'価格商品',
+  line_total_tax_included:99,line_total_before_discount_tax_included:110,line_pricing:line}]};
+ assert.equal(f.call('record.create',payload,'pricing-before-migration-01').result.error.code,'SCHEMA_CLIENT_UPDATE_REQUIRED');
+ const prior=f.call('bootstrap').result.data,logs=JSON.stringify(f.db.change_log),journals=JSON.stringify(f.db.processed_operations),oldRows=JSON.stringify(f.db.records.slice(1)),oldItems=JSON.stringify(f.db.record_items.slice(1));
+ const propsBefore=JSON.stringify(f.props),sheetsBefore=JSON.stringify(f.db);
+ assert.equal(f.inspectPricing().status,'PRICING_MIGRATION_READY');
+ assert.equal(JSON.stringify(f.props),propsBefore);
+ assert.equal(JSON.stringify(f.db),sheetsBefore);
+ f.fail('record_items');
+ assert.throws(()=>f.migratePricing(),/INJECTED_WRITE_FAILURE/);
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync-owner-pricing-migrating');
+ assert.equal(f.call('bootstrap').result.error.code,'SCHEMA_CUTOVER_REQUIRED');
+ assert.equal(f.inspectPricing().status,'PRICING_MIGRATION_READY');
+ assert.equal(f.migratePricing().status,'PRICING_MIGRATION_COMPLETE');
+ assert.equal(f.props.KURASHI_SCHEMA_VERSION,'2-sync-owner-pricing');
+ assert.equal(Object.values(f.db).reduce((s,rows)=>s+rows[0].length,0),82);
+ assert.equal(JSON.stringify(f.db.records.slice(1)),oldRows);
+ assert.equal(JSON.stringify(f.db.record_items.slice(1)),oldItems);
+ assert.equal(JSON.stringify(f.db.change_log),logs);
+ assert.equal(JSON.stringify(f.db.processed_operations),journals);
+ assert.equal(f.call('sync.delta',{generation_id:prior.generation_id,sequence_no:prior.sequence_no}).result.data.status,'reset_required');
+ const boot=f.call('bootstrap').result.data;
+ assert.equal(boot.receipt_pricing_enabled,true);
+ assert.equal(boot.owner_enabled,true);
+ assert.equal(f.migratePricing().status,'PRICING_MIGRATION_ALREADY_COMPLETE');
+ assert.equal(f.call('record.create',old,oldId).result.ok,true);
+ const tamper={...payload,items:[{...payload.items[0],line_total_tax_included:98}]};
+ assert.equal(f.call('record.create',tamper,'pricing-tamper-operation-01').result.error.code,'BAD_REQUEST');
+ const id='pricing-create-recovery-001';
+ f.fail('record_items');
+ assert.equal(f.call('record.create',payload,id).result.ok,false);
+ assert.equal(f.call('sync.recover',{}).result.ok,true);
+ const saved=f.call('record.create',payload,id).result;
+ assert.equal(saved.ok,true,JSON.stringify(saved));
+ const record=saved.data.record,item=saved.data.items[0];
+ assert.equal(JSON.parse(record.receipt_pricing).registeredTotal,99);
+ assert.equal(JSON.parse(record.receipt_pricing).excludedTotal,6);
+ assert.equal(JSON.parse(item.line_pricing).calculated.displayAmount,100);
+ assert.equal(item.line_total_before_discount_tax_included,110);
+ assert.equal(item.line_total_tax_included,99);
+ const delta=f.call('sync.delta',{generation_id:boot.generation_id,sequence_no:boot.sequence_no}).result.data;
+ assert.equal(delta.changes.records.find(r=>r.record_id===record.record_id).receipt_pricing,record.receipt_pricing);
+ assert.equal(delta.changes.record_items.find(r=>r.record_item_id===item.record_item_id).line_pricing,item.line_pricing);
+ const linked=f.call('record.item.link',{record_item_id:item.record_item_id,linked_product_id:null,version:item.version},'pricing-link-preserve-001').result;
+ assert.equal(linked.ok,true,JSON.stringify(linked));
+ assert.equal(linked.data.entity.line_pricing,item.line_pricing);
+ const update={chain_id:'c',record_id:record.record_id,record_date:'2026-12-05',version:record.version,items:old.items};
+ const beforeBad=JSON.stringify(f.db);
+ assert.equal(f.call('record.update',update,'pricing-old-update-0001').result.error.code,'RECEIPT_PRICING_UPDATE_REQUIRED');
+ assert.equal(JSON.stringify(f.db),beforeBad);
+ const updated=f.call('record.update',{...update,receipt_pricing:pricing,items:payload.items},'pricing-update-00000001').result;
+ assert.equal(updated.ok,true,JSON.stringify(updated));
+ assert.equal(updated.data.record.receipt_pricing,record.receipt_pricing);
+ assert.equal(updated.data.items[0].line_pricing,item.line_pricing);
+ const newKey='local-pricing-chain';
+ const compound=f.call('record.create.compound',{...payload,chain_id:newKey,new_chain:{key:newKey,name:'試験店舗'},new_products:[]},'pricing-compound-create-001').result;
+ assert.equal(compound.ok,true,JSON.stringify(compound));
+ assert.equal(compound.data.record.receipt_pricing,record.receipt_pricing);
+ assert.equal(compound.data.items[0].line_pricing,item.line_pricing);
+ assert.equal(f.call('record.delete',{record_id:record.record_id,version:updated.data.record.version},'pricing-delete-00000001').result.ok,true);
+ console.log('Pricing append-only migration, compatibility, create/update/compound, recovery and delta: OK');
+}

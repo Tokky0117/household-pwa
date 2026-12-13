@@ -45,3 +45,8 @@
 - 明示移行後は household_items の末尾に owner を1列追加（合計9シート79列）。shared / kazumasa / miyuu。既存空欄は論理的にsharedとして扱う。既存ID、購入履歴、操作ジャーナル、連番を保持する。
 - 所有者と正規化名称の組み合わせが日用品の一意性の単位。products.household_item_id の単一参照は維持する。
 - 移行は全端末の未反映操作・下書きを確認し、対象ブックとプロパティのバックアップ検証後、所有者がGASエディタで kurashiMigrateOwnerSchema を実行する。2-sync-owner-migrating を経て79列へ確定。同期世代を変更し全取得を強制する。既存ジャーナルは書き換えない。APIスキーマは2。owner_enabled が真のbootstrap/manifestを取得してから端末で所有者入力を有効化する。
+
+## レシート価格情報対応（設計・移行前）
+- 2-sync-owner-pricing は2-sync-ownerの末尾へ records.receipt_pricing、record_items.line_pricing、record_items.line_total_before_discount_tax_included を追加（9シート82列）。現行79列の実ブックは明示移行まで維持する。
+- JSON列は金額・税率・割引対象・除外行などの構造化された数値証拠と計算内訳のみ。既存 line_total_tax_included は割引後税込行合計。追加列の既存空欄は不明扱いで、既存値を変更しない。
+- kurashiInspectPricingMigration / kurashiMigratePricingSchema を使用する。旧クライアントの価格付きレコード更新は拒否。詳細は [RECEIPT_PRICING_LEARNING_DESIGN.md](RECEIPT_PRICING_LEARNING_DESIGN.md)。

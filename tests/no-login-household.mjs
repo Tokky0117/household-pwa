@@ -4273,3 +4273,77 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
   assert.equal(phone.window.document.querySelector('[data-stock="item-b"]').getAttribute('aria-pressed'),'true');
   phone.window.close();console.log('Managed stock batch client: debounce, optimistic state, restart and same-ID replay OK');
  }
+
+
+// Real IndexedDB round trip for the new pricing evidence, using a managed
+// synthetic server. GAS write/recovery and migration run in write-performance.
+{
+ const factory=new IDBFactory(),requests=[],journal=new Map();
+ const pricing=new Function(readFileSync(new URL('../receipt-pricing.js',import.meta.url),'utf8')+';return globalThis.KurashiReceiptPricing')();
+ const generation='receipt-pricing-test-generation',hid='pricing-test';
+ let sequence=0,records=[],recordItems=[],lose=true;
+ const base=()=>({household_id:hid,household_flat_ready:true,schema_version:2,supported_schema_versions:[2],
+  generation_id:generation,delta_floor:0,sequence_no:sequence,receipt_pricing_enabled:true,
+  household_items:[],products:[],retail_chains:[{chain_id:'c',household_id:hid,canonical_name:'試験店舗',aliases:'',version:1,deleted_at:''}],
+  receipt_name_mappings:[],records,record_items:recordItems});
+ const delta=cursor=>({status:'delta',household_id:hid,generation_id:generation,from_sequence:cursor.sequence_no,sequence_no:sequence,
+  changes:cursor.sequence_no===sequence?{}:{records,record_items:recordItems},deleted:{},
+  replace_record_items:cursor.sequence_no===sequence?[]:records.map(r=>r.record_id)});
+ const fetcher=async(_url,opts)=>{
+  const req=JSON.parse(opts.body);requests.push(req);let data;
+  if(req.action==='bootstrap')data=base();
+  else if(req.action==='sync.delta')data=delta(req.payload);
+  else if(req.action==='record.create'||req.action==='record.update'){
+   let result=journal.get(req.operation_id);
+   if(!result){
+    const q=req.payload,computed=pricing.storage(q.receipt_pricing,q.items);
+    assert.equal(computed.status,'calculated');
+    const version=req.action==='record.create'?1:records[0].version+1;
+    const record={record_id:'r',household_id:hid,chain_id:'c',record_type:'receipt',record_date:q.record_date,
+     receipt_pricing:computed.receipt_pricing,version,deleted_at:''};
+    const items=q.items.map((line,i)=>({record_item_id:'ri-'+version+'-'+i,record_id:'r',line_order:i+1,
+     receipt_name_id:'',non_ocr_name:line.non_ocr_name,linked_product_id:'',quantity:line.quantity,
+     line_total_tax_included:line.line_total_tax_included,...computed.lineFields[i],version:1,deleted_at:''}));
+    records=[record];recordItems=items;result={status:'completed',action:req.action,sequence_no:++sequence,record,items,aliases:[]};
+    journal.set(req.operation_id,result);
+   }
+   data={...result,sync:delta(req.sync_cursor)};
+   if(lose){lose=false;throw Error('SIMULATED_RESPONSE_LOST_AFTER_COMMIT');}
+  }else throw Error('unexpected '+req.action);
+  return {ok:true,text:async()=>JSON.stringify({ok:true,data})};
+ };
+ const line={version:1,lineKey:'a',quantity:1,taxBasis:'excluded',taxCategory:'taxable',taxRate:10,
+  printedAmount:100,printedAmountRole:'gross',printedUnitPrice:null,grossAmount:100,individualDiscount:0,excluded:false};
+ const evidence={version:1,taxBasis:'excluded',printedTotal:99,printedCount:1,printedSubtotals:[],
+  printedTaxes:[{taxBasis:'excluded',taxRate:10,amount:9}],groupDiscounts:[{key:'g',amount:10,taxBasis:'excluded',lineKeys:['a'],taxAmounts:null}],
+  lineKeys:['a'],excludedLines:[]};
+ const input={record_type:'receipt',record_date:'2026-12-04',chain_id:'c',receipt_pricing:evidence,
+  items:[{raw_name:'',non_ocr_name:'試験商品',linked_product_id:null,quantity:1,line_pricing:line,
+   line_total_tax_included:99,line_total_before_discount_tax_included:110}]};
+ let phone=appSession(factory,fetcher);
+ try{
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&!phone.window.KurashiLive.state().busy,'pricing capability loaded');
+  assert.equal(phone.window.KurashiLive.state().receiptPricingEnabled,true);
+  const local=await phone.window.KurashiLive.saveRecord(input);
+  assert.equal(JSON.parse(local.receipt_pricing).registeredTotal,99);
+  await waitFor(()=>journal.size===1&&!phone.window.KurashiLive.state().busy,'pricing response lost after commit');
+  assert.equal(phone.window.KurashiLive.state().queued,1);
+  phone.window.close();phone=appSession(factory,fetcher);
+  await waitFor(()=>phone.window.KurashiLive.state().loaded&&phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'pricing restart and replay');
+  const writes=requests.filter(r=>r.action==='record.create');
+  assert.equal(writes.length,2);
+  assert.equal(writes[0].operation_id,writes[1].operation_id);
+  assert.deepEqual(writes[0].payload,writes[1].payload);
+  assert.equal(JSON.parse(recordItems[0].line_pricing).calculated.displayAmount,100);
+  const {receipt_pricing,...old}=input;
+  await assert.rejects(phone.window.KurashiLive.updateRecord({...old,record_id:'r',
+   items:[{raw_name:'旧形式',linked_product_id:null,quantity:1,line_total_tax_included:99}]}),/新版で編集/);
+  assert.equal(phone.window.KurashiLive.state().queued,0);
+  await phone.window.KurashiLive.updateRecord({...input,record_id:'r',record_date:'2026-12-05'});
+  await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'pricing update confirmed');
+  assert.equal(sequence,2);
+  assert.equal(recordItems[0].line_total_before_discount_tax_included,110);
+  assert.equal(records[0].record_date,'2026-12-05');
+ }finally{phone.window.close()}
+ console.log('Managed pricing client: IndexedDB, response-loss replay and edit guard OK');
+}
