@@ -13,6 +13,7 @@ const suites = [
   "tests/v99-household-first.mjs",
   "tests/no-login-household.mjs",
   "tests/receipt-baseline.mjs",
+  "tests/receipt-pricing.mjs",
   "tests/receipt-seven-case-acceptance.mjs",
   "tests/receipt-layout-p1.mjs",
   "tests/receipt-prompt-p3.mjs",

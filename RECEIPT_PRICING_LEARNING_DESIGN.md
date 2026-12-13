@@ -64,3 +64,9 @@ version, lineKey, taxBasis, taxRate（8/10/0等、根拠が明示された場合
 ## 8. 回帰テスト設計
 合成データで外税単一/混在、内税、非課税、数量2以上、個別値引きのみ、全体/限定/複数の一括割引、割引対象外、税率跨ぎ、最大剰余同点、割引前元値不明、未確定税率、印字矛盾、ポイント支払、レジ袋除外と復元、同名別行、旧レコード/旧下書き/v1 AI、旧クライアント更新拒否、再送・中断・競合・複数端末、価格キャッシュ、学習OFF・容量不足・削除・標本重複・AI未確認ラベルを検証する。実レシートを公開GitHubのfixtureに追加しない。
 実装順：純粋計算・テスト→スキーマ/API/端末保存の互換実装→OCR/AI取込→UI/比較→学習収集→評価→学習。移行と公開は各段階の検証後。初期設定（割引前の外税端数処理、学習ON/OFF・容量・教師ラベルの確認方式）はこの設計上の判断であり、実機評価に応じて見直す。
+
+
+## 9. 計算モジュール第1段階（実装）
+receipt-pricing.js / KurashiReceiptPricing.calculate は独立した純粋計算エンジン。入力version=1。linesは除外行も含む印字順の配列（lineKey、quantity、taxBasis、taxCategory、taxRate、printedAmount、printedAmountRole、printedUnitPrice、grossAmount、individualDiscount、excluded）。必須不明値はnull、既知の無割引は0、groupDiscounts/printedTaxes/printedSubtotalsは配列。割引がないことを確認して空配列を渡す。個別割引後のdisplayAmountと一括割引配賦後netAmount、比較用税込割引前後を分離する。
+groupDiscountsはkey、amount、taxBasis、lineKeys、taxAmounts（null又は明示された税率・税区分別割引額配列）。printedSubtotalsはtaxBasis、taxRate、taxCategory、phase（gross/before-group/after-group）、amount、count。null税率・税区分は集計対象全体を意味する。printedTaxesはtaxBasis、taxRate、amount。印字単価は同一税基準の割引前単価に限定して照合する。税込行は税率不明でも税込価格が確定できる場合に限り許容するが、税率別の不明な割引配賦は確定しない。跨税率の一括割引は明示配分優先。配分不明の跨税率割引は1回のみかつ各税区分の印字後小計で裏付けられる場合に限定する。未知の外税税率は推測せず、既知単一税率で印字合計から一意に税額が求まる場合だけderived-from-totalとして区別する。
+戻り値status=calculatedは算術計算の成功であり、写真確認/保存許可ではない。印字合計・点数の不明はchecks=unknown。status=unresolvedでは価格結果を返さない。整数安全性・入力非変更・決定性をテスト。旧receipt-amounts.jsの稼働経路は今回は維持し、後続のOCR/AI/GAS連携時に移行する。GASでの同一コード検証・JSON永続化allowlist・UI・スキーマ移行は未実装。新しい計算スイートを既存21件のゲートに追加（計22件）。
