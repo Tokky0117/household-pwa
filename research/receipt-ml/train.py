@@ -2,6 +2,9 @@
 No household data, no model deployment. Scores are conditional on gold alignment.
 """
 import argparse
+import gzip
+import random
+import resource
 import json
 import math
 import re
@@ -127,30 +130,69 @@ def model(kind):
     return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000,
                          class_weight="balanced", random_state=42))
 
+class Reservoir:
+    """Bound retained rows per label; deterministic uniform reservoir within each label."""
+    def __init__(self, limit, seed):
+        self.limit = limit
+        self.random = random.Random(seed)
+        self.seen = Counter()
+        self.rows = {}
+
+    def add(self, label, features):
+        self.seen[label] += 1
+        rows = self.rows.setdefault(label, [])
+        if len(rows) < self.limit:
+            rows.append(np.asarray(features,dtype=np.float32))
+        else:
+            slot = self.random.randrange(self.seen[label])
+            if slot < self.limit:
+                rows[slot] = np.asarray(features,dtype=np.float32)
+
+    def arrays(self):
+        return (np.asarray([x for rows in self.rows.values() for x in rows],dtype=np.float32),
+                [label for label, rows in self.rows.items() for _ in rows])
+
 def train_and_compare(docs):
-    check_partition(docs)
-    data = [prepare(d) for d in docs]
-    train = [d for d in data if d["split"] == "train"]
-    rx, ry, px, py = [], [], [], []
-    for d in train:
-        f, labels = d["features"], d["labels"]
-        for i, (role, _) in labels.items():
-            rx.append(f[i]); ry.append(role)
-        pos = true_links(d)
+    # Consume one compressed document at a time; keep only compact split metadata,
+    # bounded training reservoirs, and held-out features (no images/raw parsed docs).
+    partition_docs, data = [], []
+    roles = Reservoir(5000,42)
+    links = Reservoir(50000,43)
+    parts = {s:{"images":0,"aligned":0,"observations":0,"goldTokens":0} for s in SPLITS}
+    for doc in docs:
+        g,m=doc["gold"],doc["metrics"]
+        partition_docs.append({"gold":{k:g[k] for k in ("source","split","layoutGroup","sampleId")},
+                               "metrics":{k:m[k] for k in ("split","layoutGroup","sampleId","variant")}})
+        d=prepare(doc)
+        s=d["split"]
+        if s not in parts:
+            raise ValueError("invalid split")
+        part=parts[s]
+        part["images"]+=1
+        part["aligned"]+=len(d["labels"])
+        part["observations"]+=d["observations"]
+        part["goldTokens"]+=d["goldTokens"]
+        if s!="train":
+            data.append(d)
+            continue
+        f, labels=d["features"],d["labels"]
+        for i,(role,_) in labels.items():
+            roles.add(role,f[i])
+        pos=true_links(d)
         for i,j in pairs(d):
-            px.append(pair_features(f[i], f[j])); py.append(int((i,j) in pos))
+            links.add(int((i,j) in pos),pair_features(f[i],f[j]))
+    check_partition(partition_docs)
+    rx,ry=roles.arrays()
+    px,py=links.arrays()
     if len(set(ry)) < 2 or set(py) != {0,1}:
         raise ValueError("insufficient aligned training labels or links")
-    report = {"scope": "aligned synthetic OCR observations only; not receipt accuracy",
-              "trainRoleLabels": dict(Counter(ry)), "trainPairLabels": dict(Counter(py)),
-              "partitions": {}, "models": {}}
+    report={"scope":"aligned synthetic OCR observations only; not receipt accuracy",
+            "trainRoleLabels":dict(Counter(ry)),"trainPairLabels":dict(Counter(py)),
+            "trainRoleSeen":dict(roles.seen),"trainPairSeen":dict(links.seen),
+            "reservoirLimits":{"perRole":roles.limit,"perLinkClass":links.limit},
+            "partitions":parts,"models":{}}
     for s in SPLITS:
-        ds = [d for d in data if d["split"] == s]
-        report["partitions"][s] = {"images": len(ds),
-            "aligned": sum(len(d["labels"]) for d in ds),
-            "observations": sum(d["observations"] for d in ds),
-            "goldTokens": sum(d["goldTokens"] for d in ds)}
-        if not ds or not any(d["labels"] for d in ds):
+        if not parts[s]["images"] or not parts[s]["aligned"]:
             raise ValueError("empty aligned partition: "+s)
     def links_metrics(tp, fp, fn):
         precision = tp/(tp+fp) if tp+fp else None
@@ -193,25 +235,31 @@ def train_and_compare(docs):
                 "linkOracleRoles":links_metrics(*map(int,oracle_counts)),
                 "linkPredictedRoles":links_metrics(*map(int,cascade_counts))}
         report["models"][kind] = results
+    report["peakProcessRssKiB"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
 
 def load(directory):
     path = Path(directory).resolve()
     summary = json.loads((path/"summary.json").read_text())
-    docs = []
+    count = 0
     for row in summary["results"]:
         if row["status"] != "ok":
             raise ValueError("OCR errors must be resolved before training")
         key = row["key"]
         if not re.fullmatch(r"synthetic-\d+-\d+-\d+-(clean|degraded)",key):
             raise ValueError("invalid sample key")
-        d = json.loads((path/(key+".json")).read_text())
+        compressed=path/(key+".json.gz")
+        if compressed.exists():
+            with gzip.open(compressed,"rt",encoding="utf-8") as stream:
+                d=json.load(stream)
+        else:
+            d=json.loads((path/(key+".json")).read_text(encoding="utf-8"))
         if d["metrics"] != row:
             raise ValueError("summary mismatch")
-        docs.append(d)
-    if len(docs) != summary["summary"]["all"]["attempted"]:
+        count+=1
+        yield d
+    if count != summary["summary"]["all"]["attempted"]:
         raise ValueError("missing observations")
-    return docs
 
 def self_test():
     # Artificial observations, NOT PaddleOCR, just test feature/fit/evaluation contracts.
@@ -241,6 +289,12 @@ def self_test():
         pass
     else:
         raise AssertionError("leak accepted")
+    a,b=Reservoir(3,42),Reservoir(3,42)
+    for i in range(100):
+        a.add("label",[i])
+        b.add("label",[i])
+    assert a.seen["label"]==100 and len(a.rows["label"])==3
+    assert np.array_equal(a.arrays()[0],b.arrays()[0])
     print("TRAINING_CONTRACT_SELF_TEST passed")
 
 if __name__ == "__main__":

@@ -6,13 +6,21 @@ on:
       - 'research/receipt-ml/**'
       - '.github/workflows/receipt-ml-pilot.yml'
   workflow_dispatch:
+    inputs:
+      images:
+        description: Synthetic image count (120 smoke, 1000 larger pilot)
+        type: choice
+        options:
+          - '120'
+          - '1000'
+        default: '120'
 permissions:
   contents: read
 jobs:
   pilot:
     if: github.ref == 'refs/heads/preview-v99-household-first'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,9 +53,15 @@ jobs:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
         run: python research/receipt-ml/train.py --self-test
-      - name: Evaluate 60 synthetic images after successful smoke run
+      - name: Evaluate expanded templates without storing PNG files
         shell: bash
-        run: node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-expanded" 5
+        env:
+          IMAGE_COUNT: ${{ inputs.images || '120' }}
+        run: |
+          set -euo pipefail
+          case "$IMAGE_COUNT" in 120|1000) ;; *) exit 1 ;; esac
+          count=$(( (IMAGE_COUNT + 119) / 120 ))
+          node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-expanded" "$count" --expanded --images="$IMAGE_COUNT"
       - name: Fit and compare role and relation classifiers
         env:
           OMP_NUM_THREADS: '1'

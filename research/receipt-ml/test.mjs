@@ -16,3 +16,20 @@ const m=score(gold,p,obs,aligned);assert.equal(m.fullTrackedExact,true);assert.e
 p.items[0].quantity++;assert.equal(score(gold,p,obs,aligned).calculatedButTrackedMismatch,true);
 assert.equal(levenshtein('牛乳','牛入'),1);
 console.log('Observation alignment and synthetic baseline scoring passed');
+
+import {makeTemplateReceipt,makePlan} from './scale.mjs';
+import {validateGold} from './generate.mjs';
+const seen=new Set(),groups=new Map(),profiles=new Set();
+for(let t=0;t<60;t++)for(let i=0;i<120;i++){
+ const g=makeTemplateReceipt(t,i);
+ validateGold(g);
+ assert.ok(!seen.has(g.sampleId));seen.add(g.sampleId);
+ assert.equal(JSON.stringify(g),JSON.stringify(makeTemplateReceipt(t,i)));
+ if(groups.has(g.layoutGroup))assert.equal(groups.get(g.layoutGroup),g.split);
+ groups.set(g.layoutGroup,g.split);profiles.add(g.templateId);
+}
+assert.equal(seen.size,7200);assert.equal(profiles.size,60);assert.equal(groups.size,6);
+const plan=makePlan(60,84,10000);assert.equal(plan.length,5000);
+assert.equal(new Set(plan.map(x=>x.template)).size,60);
+assert.throws(()=>makePlan(60,84,9999));assert.throws(()=>makePlan(60,1,10000));
+console.log('Expanded synthetic template contracts: 7200 receipts, 60 templates, 6 structural families; exact 10000-image plan verified');
