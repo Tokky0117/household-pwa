@@ -53,7 +53,14 @@ jobs:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
         run: python research/receipt-ml/train.py --self-test
+      - name: Verify image-free checkpoint reuse
+        shell: bash
+        run: |
+          set -euo pipefail
+          node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-results" 1 --resume
+          node -e 'const s=require(process.argv[1]).summary;if(s.storage.resumed!==12||s.storage.newCompleted!==0||s.storage.pngBytesStored!==0)process.exit(1)' "$RUNNER_TEMP/receipt-ml-results/summary.json"
       - name: Evaluate expanded templates without storing PNG files
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           IMAGE_COUNT: ${{ inputs.images || '120' }}
@@ -63,6 +70,7 @@ jobs:
           count=$(( (IMAGE_COUNT + 119) / 120 ))
           node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-expanded" "$count" --expanded --images="$IMAGE_COUNT"
       - name: Fit and compare role and relation classifiers
+        if: github.event_name == 'workflow_dispatch'
         env:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'

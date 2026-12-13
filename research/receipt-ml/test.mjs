@@ -33,3 +33,15 @@ const plan=makePlan(60,84,10000);assert.equal(plan.length,5000);
 assert.equal(new Set(plan.map(x=>x.template)).size,60);
 assert.throws(()=>makePlan(60,84,9999));assert.throws(()=>makePlan(60,1,10000));
 console.log('Expanded synthetic template contracts: 7200 receipts, 60 templates, 6 structural families; exact 10000-image plan verified');
+
+import {checkpointIdentity,checkResumeRecord,capacityEstimate} from './checkpoint.mjs';
+const sample=makeTemplateReceipt(0,0),key=sample.sampleId+'-clean';
+const checkpointMetrics={key,sampleId:sample.sampleId,layoutGroup:sample.layoutGroup,split:sample.split,variant:'clean',status:'ok',pngBytes:100};
+const checkpoint={gold:sample,metrics:checkpointMetrics,ocr:{observations:[]},alignment:[]};
+assert.equal(checkResumeRecord(checkpoint,sample,key,'clean'),checkpointMetrics);
+assert.throws(()=>checkResumeRecord(checkpoint,{...sample,split:'test'},key,'clean'),/mismatch/);
+assert.throws(()=>checkResumeRecord({...checkpoint,metrics:{...checkpointMetrics,pngBytes:0}},sample,key,'clean'),/mismatch/);
+assert.notEqual(checkpointIdentity({planned:120}),checkpointIdentity({planned:1000}));
+assert.deepEqual(capacityEstimate(1000,100,50000,10000),{remaining:900,projectedTotalMs:500000,projectedObservationBytes:100000});
+assert.throws(()=>capacityEstimate(1000,0,0,0));
+console.log('Resume identity, checkpoint rejection and measured capacity projection passed');
