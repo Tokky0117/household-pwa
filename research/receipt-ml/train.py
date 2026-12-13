@@ -15,6 +15,7 @@ from reconstruct import reconstruct,receipt_score,aggregate,self_test as reconst
 from enhance import enrich,context_pair,reconstruct_context,self_test as context_self_test
 from evidence import reconstruct_evidence,field_score,field_aggregate,self_test as evidence_self_test
 from sweep import ThresholdSweep,prepare_scores,self_test as sweep_self_test
+from combined import CombinedSweep,prepare_joint,RADII,self_test as combined_self_test
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -96,12 +97,12 @@ def check_partition(docs):
     if set(groups.values()) != set(SPLITS):
         raise ValueError("missing partition")
 
-def prepare(d,enhanced=False):
+def prepare(d,enhanced=False,reference_radius=4.2):
     o = d["ocr"]
     feats = observation_features(o["observations"], o["metadata"])
     context=None
     if enhanced:
-        feats,context=enrich(feats,[v["text"] for v in o["observations"]],text_features)
+        feats,context=enrich(feats,[v["text"] for v in o["observations"]],text_features,reference_radius=reference_radius)
     labels = {}
     token_ids = set()
     tokens = {t["id"]: t for t in d["gold"]["tokens"]}
@@ -159,7 +160,7 @@ class Reservoir:
         return (np.asarray([x for rows in self.rows.values() for x in rows],dtype=np.float32),
                 [label for label, rows in self.rows.items() for _ in rows])
 
-def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
+def train_and_compare(docs,enhanced=False,sweep_thresholds=False,combined_search=False,reference_radius=4.2):
     # Consume one compressed document at a time; keep only compact split metadata,
     # bounded training reservoirs, and held-out features (no images/raw parsed docs).
     partition_docs, data = [], []
@@ -170,7 +171,7 @@ def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
         g,m=doc["gold"],doc["metrics"]
         partition_docs.append({"gold":{k:g[k] for k in ("source","split","layoutGroup","sampleId")},
                                "metrics":{k:m[k] for k in ("split","layoutGroup","sampleId","variant")}})
-        d=prepare(doc,enhanced)
+        d=prepare(doc,enhanced,reference_radius)
         s=d["split"]
         if s not in parts:
             raise ValueError("invalid split")
@@ -204,7 +205,8 @@ def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
             "trainRoleLabels":dict(Counter(ry)),"trainPairLabels":dict(Counter(py)),
             "trainRoleSeen":dict(roles.seen),"trainPairSeen":dict(links.seen),
             "reservoirLimits":{"perRole":roles.limit,"perLinkClass":links.limit},
-            "partitions":parts,"models":{},"featureVersion":"context-v1" if enhanced else "baseline-v1"}
+            "partitions":parts,"models":{},"featureVersion":"context-v1" if enhanced else "baseline-v1",
+            "referenceRadius":reference_radius if enhanced else None}
     for s in SPLITS:
         if not parts[s]["images"] or not parts[s]["aligned"]:
             raise ValueError("empty aligned partition: "+s)
@@ -218,6 +220,7 @@ def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
         link_model = model(kind).fit(np.asarray(px), py)
         results = {}
         sweep=ThresholdSweep() if enhanced and sweep_thresholds else None
+        joint=CombinedSweep(reference_radius) if enhanced and combined_search else None
         # Neither validation nor test labels influence model fitting.
         for s in ("validation", "test"):
             actual, predicted = [], []
@@ -244,6 +247,9 @@ def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
                         if sweep is not None:
                             cached=prepare_scores(f,d["ocrTexts"],d["context"],role_model,link_model)
                             sweep.observe(s,d["family"],d["receiptTruth"],cached,candidate,alternative)
+                        if joint is not None:
+                            cached_joint=prepare_joint(f,d["ocrTexts"],d["context"],role_model,link_model)
+                            joint.observe(s,d["family"],d["receiptTruth"],cached_joint)
                 if not labels:
                     continue
                 ids = list(labels)
@@ -293,6 +299,8 @@ def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
                 "deploymentApproved":False}
         if sweep is not None:
             results["thresholdSweep"]=sweep.report()
+        if joint is not None:
+            results["combinedSweep"]=joint.report()
         report["models"][kind] = results
     report["peakProcessRssKiB"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
@@ -358,6 +366,7 @@ def self_test():
     context_self_test()
     evidence_self_test()
     sweep_self_test()
+    combined_self_test()
     improved=train_and_compare(docs,enhanced=True)
     assert set(improved["models"])=={"gbdt"}
     assert improved["trainPairLabels"]==report["trainPairLabels"]
@@ -369,16 +378,21 @@ if __name__ == "__main__":
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--compare-context", action="store_true")
     parser.add_argument("--sweep-thresholds", action="store_true")
+    parser.add_argument("--combined-search", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     elif args.directory:
         print("STRUCTURE_ML_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory)),ensure_ascii=False,allow_nan=False),flush=True)
+        if args.combined_search and not (args.compare_context and args.sweep_thresholds):
+            parser.error("--combined-search requires --compare-context --sweep-thresholds")
         if args.compare_context:
-            context=train_and_compare(load(args.directory),enhanced=True,sweep_thresholds=args.sweep_thresholds)
+            context=train_and_compare(load(args.directory),enhanced=True,sweep_thresholds=args.sweep_thresholds,
+                                      combined_search=args.combined_search,reference_radius=4.2)
             # Keep each log line compact. The entire grid is split into batches;
             # no model re-fitting or new OCR is done for any of these rows.
             sweep=context["models"]["gbdt"].pop("thresholdSweep",None)
+            joint=context["models"]["gbdt"].pop("combinedSweep",None)
             print("STRUCTURE_ML_CONTEXT_EXPERIMENT "+json.dumps(context,ensure_ascii=False,allow_nan=False),flush=True)
             if sweep is not None:
                 grid={s:sweep.pop(s+"Rows") for s in ("validation","test")}
@@ -386,6 +400,16 @@ if __name__ == "__main__":
                 for s,rows in grid.items():
                     for start in range(0,len(rows),25):
                         print("STRUCTURE_ML_THRESHOLD_GRID "+json.dumps({"split":s,"offset":start,"rows":rows[start:start+25]},ensure_ascii=False,allow_nan=False),flush=True)
+            if args.combined_search:
+                from search_report import compare_combined
+                runs=[joint]
+                for radius in RADII:
+                    if radius==4.2:
+                        continue
+                    print("STRUCTURE_ML_REFERENCE_RADIUS_START "+str(radius),flush=True)
+                    extra=train_and_compare(load(args.directory),enhanced=True,combined_search=True,reference_radius=radius)
+                    runs.append(extra["models"]["gbdt"]["combinedSweep"])
+                compare_combined(runs,sweep,grid)
         elif args.sweep_thresholds:
             parser.error("--sweep-thresholds requires --compare-context")
     else:

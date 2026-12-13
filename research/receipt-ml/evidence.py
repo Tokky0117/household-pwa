@@ -58,7 +58,7 @@ def explicit_expected_amounts(anchors,assigned,quantity_fields,unit_fields,unit_
             out[a]=vq*vu
     return out
 
-def boost_observed_amounts(scores,expected,amount_fields,texts):
+def boost_observed_amounts(scores,expected,amount_fields,texts,minimum=.40,bonus=.25):
     """Boost only unique exact printed matches with an independent link score.
     A missing or duplicate printed value supplies no extra evidence.
     No contradiction veto: actual receipts can print net/discounted amounts."""
@@ -72,8 +72,8 @@ def boost_observed_amounts(scores,expected,amount_fields,texts):
         j=values.index(want)
         # Require the learned link to support the candidate; never turn a
         # reference conflict or arbitrary match into an accepted amount.
-        if out[a,j]>=.40:
-            out[a,j]=min(1.,out[a,j]+.25)
+        if out[a,j]>=minimum and out[a,j]>=0:
+            out[a,j]=min(1.,out[a,j]+bonus)
             boosts+=1
     return out,boosts
 

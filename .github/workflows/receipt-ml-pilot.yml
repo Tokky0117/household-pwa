@@ -14,8 +14,13 @@ on:
           - '120'
           - '1000'
         default: '120'
+      reuse_run_id:
+        description: Optional earlier successful synthetic OCR artifact run ID (same image count; exact build required)
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 jobs:
   pilot:
     if: github.ref == 'refs/heads/preview-v99-household-first'
@@ -68,7 +73,15 @@ jobs:
         run: |
           set -euo pipefail
           node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-structural-smoke" 1 --structural
-          python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-structural-smoke" --compare-context --sweep-thresholds
+          python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-structural-smoke" --compare-context --sweep-thresholds --combined-search
+      - name: Download previous synthetic-only OCR observations
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-ocr-observations-v1
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/receipt-ml-expanded
       - name: Evaluate expanded templates without storing PNG files
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-ml-1000]') || contains(github.event.head_commit.message, '[receipt-ml-120]')))
         shell: bash
@@ -78,10 +91,24 @@ jobs:
           set -euo pipefail
           case "$IMAGE_COUNT" in 120|1000) ;; *) exit 1 ;; esac
           count=$(( (IMAGE_COUNT + 119) / 120 ))
-          node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-expanded" "$count" --expanded --structural --images="$IMAGE_COUNT"
+          resume=()
+          if [ -d "$RUNNER_TEMP/receipt-ml-expanded" ]; then resume=(--resume); fi
+          node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-expanded" "$count" --expanded --structural --images="$IMAGE_COUNT" "${resume[@]}"
+      - name: Retain synthetic-only compressed observations for three days
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-ml-1000]') || contains(github.event.head_commit.message, '[receipt-ml-120]')))
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-ocr-observations-v1
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/receipt-ml-expanded/*.json.gz
+            ${{ runner.temp }}/receipt-ml-expanded/summary.json
+            ${{ runner.temp }}/receipt-ml-expanded/run-plan.json
       - name: Fit and compare role and relation classifiers
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-ml-1000]') || contains(github.event.head_commit.message, '[receipt-ml-120]')))
         env:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
-        run: python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-expanded" --compare-context --sweep-thresholds
+        run: python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-expanded" --compare-context --sweep-thresholds --combined-search

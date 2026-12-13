@@ -12,7 +12,9 @@ def reference(text):
     m=REFERENCE.fullmatch(norm(text))
     return m.group(1).lower() if m else None
 
-def enrich(features,texts,text_features):
+def enrich(features,texts,text_features,reference_radius=4.2):
+    if reference_radius<=.65:
+        raise ValueError('invalid reference radius')
     if not features:
         return {},{}
     ordered=sorted(features,key=lambda i:(features[i][5],features[i][4],i))
@@ -25,7 +27,7 @@ def enrich(features,texts,text_features):
     for i in ordered:
         g=features[i]
         same=[j for j in markers if abs(features[j][5]-g[5])<=.65*height]
-        prior=[j for j in markers if .65*height<g[5]-features[j][5]<=4.2*height]
+        prior=[j for j in markers if .65*height<g[5]-features[j][5]<=reference_radius*height]
         if same:
             options=same
         elif prior:
