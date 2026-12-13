@@ -2886,3 +2886,20 @@ html,body,.shell{overflow-anchor:none}
 .owner-choices span{min-height:44px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:14px;}
 .owner-choices input:checked+span{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:600;}
 .owner-choices input:focus-visible+span{outline:2px solid var(--accent);}
+
+/* Receipt price evidence: ordinary review stays compact; open only to edit. */
+.receipt-pricing-breakdown{display:grid;gap:5px;padding:10px 0;color:var(--muted)}
+.receipt-pricing-breakdown-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:13px;font-variant-numeric:tabular-nums}
+.receipt-pricing-breakdown-row strong{font-weight:600;color:var(--text);text-align:right}
+.receipt-line-basis{display:block;text-align:right;font-size:11px;font-weight:400;color:var(--muted);white-space:normal}
+.receipt-registered-total{font-size:13px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;margin:6px 0}
+.pricing-row-number{font-size:11px;margin:0 0 2px;color:var(--muted)}
+.pricing-edit-detail{margin-top:8px;min-width:0}
+.pricing-edit-detail>summary{min-height:44px;display:list-item;align-content:center;padding:6px 0;color:var(--muted);font-size:13px;cursor:pointer}
+.pricing-edit-detail[open]>summary{font-weight:600}
+.pricing-edit-fields{display:grid;gap:10px;padding:8px 0;min-width:0}
+.pricing-edit-section{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:8px}
+.pricing-edit-section h3{font-size:14px;margin:0;font-weight:600}
+.pricing-adjustment{display:grid;gap:8px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.pricing-editor-actions{display:flex;gap:10px;flex-wrap:wrap}
+.normalized-price-row strong .price-before-discount{display:block;font-weight:400;text-align:right}

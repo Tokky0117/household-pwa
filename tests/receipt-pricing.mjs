@@ -283,4 +283,52 @@ check('trial backup wrapper verifies original copy and interrupted migration',()
  assert.throws(run,/PRICING_ORIGINAL_BACKUP_MISMATCH/);
 });
 
+
+const reviewPricing=vm.runInNewContext(['receipt-validation.js','receipt-pricing.js','receipt-review-model.js'].map(file=>readFileSync(new URL('../'+file,import.meta.url),'utf8')).join('\n')+';KurashiReceiptReview');
+
+check('pricing review preserves exclusions, canonical payload and saved edit',()=>{
+ const line=(key,amount)=>({version:1,lineKey:key,quantity:1,taxBasis:'excluded',taxRate:10,taxCategory:'taxable',
+  printedAmount:amount,printedAmountRole:'gross',printedUnitPrice:null,grossAmount:amount,individualDiscount:0,excluded:false});
+ const input={version:1,taxBasis:'excluded',printedTotal:105,printedCount:2,printedSubtotals:[],
+  printedTaxes:[{taxBasis:'excluded',taxRate:10,amount:10}],
+  groupDiscounts:[{key:'g',amount:10,taxBasis:'excluded',lineKeys:['a'],taxAmounts:null}],lines:[line('a',100),line('b',5)]};
+ const draft=reviewPricing.attachPricing({source:'ocr',recordType:'receipt',items:[
+  {name:'商品A',quantity:1,issues:[]},{name:'レジ袋',quantity:1,issues:[],autoExcluded:'checkout-bag',pendingDeletion:true}
+ ]},input);
+ assert.equal(draft.items[0].amount,99);
+ assert.equal(draft.items[0].linePricing.printedAmount,100);
+ const wire=reviewPricing.pricingPayload(draft);
+ assert.equal(wire.status,'calculated',JSON.stringify(wire));
+ assert.equal(wire.result.total,105);
+ assert.equal(wire.result.registeredTotal,99);
+ assert.equal(wire.receipt.excludedLines.length,1);
+ const saved=pricing.storage(wire.receipt,wire.items);
+ assert.equal(saved.status,'calculated');
+ const restored=reviewPricing.loadSavedPricing({source:'edit',recordType:'receipt',items:[{name:'商品A',quantity:1}]},
+  {receipt_pricing:saved.receipt_pricing},saved.lineFields);
+ assert.equal(restored.items.length,2);
+ assert.equal(restored.items[1].pendingDeletion,true);
+ assert.equal(restored.items[1].name,'レジ袋');
+ assert.deepEqual(plain(reviewPricing.pricingPayload(restored).receipt),plain(wire.receipt));
+ delete restored.items[1].pendingDeletion;
+ assert.equal(reviewPricing.pricingPayload(restored).result.registeredTotal,105);
+ restored.items[0].linePricing.printedAmount=101;restored.items[0].linePricing.grossAmount=101;
+ assert.equal(reviewPricing.pricingPayload(restored).status,'unresolved');
+});
+check('AI v2 review retains printed prices and never invents OCR aliases on rebuild',()=>{
+ const response=imports.parseChatGptPricingResponse(v2Sample);
+ const previous={source:'ocr',recordType:'receipt',date:'2026-12-04',items:[{ocrRowId:'old',ocrRawName:'旧明細',quantity:1,amount:1}]};
+ const opts={findChain:()=>null,findProduct:()=>'',isUnconfirmedBarcodeLine:()=>false};
+ const draft=reviewPricing.applyPricingResponse(previous,response,opts);
+ assert.equal(draft.source,'chatgpt-rebuild');
+ assert.equal(draft.items[0].ocrRawName,undefined);
+ assert.equal(draft.items[0].linePricing.printedAmount,300);
+ assert.equal(draft.items[0].amount,297);
+ assert.equal(reviewPricing.pricingPayload(draft).items[1].line_total_before_discount_tax_included,880);
+ const unknown=imports.parseChatGptPricingResponse(v2Sample.replace('一括割引：外税/110/1,2/なし','一括割引：不明'));
+ const unresolved=reviewPricing.applyPricingResponse(previous,unknown,opts);
+ assert.equal(unresolved.items[0].amount,'');
+ assert.equal(reviewPricing.pricingPayload(unresolved).status,'unresolved');
+});
+
 console.log('Receipt pricing: '+passed+' scenario groups passed');

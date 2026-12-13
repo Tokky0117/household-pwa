@@ -4339,7 +4339,20 @@ assert.equal(renameFixture.call('record.create',{record_type:'receipt',chain_id:
   await assert.rejects(phone.window.KurashiLive.updateRecord({...old,record_id:'r',
    items:[{raw_name:'旧形式',linked_product_id:null,quantity:1,line_total_tax_included:99}]}),/新版で編集/);
   assert.equal(phone.window.KurashiLive.state().queued,0);
-  await phone.window.KurashiLive.updateRecord({...input,record_id:'r',record_date:'2026-12-05'});
+  // Actual saved detail -> review form -> submit path must preserve evidence.
+  phone.window.document.querySelector('[data-tab="receipt"]').click();
+  const entry=phone.window.document.querySelector('[data-act="recordDetail"][data-record-id="r"]');
+  assert.ok(entry,'priced history entry');
+  entry.click();
+  assert.match(phone.window.document.querySelector('.detail-record-line-amount').textContent,/100円.*税抜/);
+  assert.match(phone.window.document.querySelector('.detail-record-total').textContent,/99円/);
+  assert.match(phone.window.document.querySelector('.receipt-pricing-breakdown').textContent,/一括割引/);
+  const form=await openSavedEdit(phone,'priced receipt edit');
+  assert.equal(form.querySelector('[name="amount-0"]').value,'100');
+  assert.match(form.querySelector('label[for="scan-amount-0"]').textContent,/税抜/);
+  assert.match(form.querySelector('#scan-sum-text').textContent,/99円/);
+  form.querySelector('[name="date"]').value='2026-12-05';
+  form.dispatchEvent(new phone.window.Event('submit',{bubbles:true,cancelable:true}));
   await waitFor(()=>phone.window.KurashiLive.state().queued===0&&!phone.window.KurashiLive.state().busy,'pricing update confirmed');
   assert.equal(sequence,2);
   assert.equal(recordItems[0].line_total_before_discount_tax_included,110);

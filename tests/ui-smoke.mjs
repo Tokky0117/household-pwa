@@ -9,6 +9,7 @@ const validatorScript=readFileSync(new URL('../receipt-validation.js',import.met
 const validator=vm.runInNewContext(validatorScript+';KurashiReceiptValidation');
 const reviewScript=readFileSync(new URL('../receipt-review-model.js',import.meta.url),'utf8');
 const reviewContext={window:{KurashiReceiptValidation:validator}};
+vm.runInNewContext(readFileSync(new URL('../receipt-pricing.js',import.meta.url),'utf8'),reviewContext);
 vm.runInNewContext(reviewScript,reviewContext);
 const review=reviewContext.window.KurashiReceiptReview;
 const handlers={};
@@ -43,7 +44,7 @@ function seedPreviewRecord(input){
 ({UI,syncEditorViewport,listView,priceCompareView,pickerView,pickerResults,masterProductsView,masterProductRows,masterProductEditorView,masterGroupPickerView,masterGroupPickerRows,aliasManageView,aliasManageRows,aliasProductPickerView,aliasProductPickerRows,detailHomeView,detailAllView,receiptScanView,receiptChatGptView,recordDetailView,scanStoreNameIssue,scanValidPurchaseDate,scanReadableError,floatingActionPlacement,applyChatGptOcrAssistance,receiptOcrReference,receiptOcrRows,isUnconfirmedBarcodeLine,makeChatGptReceiptRebuildDraft,scanProductView,scanExistingProductView,scanExistingProductResults,scanChainForStore,scanStoreHeaderMatch,scanAutolinkUnmatched,scanMatchProduct,normalizeOcrProductName,normalizedOcrItemName,render,initializeCompare,
  setProductGroup,reorderProducts,registeredProducts,convertQuantity,setOpenSwipe,storePickerChoices,scrollNewItemIfOffscreen,
  getItems(){return items},setItems(v){items=v},orderedItemIds,
- chainMinima,priceCandidates,standardizedMinima,seedPreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
+ chainMinima,priceCandidates,standardizedMinima,comparisonPriceDisplay,chainMinimaFromRows,seedPreviewRecord,periodStart,listPriceText,storeDisplayName,registrationCandidates,
  demoRecords,demoRecordItems,allPreviewRecords,allPreviewItems,
  setSelected(v){selected=v},setMasterProductId(v){masterProductId=v},setAliasPickerId(v){aliasPickerId=v},setAliasQuery(v){aliasQuery=v;aliasVisibleLimit=100},setAliasVisibleLimit(v){aliasVisibleLimit=v},setPage(v){page=v},setDock(v){shopExpanded=v},
  setPeriod(v){period=v},setQty(v){compareQuantity=v},setUnit(v){compareUnit=v},
@@ -2353,3 +2354,35 @@ const rebuiltBags=review.fromChatGptRebuild(bagModel,{
 },()=>null);
 assert.equal(rebuiltBags.items.filter(x=>x.pendingDeletion).length,1);
 assert.equal(review.evaluateDraft(rebuiltBags).checks.total,'match');
+
+
+// New pricing UI: printed amounts, canonical winning purchase's discount
+// price, and unknown historical before-price without an invented zero.
+{
+ const draft=review.attachPricing({source:'ocr',recordType:'receipt',date:'2026-12-04',
+  chainId:ui.catalogue().chains[0].id,items:[{name:'匿名商品',ocrRawName:'匿名商品',ocrRowId:'row-price',quantity:1,amount:99,issues:[]}]},
+ {version:1,taxBasis:'excluded',printedTotal:99,printedCount:1,printedSubtotals:[],
+  printedTaxes:[{taxBasis:'excluded',taxRate:10,amount:9}],
+  groupDiscounts:[{key:'g',amount:10,taxBasis:'excluded',lineKeys:['a'],taxAmounts:null}],
+  lines:[{version:1,lineKey:'a',quantity:1,taxBasis:'excluded',taxRate:10,taxCategory:'taxable',
+   printedAmount:100,printedAmountRole:'gross',printedUnitPrice:null,grossAmount:100,individualDiscount:0,excluded:false}]});
+ ui.setScanDraft(draft);
+ const html=ui.receiptScanView();
+ assert.match(html,/税抜金額（印字）/);
+ assert.match(html,/name="amount-0" type="number" value="100"/);
+ assert.match(html,/一括割引/);
+ assert.match(html,/税・割引の内訳を修正/);
+ const winners=ui.chainMinimaFromRows([
+  {record:{chain_id:'c',record_date:'2026-12-01',record_type:'receipt'},record_item_id:'a',quantity:2,line_total_tax_included:198,line_total_before_discount_tax_included:220},
+  {record:{chain_id:'c',record_date:'2026-12-02',record_type:'receipt'},record_item_id:'b',quantity:1,line_total_tax_included:100,line_total_before_discount_tax_included:150},
+  {record:{chain_id:'d',record_date:'2026-12-02',record_type:'receipt'},record_item_id:'c',quantity:1,line_total_tax_included:105,line_total_before_discount_tax_included:''}
+ ]);
+ assert.equal(winners[0].price,99);assert.equal(winners[0].beforePrice,110);
+ assert.equal(winners[1].beforePrice,undefined);
+ ui.setDock(false);
+ const rendered=ui.comparisonPriceDisplay({packageQuantity:100,packageUnit:'g'},winners[0]);
+ assert.match(rendered,/99円/);assert.match(rendered,/割引前 110円/);
+ assert.doesNotMatch(ui.comparisonPriceDisplay({packageQuantity:100,packageUnit:'g'},winners[1]),/割引前/);
+ ui.setScanDraft(null);
+}
+console.log('Pricing review and comparison rendering: OK');

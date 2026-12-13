@@ -1,4 +1,4 @@
-const APP_VERSION='0.99.82';
+const APP_VERSION='0.99.83';
 const liveMode=!!window.KurashiLive; // Data source only; original Preview v46 UI components remain.
 const SEED=[['牛乳',true],['麦茶',false],['コーヒー',true],['卵',false],['キッチンペーパー',false],['ラップ',true],['食器用洗剤',true],['シャンプー',false],['歯磨き粉',true],['ハンドソープ',false],['洗濯洗剤',false],['柔軟剤',true],['トイレットペーパー',false],['乾電池',true],['ティッシュ',true]];
 const makeSeed=()=>SEED.map(([name,inStock],i)=>({id:`demo-${i+1}`,name,inStock,hidden:false,order:i,version:1}));
@@ -141,7 +141,7 @@ function refreshPriceHistoryCache(records,details){
  }
  const prior=priceHistoryGroups,changed=new Set(prior?.keys()||[]);
  for(const [id,group] of grouped){
-  group.signature=JSON.stringify(group.rows.map(r=>[r.record_item_id,r.record_id,r.record.chain_id,r.record.record_type,r.record.record_date,r.quantity,r.line_total_tax_included]));
+  group.signature=JSON.stringify(group.rows.map(r=>[r.record_item_id,r.record_id,r.record.chain_id,r.record.record_type,r.record.record_date,r.quantity,r.line_total_tax_included,r.line_total_before_discount_tax_included??null]));
   if(prior?.get(id)?.signature===group.signature){
    grouped.set(id,prior.get(id));changed.delete(id);
   }else changed.add(id);
@@ -170,6 +170,10 @@ function chainMinima(productId,periodValue,records=allPreviewRecords(),details=a
  }
  return chainMinimaFromRows(priceCandidates(records,details,periodValue,today).filter(r=>r.linked_product_id===productId));
 }
+function knownBeforeDiscount(row){
+ const v=row.line_total_before_discount_tax_included;
+ return v!==null&&v!==undefined&&v!==''&&Number.isSafeInteger(Number(v))&&Number(v)>=0;
+}
 function chainMinimaFromRows(candidates){
  const winners=new Map();
  for(const r of candidates){
@@ -182,6 +186,7 @@ function chainMinimaFromRows(candidates){
  }
  return [...winners.entries()].map(([chainId,r])=>({
    chainId,price:r.line_total_tax_included/r.quantity,
+   ...(knownBeforeDiscount(r)?{beforePrice:Number(r.line_total_before_discount_tax_included)/r.quantity}:{}),
    amount:r.line_total_tax_included,quantity:r.quantity,recordId:r.record_id,
    date:r.record.record_date,source:r.record.record_type
  })).sort((a,b)=>a.price-b.price||a.chainId.localeCompare(b.chainId));
@@ -344,7 +349,11 @@ function openRecordEntry(kind,recordId=null){
       packageQuantity:x.package_quantity_candidate===''?null:x.package_quantity_candidate??null,
       packageUnit:x.package_unit_candidate||null
      }}:{})}))};
-   if(r.record_type==='receipt'&&scanDraft.items.length&&scanDraft.items.every(it=>it.productId&&!it.name&&!it.ocrRawName&&!it.productSuggestion&&!it.savedUnknownSuggestion)){
+   if(r.receipt_pricing){
+    try{window.KurashiReceiptReview.loadSavedPricing(scanDraft,r,allPreviewItems().filter(x=>x.record_id===r.record_id&&!x.deleted_at).sort((a,b)=>Number(a.line_order)-Number(b.line_order)));}
+    catch(e){scanDraft=null;say(e.message||'価格情報を読み込めません');return;}
+   }
+   if(!scanDraft.pricingRequired&&r.record_type==='receipt'&&scanDraft.items.length&&scanDraft.items.every(it=>it.productId&&!it.name&&!it.ocrRawName&&!it.productSuggestion&&!it.savedUnknownSuggestion)){
     scanDraft.productEntry=true;
     scanDraft.items.forEach(it=>{it.name=manualProductInputValue(it)});
    }
@@ -420,7 +429,17 @@ function applyChatGptOcrAssistance(draft,result){
 }
 // Photo-rebuilt rows cannot inherit OCR row IDs or OCR dictionary names.
 function makeChatGptReceiptRebuildDraft(previous,result){
+ if(result.pricingInput)return makePricingAiDraft(previous,result);
  return window.KurashiReceiptReview.fromChatGptRebuild(previous,result,scanChainForStore);
+}
+function makePricingAiDraft(previous,result){
+ // Repeated B reconstruction uses the old OCR reference only for prompting,
+ // not for dictionary learning or linking reconstructed rows.
+ const ref=pricingAiReference(previous);
+ const next=window.KurashiReceiptReview.applyPricingResponse(previous.source==='chatgpt-rebuild'?{...previous,source:'ocr'}:previous,result,{
+  findProduct:scanMatchProduct,findChain:scanChainForStore,isUnconfirmedBarcodeLine});
+ if(next.source==='chatgpt-rebuild')next.pricingAiReference=ref;
+ return next;
 }
 // The same product picker serves every saved receipt line, regardless of ChatGPT.
 function recordProductLine(){
@@ -495,6 +514,40 @@ function linkSavedRecordProduct(productId){
   else console.warn('保存済み明細の商品紐付けを同期できませんでした',err);
  });
 }
+
+function receiptBasisLabel(basis){return basis==='excluded'?'税抜':basis==='included'?'税込':'税区分不明';}
+function savedLinePriceHtml(line){
+ const p=window.KurashiReceiptReview.readJson(line.line_pricing);
+ if(!p||!Number.isSafeInteger(p.calculated?.displayAmount))return yen(Number(line.line_total_tax_included||0));
+ return esc(yen(p.calculated.displayAmount))+'<small class="receipt-line-basis">'+receiptBasisLabel(p.taxBasis)+(p.individualDiscount>0?'・個別値引き後':'')+'</small>'+
+  (p.individualDiscount>0?'<small class="receipt-line-basis">個別値引き −'+esc(yen(p.individualDiscount))+'</small>':'');
+}
+function breakdownRow(label,amount,negative=false){
+ return '<div class="receipt-pricing-breakdown-row"><span>'+esc(label)+'</span><strong>'+(!Number.isSafeInteger(amount)?'—':(negative?'−':'')+esc(yen(amount)))+'</strong></div>';
+}
+function pricingBreakdown(p,lines){
+ const out=[];
+ for(const basis of ['excluded','included']){
+  const rows=lines.filter(l=>l.taxBasis===basis);
+  if(!rows.length)continue;
+  const amount=rows.every(l=>Number.isSafeInteger(l.displayAmount))?rows.reduce((n,l)=>n+l.displayAmount,0):null;
+  out.push(breakdownRow(receiptBasisLabel(basis)+'小計',amount));
+ }
+ for(const basis of ['excluded','included']){
+  const groups=(p.groupDiscounts||[]).filter(g=>g.taxBasis===basis);
+  if(groups.length)out.push(breakdownRow('一括割引（'+receiptBasisLabel(basis)+'）',groups.every(g=>Number.isSafeInteger(g.amount))?groups.reduce((n,g)=>n+g.amount,0):null,true));
+ }
+ for(const t of p.taxEvidence||[])out.push(breakdownRow((t.taxBasis==='included'?'内税（内数）':'消費税')+' '+t.taxRate+'%',t.amount));
+ if(p.excludedCount)out.push(breakdownRow('登録対象外（'+p.excludedCount+'点）',p.excludedTotal));
+ return out.join('');
+}
+function savedPricingBreakdown(p,detail){
+ const rows=detail.map(l=>window.KurashiReceiptReview.readJson(l.line_pricing)).filter(Boolean)
+  .map(l=>({taxBasis:l.taxBasis,displayAmount:l.calculated?.displayAmount}));
+ for(const e of p.excludedLines||[])rows.push({taxBasis:e.linePricing?.taxBasis,displayAmount:e.calculated?.displayAmount});
+ return pricingBreakdown(p,rows);
+}
+
 function recordDetailView(){
  const resolved=window.KurashiLive?.resolveRecordId?.(recordDetailId)||recordDetailId;
  if(resolved!==recordDetailId)recordDetailId=resolved;
@@ -504,6 +557,7 @@ function recordDetailView(){
  const detail=allPreviewItems().filter(x=>x.record_id===recordDetailId&&!x.deleted_at)
   .sort((a,b)=>Number(a.line_order)-Number(b.line_order));
  const total=detail.reduce((sum,x)=>sum+Number(x.line_total_tax_included||0),0);
+ const pricing=window.KurashiReceiptReview.readJson(record.receipt_pricing);
  const bulkCandidates=!isShelf&&liveMode?
   window.KurashiLive.previewBulkReceiptProducts?.(record.record_id)||[]:[];
  return `${head(isShelf?'値札詳細':'レシート詳細','',true)}
@@ -535,13 +589,15 @@ function recordDetailView(){
      (state.kind==='unknown'?'':rawLine)+
      '<div class="detail-record-product-row"><div class="detail-record-line-meta"><span>'+(isShelf?'販売個数':'数量')+' '+esc(line.quantity)+'</span>'+
      (line.linked_product_id?'<span>'+esc(productHouseholdStatus(catalogue.products.find(p=>p.id===line.linked_product_id)))+'</span>':'')+
-     '</div><strong class="detail-record-line-amount">'+yen(Number(line.line_total_tax_included||0))+'</strong></div></div>';
+     '</div><strong class="detail-record-line-amount">'+savedLinePriceHtml(line)+'</strong></div></div>';
    }).join('')}
   </section>
+  ${pricing?'<section class="receipt-pricing-breakdown" aria-label="税・割引の内訳">'+savedPricingBreakdown(pricing,detail)+'</section>':''}
   <section class="detail-record-total" aria-label="${isShelf?'価格合計':'合計'}">
-   <strong class="detail-record-total-label">${isShelf?'販売価格合計':'税込合計'}</strong>
-   <strong class="detail-record-total-amount">${yen(total)}</strong>
+   <strong class="detail-record-total-label">${isShelf?'販売価格合計':pricing&&pricing.excludedCount?'税込合計（レシート）':'税込合計'}</strong>
+   <strong class="detail-record-total-amount">${yen(pricing?.total??total)}</strong>
   </section>
+  ${pricing?.excludedCount?'<p class="receipt-registered-total">登録対象合計 '+esc(yen(total))+'（'+esc(pricing.registeredCount)+'点）</p>':''}
   ${liveMode?'<div class="record-detail-actions">'+UI.button({label:'編集',variant:'tertiary',icon:'pencil',action:'recordEdit'})+UI.button({label:'削除',variant:'tertiary',icon:'trash',action:'recordDelete'})+'</div>':''}
  </main>${nav()}`;
 }
@@ -653,10 +709,17 @@ function chooseStoreFromPicker(chainId,chainName=''){
  else field?.classList.remove('ui-field-error');
  
 }
+function pricingCapability(){return liveMode&&window.KurashiLive.state().receiptPricingEnabled===true;}
+function canUseReceiptAi(draft){
+ return !!draft&&(draft.source==='ocr'||draft.source==='chatgpt-rebuild'&&!!draft.pricingAiReference);
+}
+function pricingAiReference(draft){return draft.pricingAiReference||receiptOcrReference(draft);}
 function receiptAiPrompt(){
  const parser=window.KurashiReceiptImport;
- if(!scanDraft||scanDraft.source!=='ocr'||!parser)throw Error('読み取り結果を確認してください');
- return parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft));
+ if(!canUseReceiptAi(scanDraft)||!parser)throw Error('読み取り結果を確認してください');
+ return (pricingCapability()||scanDraft.pricingRequired)?parser.makeChatGptPricingPrompt(pricingAiReference(scanDraft))+
+  (scanDraft.source==='chatgpt-rebuild'?'\n今回は写真から再解析（価格情報）の形式のみ使用する。':''):
+  parser.makeChatGptOcrAssistPrompt(receiptOcrReference(scanDraft));
 }
 async function receiptPhotoPng(file){
  if(file.type==='image/png')return file;
@@ -907,7 +970,7 @@ function scanAiDiff(before,after){
   const a=oldItems[i],b=newItems[i];
   add(i+1,'読み取り名',a.name,b.name);
   add(i+1,'数量',a.quantity,b.quantity);
-  add(i+1,'金額',a.amount,b.amount);
+  add(i+1,'金額',a.linePricing?receiptBasisLabel(a.linePricing.taxBasis)+' '+String(a.linePricing.printedAmount??'未設定'):a.amount,b.linePricing?receiptBasisLabel(b.linePricing.taxBasis)+' '+String(b.linePricing.printedAmount??'未設定'):b.amount);
   const candidate=x=>x.productSuggestion?.existingName||x.productSuggestion?.newName||
    x.nameCandidate||x.inferredName||'';
   add(i+1,'商品名候補',candidate(a),candidate(b));
@@ -926,7 +989,7 @@ function scanAiFieldChanged(row,label){
 }
 function scanAssistView(){
  if(!scanDraft)return '';
- const canAssist=scanDraft.source==='ocr'&&receiptOcrRows(scanDraft).length>0;
+ const canAssist=canUseReceiptAi(scanDraft)&&(receiptOcrRows(scanDraft).length>0||!!scanDraft.pricingAiReference);
  if(!canAssist&&!scanAssistMessage)return '';
  return `<div class="scan-assist-area">
   ${canAssist?'<p class="hint">生成AIで読み取り結果の修正・補完ができます。</p>'+UI.button({label:'生成AIを使用',variant:'tertiary',action:'chatGptAssist',icon:'sparkles',className:'ui-text-action scan-ai-entry'}):''}
@@ -996,6 +1059,111 @@ function compactReviewNames(item,state,review,i){
   '<span class="scan-raw-prefix">読み取り結果：</span>'+
   '<span class="scan-ocr-name" data-ocr-row="'+i+'">'+esc(raw)+'</span></div>';
 }
+
+const pricingNumber=v=>v==null||v===''||!/^\d+$/.test(String(v))||!Number.isSafeInteger(Number(v))?null:Number(v);
+const pricingOptions=entries=>entries.map(([value,label])=>({value,label}));
+const pricingTaxOptions=pricingOptions([['','不明'],['excluded:taxable:10','税抜 10%'],['excluded:taxable:8','税抜 8%'],
+ ['included:taxable:10','税込 10%'],['included:taxable:8','税込 8%'],['included:taxable:','税込・税率不明'],
+ ['excluded:exempt:0','税抜・非課税'],['included:exempt:0','税込・非課税'],['excluded:non-taxable:0','税抜・不課税'],['included:non-taxable:0','税込・不課税']]);
+const pricingBases=pricingOptions([['','不明'],['excluded','税抜'],['included','税込']]);
+const pricingRates=pricingOptions([['','不明'],['8','8%'],['10','10%']]);
+const pricingCategoryLabel={taxable:'課税',exempt:'非課税','non-taxable':'不課税'};
+function pricingField(name,label,value,options=null){
+ return UI.formField({id:name,name,label,value:value??'',...(options?{control:'select',options}:{type:'text',extra:'inputmode="numeric" maxlength="12"'})});
+}
+function pricingTaxLabel(p){
+ const choice=p.taxBasis&&p.taxCategory?[p.taxBasis,p.taxCategory,p.taxRate??''].join(':'):'';
+ return pricingTaxOptions.find(o=>o.value===choice)?.label||'税区分不明';
+}
+function pricingLineDetails(item,i){
+ const p=item.linePricing;if(!p)return '';
+ const choice=p.taxBasis&&p.taxCategory?[p.taxBasis,p.taxCategory,p.taxRate??''].join(':'):'';
+ return '<details class="pricing-edit-detail"><summary id="pricing-line-summary-'+i+'">'+esc(pricingTaxLabel(p))+(p.individualDiscount>0?'・個別値引き −'+esc(yen(p.individualDiscount)):'')+'</summary>'+
+ '<div class="pricing-edit-fields">'+pricingField('pricing-tax-'+i,'税区分',choice,pricingTaxOptions)+
+ pricingField('pricing-role-'+i,'印字金額の種類',p.printedAmountRole,pricingOptions([['unknown','不明'],['gross','値引き前'],['net','個別値引き後']]))+
+ '<div class="scan-input-pair">'+pricingField('pricing-discount-'+i,'個別値引き',p.individualDiscount)+
+ pricingField('pricing-gross-'+i,'割引前金額',p.grossAmount)+'</div>'+
+ pricingField('pricing-unit-'+i,'印字単価（任意）',p.printedUnitPrice)+
+ '<p class="hint">個別値引きがない場合は0。一括割引は合計欄で確認。割引前金額の欄は「個別値引き後」のときに使用します。</p>'+(scanDraft?.source!=='edit'?UI.button({label:'誤読み取りとして明細を削除',variant:'tertiary',action:'scanPricingDropLine',data:{'data-scan-row':i}}):'')+'</div></details>';
+}
+function pricingScopeText(g,draft){
+ if(!Array.isArray(g.lineKeys))return '';
+ const indices=g.lineKeys.map(k=>draft.items.findIndex(i=>i.linePricing?.lineKey===k)+1);
+ return indices.every(n=>n>0)?indices.join(','):'';
+}
+function pricingReceiptEditor(draft){
+ const p=draft.pricing;
+ if(!p)return '<p class="scan-state-note scan-state-warning">税・割引の内訳を特定できませんでした。生成AIで写真を確認するか、税・割引を入力してください。</p>'+
+ UI.button({label:'税・割引を入力',variant:'tertiary',action:'scanPricingStart'});
+ const edit=(kind,title,rows,renderRow)=>'<section class="pricing-edit-section"><h3>'+title+'</h3>'+
+ (rows===null?'<p class="hint">未確認</p>':rows.length===0?'<p class="hint">印字なし</p>':rows.map((r,i)=>
+ '<div class="pricing-adjustment">'+renderRow(r,i)+UI.button({label:'削除',variant:'tertiary',action:'scanPricingRemove',data:{'data-pricing-kind':kind,'data-pricing-index':i}})+'</div>').join(''))+
+ '<div class="pricing-editor-actions">'+UI.button({label:'追加',variant:'tertiary',action:'scanPricingAdd',data:{'data-pricing-kind':kind}})+
+ (rows===null?UI.button({label:'印字なし',variant:'tertiary',action:'scanPricingNone',data:{'data-pricing-kind':kind}}):'')+'</div></section>';
+ return '<details class="pricing-edit-detail pricing-receipt-editor"><summary>税・割引の内訳を修正</summary><div class="pricing-edit-fields">'+
+ '<div class="scan-input-pair">'+pricingField('pricing-total','レシート記載の税込合計',p.printedTotal)+pricingField('pricing-count','レシート記載の点数',p.printedCount)+'</div>'+
+ pricingField('pricing-basis','レシートの税区分',p.taxBasis,pricingOptions([['','不明'],['excluded','税抜'],['included','税込'],['mixed','混在']]))+
+ edit('printedTaxes','税額',p.printedTaxes,(r,i)=>'<div class="scan-input-pair">'+pricingField('pt-basis-'+i,'税区分',r.taxBasis,pricingBases)+pricingField('pt-rate-'+i,'税率',r.taxRate,pricingRates)+'</div>'+pricingField('pt-amount-'+i,'印字税額',r.amount))+
+ edit('printedSubtotals','印字小計',p.printedSubtotals,(r,i)=>'<div class="scan-input-pair">'+pricingField('ps-basis-'+i,'税区分',r.taxBasis,pricingBases)+pricingField('ps-rate-'+i,'税率',r.taxRate,pricingOptions([['','全体'],['0','0%'],['8','8%'],['10','10%']]))+'</div>'+
+ pricingField('ps-category-'+i,'課税区分',r.taxCategory,pricingOptions([['','全体'],['taxable','課税'],['exempt','非課税'],['non-taxable','不課税']]))+
+ pricingField('ps-phase-'+i,'印字小計の種類',r.phase,pricingOptions([['','不明'],['gross','割引前'],['before-group','一括割引前'],['after-group','一括割引後']]))+
+ '<div class="scan-input-pair">'+pricingField('ps-amount-'+i,'印字小計',r.amount)+pricingField('ps-count-'+i,'点数',r.count)+'</div>')+
+ edit('groupDiscounts','一括割引',p.groupDiscounts,(g,i)=>'<div class="scan-input-pair">'+pricingField('pg-basis-'+i,'税区分',g.taxBasis,pricingBases)+pricingField('pg-amount-'+i,'割引額',g.amount)+'</div>'+
+ UI.formField({id:'pg-scope-'+i,name:'pg-scope-'+i,label:'対象明細番号（例：1,2,3）',value:pricingScopeText(g,draft),maxlength:399,extra:'inputmode="text"'})+
+ (Array.isArray(g.taxAmounts)?g.taxAmounts.map((t,j)=>pricingField('pg-tax-'+i+'-'+j,(t.taxRate??'不明')+'% '+(pricingCategoryLabel[t.taxCategory]||'')+'の印字割引額',t.amount)).join(''):'')+
+ '<p class="hint">税率別の割引額が印字されている場合は写真から再解析するか、既存の内訳を修正してください。</p>')+
+ '</div></details>';
+}
+function newPricingLine(key,quantity,basis=null){
+ return {version:1,lineKey:key,quantity,taxBasis:basis,taxCategory:null,taxRate:null,printedAmount:null,printedAmountRole:'unknown',printedUnitPrice:null,grossAmount:null,individualDiscount:null,excluded:false};
+}
+function startManualPricing(draft){
+ return window.KurashiReceiptReview.attachPricing(draft,{version:1,
+ taxBasis:['excluded','included','mixed'].includes(draft.taxBasis)?draft.taxBasis:null,
+ printedTotal:pricingNumber(draft.total),printedCount:pricingNumber(draft.printedCount),
+ printedTaxes:null,printedSubtotals:null,groupDiscounts:null,
+ lines:draft.items.map((item,i)=>newPricingLine('line-'+(i+1),pricingNumber(item.quantity),['excluded','included'].includes(draft.taxBasis)?draft.taxBasis:null))});
+}
+function readPricingForm(draft,d){
+ if(!draft?.pricing)return;
+ const p=draft.pricing,number=name=>{const v=d.get(name);return v==null||String(v).trim()===''?null:pricingNumber(v)??-1;},value=name=>String(d.get(name)||'')||null;
+ draft.items.forEach((item,i)=>{
+ if(item.pendingDeletion||!item.linePricing||!d.has('pricing-tax-'+i))return;
+ const l=item.linePricing,choice=value('pricing-tax-'+i);
+ if(choice){const [basis,category,rate]=choice.split(':');l.taxBasis=basis;l.taxCategory=category;l.taxRate=pricingNumber(rate);}
+ else {l.taxBasis=null;l.taxCategory=null;l.taxRate=null;}
+ l.printedAmount=number('amount-'+i);l.printedAmountRole=value('pricing-role-'+i)||'unknown';
+ l.printedUnitPrice=number('pricing-unit-'+i);l.individualDiscount=number('pricing-discount-'+i);
+ l.grossAmount=l.printedAmountRole==='gross'?l.printedAmount:number('pricing-gross-'+i);l.quantity=pricingNumber(item.quantity);
+ });
+ if(d.has('pricing-basis')){
+ p.taxBasis=value('pricing-basis');draft.taxBasis=p.taxBasis||'unknown';p.printedTotal=number('pricing-total');p.printedCount=number('pricing-count');
+ draft.total=p.printedTotal;draft.printedCount=p.printedCount;
+ }
+ p.printedTaxes?.forEach((t,i)=>{if(d.has('pt-basis-'+i)){t.taxBasis=value('pt-basis-'+i);t.taxRate=number('pt-rate-'+i);t.amount=number('pt-amount-'+i);}});
+ p.printedSubtotals?.forEach((t,i)=>{if(d.has('ps-basis-'+i)){t.taxBasis=value('ps-basis-'+i);t.taxRate=number('ps-rate-'+i);t.taxCategory=value('ps-category-'+i);t.phase=value('ps-phase-'+i);t.amount=number('ps-amount-'+i);t.count=number('ps-count-'+i);}});
+ p.groupDiscounts?.forEach((g,i)=>{
+ if(!d.has('pg-basis-'+i))return;
+ g.taxBasis=value('pg-basis-'+i);g.amount=number('pg-amount-'+i);
+ const scope=String(d.get('pg-scope-'+i)||'').normalize('NFKC').trim();
+ const indices=/^\d+(?:\s*,\s*\d+)*$/.test(scope)?scope.split(',').map(Number):[];
+ g.lineKeys=indices.length&&new Set(indices).size===indices.length&&indices.every(n=>n>=1&&n<=draft.items.length)?indices.map(n=>draft.items[n-1].linePricing?.lineKey):null;
+ g.taxAmounts?.forEach((t,j)=>{if(d.has('pg-tax-'+i+'-'+j)){t.amount=number('pg-tax-'+i+'-'+j);t.taxBasis=g.taxBasis;}});
+ });
+ window.KurashiReceiptReview.refreshPricing(draft);
+}
+function pricingProblem(result){
+ if(result.status==='calculated')return '';
+ const reason=result.reason||'';
+ if(reason.includes('total_mismatch'))return 'レシート記載の税込合計と一致しません。';
+ if(reason.includes('count_mismatch'))return 'レシート記載の点数と一致しません。';
+ if(reason.includes('subtotal'))return '印字小計と明細の金額を確認してください。';
+ if(reason.includes('discount'))return '値引き・一括割引の額と対象明細を確認してください。';
+ if(reason.includes('tax')||reason.includes('basis'))return '税区分・税率・税額の内訳を確認してください。';
+ if(reason.includes('unit_quantity'))return '数量と印字単価を確認してください。';
+ return '金額・税率・割引の未確認項目を確認してください。';
+}
+
 function scanFormView(){
  if(!scanDraft)return '';
  const direct=manualProductEntry();
@@ -1022,15 +1190,16 @@ function scanFormView(){
    const state=direct||item.inputOrigin==='manual'?{kind:'unknown',name:''}:scanProductState(item,reviewModel.items[i]);
    const summary=!direct&&!isShelf&&item.inputOrigin!=='manual';
    const status=summary?receiptStateStatus(state):'';
+   const priced=item.linePricing;
    return `<div class="panel scan-review-item${item.pendingDeletion?' is-pending-delete':''}">
     <div class="scan-item-content">
-    ${item.autoExcluded&&item.pendingDeletion?'<p class="hint">レジ袋を登録対象から除外</p>':''}
+    ${scanDraft.pricingRequired?'<p class="hint pricing-row-number">明細'+(i+1)+(item.pendingDeletion?'：'+(item.autoExcluded?'レジ袋を登録対象から除外':'登録対象から除外（検算には含む）'):'')+'</p>':item.autoExcluded&&item.pendingDeletion?'<p class="hint">レジ袋を登録対象から除外</p>':''}
     <div class="scan-item-head"><div class="scan-card-heading">${status}</div><div class="scan-item-tools">
      ${item.pendingDeletion?
       UI.button({label:'戻す',variant:'tertiary',action:'scanRestoreItem',icon:'undo',
        className:'scan-item-tool scan-item-restore',data:{'data-scan-row':i}}):
       UI.button({label:'',variant:'tertiary',action:'scanRemoveItem',icon:'trash',
-       className:'scan-item-tool scan-icon-delete',ariaLabel:'明細'+(i+1)+'を削除',data:{'data-scan-row':i}})}
+       className:'scan-item-tool scan-icon-delete',ariaLabel:'明細'+(i+1)+(scanDraft.pricingRequired?'を登録対象から除外':'を削除'),data:{'data-scan-row':i}})}
     </div></div>
     ${direct?UI.formField({id:'scan-name-'+i,name:'name-'+i,label:'商品名',value:manualProductInputValue(item),required:true,maxlength:120,placeholder:'商品名を入力',hint:true,fieldClass:'manual-product-name'})+'<div class="registration-candidates manual-product-candidates" id="manual-product-results-'+i+'" data-manual-product-row="'+i+'">'+(!scanResolvedProductId(item)?manualProductRows(item.name):'')+'</div>':''}
     ${!direct&&isUnconfirmedBarcodeLine(item)?'<p class="scan-name-warning">商品コードだけの明細を確認</p>':''}
@@ -1046,25 +1215,27 @@ function scanFormView(){
      ${isShelf?'':UI.formField({id:'scan-qty-'+i,name:'qty-'+i,label:'数量',type:'number',
        value:item.quantity,required:true,extra:'min="1" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'数量')?'scan-ai-updated':''})}
-     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:isShelf?'販売価格（税込・円）':'税込小計',
-       type:'number',value:item.amount,required:true,
+     ${UI.formField({id:'scan-amount-'+i,name:'amount-'+i,label:isShelf?'販売価格（税込・円）':priced?receiptBasisLabel(priced.taxBasis)+'金額（印字）':scanDraft.pricingRequired?'税込金額（参考）':'税込小計',
+       type:'number',value:priced?priced.printedAmount??'':item.amount,required:true,
        placeholder:'金額を入力',extra:'min="0" step="1" inputmode="numeric"',
        hint:true,fieldClass:scanAiFieldChanged(i+1,'金額')?'scan-ai-updated':''})}
     </div>
+    ${priced?pricingLineDetails(item,i):''}
     ${!direct&&item.inputOrigin==='manual'?UI.formField({
       id:'scan-name-'+i,name:'name-'+i,label:'明細名（任意）',
       placeholder:'例：みかん',value:item.name,maxlength:120,
       hint:true,fieldClass:'scan-manual-name'}):''}
     </div>
     </div>`;}).join('')}
-  <div class="scan-add-action">${UI.button({label:'明細を追加',variant:'tertiary',action:'scanAddItem',icon:'plus'})}</div>
+  ${!scanDraft.pricingRequired||scanDraft.pricing?'<div class="scan-add-action">'+UI.button({label:'明細を追加',variant:'tertiary',action:'scanAddItem',icon:'plus'})+'</div>':''}
   ${UI.sectionHeading({title:isShelf?'価格の確認':'合計の確認'})}
   <div class="panel scan-review-total">
+   ${scanDraft.pricingRequired?'<div id="scan-pricing-breakdown" class="receipt-pricing-breakdown"></div>':''}
    <p id="scan-sum-text" class="scan-total-figure" aria-live="polite">${isShelf?'販売価格合計':'税込合計'}：—</p>
    ${isShelf?'':'<p id="scan-count-text" class="scan-total-count">購入点数：—</p>'}
-   ${window.KurashiReceiptReview.excludedBags(scanDraft).length?'<p class="hint">レジ袋を除いた登録対象の合計・点数</p>':''}
-   ${scanDraft.taxBasis==='unknown'&&scanDraft.source==='ocr'?'<p class="scan-state-note scan-state-warning">税率を確認</p>':''}
-   ${scanDraft.taxBasis==='excluded'&&scanDraft.taxAllocationStatus!=='allocated'?'<p class="scan-state-note scan-state-warning">税込金額を確認</p>':''}
+   ${scanDraft.pricingRequired?'<p id="scan-pricing-registered" class="receipt-registered-total" hidden></p><p id="scan-pricing-warning" class="scan-state-note scan-state-warning" role="status" hidden></p>'+pricingReceiptEditor(scanDraft):window.KurashiReceiptReview.excludedBags(scanDraft).length?'<p class="hint">レジ袋を除いた登録対象の合計・点数</p>':''}
+   ${!scanDraft.pricingRequired&&scanDraft.taxBasis==='unknown'&&scanDraft.source==='ocr'?'<p class="scan-state-note scan-state-warning">税率を確認</p>':''}
+   ${!scanDraft.pricingRequired&&scanDraft.taxBasis==='excluded'&&scanDraft.taxAllocationStatus!=='allocated'?'<p class="scan-state-note scan-state-warning">税込金額を確認</p>':''}
 ${['manual','edit'].includes(scanDraft.source)?'':`
    <div id="scan-total-warning" class="scan-state-note scan-state-warning scan-compare-note" role="status" hidden></div>
    <div id="scan-count-warning" class="scan-state-note scan-state-warning scan-compare-note" role="status" hidden></div>
@@ -1215,7 +1386,7 @@ async function runReceiptScan(){
   try{scanRecoverySaved=await saveScanPhotos();}catch(_){scanStatus='写真を一時保存できませんでした。読み取りを続けます。';render();}
   if(token!==scanToken)return;
   const engine=scanRuntime||(scanRuntime=await import('./ocr-engine/engine.js'));
-  const observations=[],allItems=[],receiptTotals=[],taxModes=[],allocationModes=[],allocationReasons=[],taxDiagnostics=[],taxInferredModes=[],taxRateCandidateModes=[];let total=null,printedCount=null;
+  const observations=[],allItems=[],receiptTotals=[],taxModes=[],allocationModes=[],allocationReasons=[],taxDiagnostics=[],taxInferredModes=[],taxRateCandidateModes=[];let total=null,printedCount=null,pricingCandidate=null;
   const scanWarnings=new Set();
   const reviewEvidence={itemSources:[],unresolvedRows:[],
    quantitySignals:{recognizedRows:0,linkedRows:0,unresolvedRows:0,fragmentRows:0,linkedItemNumbers:[]}};
@@ -1226,6 +1397,7 @@ async function runReceiptScan(){
    const out=await engine.scanReceiptImage(scanPhotos[i],{mode:'gray',crop:null});
    if(token!==scanToken)return;
    observations.push(out.text);taxModes.push(out.parsed.taxBasis);
+   if(scanPhotos.length===1)pricingCandidate=out.parsed.pricingCandidate||null;
    // Aggregate numeric-only quantity evidence. No OCR line text, photo or
    // item identity enters persistent drafts or ChatGPT diagnostics.
    const qtyRoleLines=new Set((out.parsed.lineRoles||[])
@@ -1292,6 +1464,10 @@ async function runReceiptScan(){
    taxDiagnostics:taxDiagnostics.length===1?taxDiagnostics[0]:null,
    chainId:chain?.id||null,chainName:'',reviewEvidence,warnings:[...scanWarnings]};
   window.KurashiReceiptReview.excludeCheckoutBags(scanDraft);
+  if(pricingCapability()){
+   scanDraft.pricingRequired=true;
+   if(pricingCandidate?.status==='candidate')window.KurashiReceiptReview.attachPricing(scanDraft,pricingCandidate.input);
+  }
   scanNewStoreMode=false;
   scanDraft.items.forEach(item=>{
    if(item.pendingDeletion)return;
@@ -1889,7 +2065,7 @@ function standardizedMinima(products,periodValue,bases=STANDARD_BASES){
    for(const record of chainMinima(product.id,periodValue)){
     const price=convertedUnitPrice(record.price,qty,normalized);
     if(!winning||price<winning.price||(price===winning.price&&record.date>winning.date))
-     winning={label,price,productName:product.name,chainId:record.chainId,
+     winning={label,price,...(Number.isFinite(record.beforePrice)?{beforePrice:convertedUnitPrice(record.beforePrice,qty,normalized)}:{}),productName:product.name,chainId:record.chainId,
       productId:product.id,date:record.date};
    }
   }
@@ -1928,16 +2104,18 @@ function normalizedPriceSummary(products,periodValue){
  const normalized=comparison?standardizedMinima(products,periodValue,[comparison])[0]:null;
  const row=(label,w,action=false)=>'<div class="normalized-price-row">'+
   (action?comparisonToggle(label):'<span>'+esc(label)+'</span>')+
-  '<strong>'+esc(w?yen(w.price):'—')+'</strong>'+(w?'<small>'+esc(w.productName+' ／ '+chainLabel(w.chainId))+'</small>':'<small>価格記録なし</small>')+'</div>';
+  '<strong>'+esc(w?yen(w.price):'—')+(w&&Number.isFinite(w.beforePrice)&&w.beforePrice!==w.price?'<small class="price-before-discount">割引前 '+esc(yen(w.beforePrice))+'</small>':'')+'</strong>'+(w?'<small>'+esc(w.productName+' ／ '+chainLabel(w.chainId))+'</small>':'<small>価格記録なし</small>')+'</div>';
  return row('商品価格',best)+(basis?row(comparison[2]+'あたり',normalized,true):'');
 }
 function comparisonPriceDisplay(p,r){
  const active=activeComparison(),capacity=convertQuantity(p.packageQuantity,p.packageUnit,compareUnit);
  const basis=standardBasis(p);
  const actual=yen(r.price);
- if(active&&capacity)return '<span class="chain-price-pair"><strong class="chain-price-value">'+esc(yen(convertedUnitPrice(r.price,compareQuantity,capacity)))+'</strong><small>購入価格 '+esc(actual)+'</small></span>';
+ const discounted=Number.isFinite(r.beforePrice)&&r.beforePrice!==r.price;
+ const before=price=>discounted?'<small class="price-before-discount">割引前 '+esc(yen(price))+'</small>':'';
+ if(active&&capacity)return '<span class="chain-price-pair"><strong class="chain-price-value">'+esc(yen(convertedUnitPrice(r.price,compareQuantity,capacity)))+'</strong>'+before(discounted?convertedUnitPrice(r.beforePrice,compareQuantity,capacity):0)+'<small>購入価格 '+esc(actual)+(discounted?'（割引前 '+esc(yen(r.beforePrice))+'）':'')+'</small></span>';
  const secondary=active?(basis?'単位が異なるため比較不可':'内容量未設定'):'';
- return '<span class="chain-price-pair"><strong class="chain-price-value">'+esc(actual)+'</strong>'+(secondary?'<small>購入価格（'+esc(secondary)+'）</small>':'')+'</span>';
+ return '<span class="chain-price-pair"><strong class="chain-price-value">'+esc(actual)+'</strong>'+before(r.beforePrice)+(secondary?'<small>購入価格（'+esc(secondary)+'）</small>':'')+'</span>';
 }
 function priceCompareView(){
  const i=current();if(!i){page='list';return listView()}
@@ -3210,8 +3388,9 @@ function syncScanReview(){
    it.productId=String(d.get('product-'+i)||'');
   }
   it.quantity=scanDraft.recordType==='price_tag'?1:String(d.get('qty-'+i)||'');
-  it.amount=String(d.get('amount-'+i)||'');
+  if(!it.linePricing)it.amount=String(d.get('amount-'+i)||'');
  }
+ readPricingForm(scanDraft,d);
  return relinked;
 }
 app.addEventListener('change',e=>{
@@ -3341,7 +3520,11 @@ function submitReceiptConfirmation(form,d){
   if(!scanDraft||!scanDraft.items.some(item=>!item.pendingDeletion)){
     formSaveFeedback(form,'保存する明細がありません。');return;
    }
+  if(scanDraft.pricingRequired)syncScanReview();
   refreshScanTotalUI();
+  const pricePayload=scanDraft.pricingRequired?window.KurashiReceiptReview.pricingPayload(scanDraft):null;
+  if(pricePayload&&pricePayload.status!=='calculated'){formSaveFeedback(form,pricingProblem(pricePayload));return;}
+  if(pricePayload&&!pricingCapability()){formSaveFeedback(form,'価格情報に対応する同期を実行してください。');return;}
   const direct=manualProductEntry();
   const activeItems=scanDraft.items.map((item,i)=>({item,i}))
     .filter(x=>!x.item.pendingDeletion);
@@ -3382,6 +3565,7 @@ function submitReceiptConfirmation(form,d){
     line_total_tax_included:String(d.get('amount-'+i)||'').trim()===''?NaN:Number(d.get('amount-'+i)),
    };
   });
+  if(pricePayload)lines.forEach((line,i)=>Object.assign(line,pricePayload.items[i]));
   if(direct){
    const missing=lines.findIndex(x=>x.ambiguous||(!x.linked_product_id&&!validProductName(x.product_name)));
    if(missing>=0){formSaveFeedback(form,lines[missing].ambiguous?'同じ名前の商品があります。候補から選択してください。':'商品名を確認してください。',{fieldName:'name-'+activeItems[missing].i});return;}
@@ -3413,7 +3597,7 @@ function submitReceiptConfirmation(form,d){
   }
   const submit=form.querySelector('[type="submit"]');if(!beginSaveButton(submit))return;
   const values={record_type:scanDraft.recordType==='price_tag'?'price_tag':'receipt',chain_id,chain_name:chain_id==='__new__'?storeName:'',
-   record_date:String(d.get('date')||''),items:lines,...(direct?{manual_products:true}:{})};
+   record_date:String(d.get('date')||''),items:lines,...(direct?{manual_products:true}:{}),...(pricePayload?{receipt_pricing:pricePayload.receipt}:{})};
   const previousGroups=scanDraft.recordId?recordHouseholdIds(allPreviewItems().filter(x=>x.record_id===scanDraft.recordId&&!x.deleted_at)):new Set();
   const stockCandidates=values.record_type==='receipt'?receiptStockCandidates(lines,items,catalogue.products).filter(id=>!previousGroups.has(id)):[];
   const work=scanDraft.recordId?
@@ -3712,6 +3896,12 @@ if(action==='confirmProductMove'&&p){
  }
  returnToComparison();return;
 }
+if(action==='confirmPricingDropLine'&&p?.pricingLineKey&&scanDraft?.pricing&&scanDraft.source!=='edit'){
+ const index=scanDraft.items.findIndex(i=>i.linePricing?.lineKey===p.pricingLineKey);if(index<0){renderDialogOnly();return;}
+ scanDraft.items.splice(index,1);
+ for(const g of scanDraft.pricing.groupDiscounts||[])if(g.lineKeys?.includes(p.pricingLineKey)){g.lineKeys=null;g.taxAmounts=null;}
+ window.KurashiReceiptReview.refreshPricing(scanDraft);saveScanDraft();render();return;
+}
 if(action==='confirmChatGptRebuild'&&p?.rebuild){
  try{
   const previous=scanDraft;
@@ -3884,7 +4074,7 @@ if(action==='hide'){menu=false;dialog={title:'日用品を削除',message:'日�
 
 function handleReceiptAiClick(action,el){
 if(action==='chatGptAssist'){
- if(!scanDraft||scanDraft.source!=='ocr')return;
+ if(!canUseReceiptAi(scanDraft))return;
  syncScanReview();saveScanDraft();chatGptError='';
  page='recordChatGpt';render();return;
 }
@@ -3892,7 +4082,7 @@ if(action==='chatGptCopyPhotos'){transferReceiptPhotos();return;}
 if(action==='chatGptCopyPrompt'){
  const parser=window.KurashiReceiptImport;
  try{
-  if(!scanDraft||scanDraft.source!=='ocr'||!parser)throw Error('読み取り結果を確認してください');
+  if(!canUseReceiptAi(scanDraft)||!parser)throw Error('読み取り結果を確認してください');
   const prompt=receiptAiPrompt();
   navigator.clipboard.writeText(prompt)
    .then(()=>say('コピーしました'))
@@ -3905,15 +4095,19 @@ if(action==='chatGptImport'){
  aiImportBusy=true;setAiImportLocked(true);
  const parser=window.KurashiReceiptImport;
  try{
-  if(!scanDraft||scanDraft.source!=='ocr')throw Error('先に写真を読み取ってください');
+  if(!canUseReceiptAi(scanDraft))throw Error('先に写真を読み取ってください');
   if(!parser)throw Error('補助解析機能を読み込めません');
-  const response=parser.parseChatGptOcrResponse(document.getElementById('chatgpt-input')?.value||'');
-  if(response.version===parser.REBUILD_VERSION){
+  const source=document.getElementById('chatgpt-input')?.value||'';
+  const response=(pricingCapability()||scanDraft.pricingRequired)?parser.parseChatGptPricingResponse(source,pricingAiReference(scanDraft)):
+   parser.parseChatGptOcrResponse(source);
+  if(scanDraft.source==='chatgpt-rebuild'&&response.version!==parser.PRICING_REBUILD_VERSION)
+   throw Error('写真から再解析する形式を使用してください');
+  if(response.version===parser.REBUILD_VERSION||response.version===parser.PRICING_REBUILD_VERSION){
    const draft=makeChatGptReceiptRebuildDraft(scanDraft,response);
    const values=draft.items.map(x=>x.amount).filter(Number.isSafeInteger);
    const sum=values.length===draft.items.length?
     values.reduce((a,b)=>a+b,0):null;
-   const mismatch=draft.total!==null&&sum!==null&&draft.total!==sum;
+   const mismatch=draft.pricingRequired?window.KurashiReceiptReview.calculatePricing(draft).status!=='calculated':draft.total!==null&&sum!==null&&draft.total!==sum;
    dialog={title:'読み取り結果を写真解析の結果に置き換えますか？',
     message:'現在の読み取り'+scanDraft.items.length+'行を採用せず、生成AIが写真から抽出した'+
      draft.items.length+'行に置き換えます。商品マスタや読み取り名の管理には自動登録しません。'+
@@ -3925,7 +4119,7 @@ if(action==='chatGptImport'){
    renderDialogOnly();return;
   }
   const previous=scanDraft;
-  scanDraft=applyChatGptOcrAssistance(scanDraft,response);
+  scanDraft=response.pricingInput?makePricingAiDraft(scanDraft,response):applyChatGptOcrAssistance(scanDraft,response);
   scanAiChanges=scanAiDiff(previous,scanDraft);
   scanNewStoreMode=!scanDraft.chainId&&!!scanDraft.chainName;
   saveScanDraft();
@@ -3934,7 +4128,7 @@ if(action==='chatGptImport'){
   page='recordScan';render();
  }catch(e){
   const reason=String(e?.message||e);
-  const readable=reason==='INVALID_READABLE_RECEIPT'?'取込用の定型文を確認してください。':reason==='INVALID_OCR_ASSIST_ITEM'?
+  const readable=reason.startsWith('PRICING_')?'価格情報の形式を確認してください。最新の指示文で再解析してください。':reason==='INVALID_READABLE_RECEIPT'?'取込用の定型文を確認してください。':reason==='INVALID_OCR_ASSIST_ITEM'?
    '読み取り結果の形式が不正です。読み取り名や商品名候補に余分な情報がないか確認してください。':
    reason==='INVALID_OCR_ASSIST_FORMAT'||reason==='INVALID_REBUILD_FORMAT'||
     reason==='INVALID_OCR_RESPONSE_VERSION'?
@@ -4087,11 +4281,34 @@ if(action==='scanRemovePhoto'){
  scanDraft=null;scanToken++;scanAiChanges=[];scanAssistMessage='';scanStatus='';scanError='';scanReadFailed=false;
  render();return;
 }
+if(action==='scanPricingDropLine'&&scanDraft?.pricing&&scanDraft.source!=='edit'){
+ syncScanReview();const index=Number(el.dataset.scanRow),row=scanDraft.items[index];if(!row||!Number.isInteger(index))return;
+ dialog={title:'誤読み取りの明細を削除',message:'レシートに印字されていない明細だけを削除します。実際の購入品を登録しない場合は登録対象外にしてください。',buttons:[{id:'cancel',label:'キャンセル'},{id:'confirmPricingDropLine',label:'削除する',critical:true}],pending:{pricingLineKey:row.linePricing?.lineKey}};renderDialogOnly();return;
+}
+if(action==='scanPricingStart'&&scanDraft?.pricingRequired&&!scanDraft.pricing){
+ syncScanReview();startManualPricing(scanDraft);saveScanDraft();render();document.querySelector('.pricing-receipt-editor')?.setAttribute('open','');return;
+}
+if(['scanPricingAdd','scanPricingRemove','scanPricingNone'].includes(action)&&scanDraft?.pricing){
+ syncScanReview();const kind=el.dataset.pricingKind,p=scanDraft.pricing;
+ if(!['printedTaxes','printedSubtotals','groupDiscounts'].includes(kind))return;
+ if(action==='scanPricingNone'&&p[kind]===null)p[kind]=[];
+ else if(action==='scanPricingRemove'&&Array.isArray(p[kind])){const i=Number(el.dataset.pricingIndex);if(Number.isInteger(i)&&i>=0&&i<p[kind].length)p[kind].splice(i,1);}
+ else if(action==='scanPricingAdd'){
+  if((p[kind]?.length||0)>=100)return;
+  if(!p[kind])p[kind]=[];
+  const basis=['included','excluded'].includes(p.taxBasis)?p.taxBasis:null;
+  if(kind==='printedTaxes')p[kind].push({taxBasis:basis,taxRate:null,amount:null});
+  else if(kind==='printedSubtotals')p[kind].push({taxBasis:basis,taxRate:null,taxCategory:null,phase:null,amount:null,count:null});
+  else p[kind].push({key:'discount-'+id(),taxBasis:basis,amount:null,lineKeys:null,taxAmounts:null});
+ }
+ window.KurashiReceiptReview.refreshPricing(scanDraft);saveScanDraft();render();document.querySelector('.pricing-receipt-editor')?.setAttribute('open','');return;
+}
 if(action==='scanRemoveItem'&&scanDraft){
  syncScanReview();
  const index=Number(el.dataset.scanRow);
  if(!Number.isInteger(index)||!scanDraft.items[index]||scanDraft.items[index].pendingDeletion)return;
  scanDraft.items[index].pendingDeletion=true;
+ if(scanDraft.pricing)window.KurashiReceiptReview.refreshPricing(scanDraft);
  saveScanDraft();render();return;
 }
 if(action==='scanRestoreItem'&&scanDraft){
@@ -4099,12 +4316,14 @@ if(action==='scanRestoreItem'&&scanDraft){
  const index=Number(el.dataset.scanRow);
  if(!Number.isInteger(index)||!scanDraft.items[index]?.pendingDeletion)return;
  delete scanDraft.items[index].pendingDeletion;
+ if(scanDraft.pricing)window.KurashiReceiptReview.refreshPricing(scanDraft);
  saveScanDraft();render();return;
 }
 if(action==='scanSaveDraft'){void leaveScanAsDraft();return}
 if(action==='scanAddItem'&&scanDraft){
  syncScanReview();
- scanDraft.items.push({name:'',inputOrigin:'manual',quantity:1,quantityUncertain:false,amount:'',productId:'',issues:[]});
+ if(scanDraft.items.length>=100){say('明細は100件までです');return;}
+ scanDraft.items.push({name:'',inputOrigin:'manual',quantity:1,quantityUncertain:false,amount:'',productId:'',issues:[],...(scanDraft.pricing?{linePricing:newPricingLine('line-'+id(),1,['included','excluded'].includes(scanDraft.taxBasis)?scanDraft.taxBasis:null)}:{})});
  saveScanDraft();render();return;
 }
  return false; // No terminal action in this group.
@@ -4563,11 +4782,12 @@ function refreshScanTotalUI(){
  const d=new FormData(form);
  const rows=scanDraft.items.map((item,i)=>({item,i}))
   .filter(x=>!x.item.pendingDeletion).map(({item,i})=>({
-   quantity:scanDraft.recordType==='price_tag'?'1':String(d.get('qty-'+i)||'').trim(),amount:String(d.get('amount-'+i)||'').trim(),
+   quantity:scanDraft.recordType==='price_tag'?'1':String(d.get('qty-'+i)||'').trim(),amount:item.linePricing?item.amount:String(d.get('amount-'+i)||'').trim(),
    quantityUncertain:!!item.quantityUncertain,
    taxExcludedAmount:item.taxExcludedAmount,allocatedTax:item.allocatedTax
   }));
  const result=window.KurashiReceiptReview.evaluateDraft(scanDraft,rows);
+ const priceResult=scanDraft.pricingRequired?window.KurashiReceiptReview.calculatePricing(scanDraft):null;
  function mark(name,status,message){
   const input=form.elements.namedItem(name);if(!input)return;
   const field=input.closest('.formfield');
@@ -4598,8 +4818,13 @@ function refreshScanTotalUI(){
   mark('qty-'+i,!validQty?'error':item.quantityUncertain?'warning':'',
    !validQty?'数量を確認':item.quantityUncertain?'数量を確認':'');
   const uncertain=!item.amountReviewed&&!!item.issues?.some(code=>/amount|price|tax|discount|金額|値引き|税込/i.test(code));
-  mark('amount-'+i,!validAmount?'error':uncertain?'warning':'',
-   !validAmount?'金額を入力':uncertain?'金額を確認':'');
+  mark('amount-'+i,!validAmount?'error':uncertain&&!item.linePricing?'warning':'',
+   !validAmount?'金額を入力':uncertain&&!item.linePricing?'金額を確認':'');
+  if(item.linePricing){
+   const p=item.linePricing;
+   const label=form.querySelector('label[for="scan-amount-'+i+'"]');if(label)label.textContent=receiptBasisLabel(p.taxBasis)+'金額（印字）';
+   const summary=document.getElementById('pricing-line-summary-'+i);if(summary)summary.textContent=pricingTaxLabel(p)+(p.individualDiscount>0?'・個別値引き −'+yen(p.individualDiscount):'');
+  }
   if(form.elements.namedItem('name-'+i)){
    const name=String(d.get('name-'+i)||'').trim();
    const direct=manualProductEntry(),optional=!direct&&scanDraft.items[i].inputOrigin==='manual';
@@ -4613,6 +4838,16 @@ function refreshScanTotalUI(){
  if(count)count.textContent=(scanDraft.recordType==='price_tag'?'販売個数':'購入点数')+'：'+(result.quantitySum===null?'—':result.quantitySum+'点');
  const totalWarning=document.getElementById('scan-total-warning');
  const countWarning=document.getElementById('scan-count-warning');
+ if(priceResult){
+  const ok=priceResult.status==='calculated';
+  if(sum)sum.textContent='税込合計（レシート）：'+(ok?yen(priceResult.total):'—');
+  if(count)count.textContent='購入点数：'+(ok?priceResult.count+'点':'—');
+  const breakdown=document.getElementById('scan-pricing-breakdown');if(breakdown)breakdown.innerHTML=ok?pricingBreakdown({...priceResult,groupDiscounts:scanDraft.pricing.groupDiscounts},priceResult.lines):'';
+  const registered=document.getElementById('scan-pricing-registered');if(registered){registered.hidden=!ok||!priceResult.excludedCount;registered.textContent=ok?'登録対象合計 '+yen(priceResult.registeredTotal)+'（'+priceResult.registeredCount+'点）':'';}
+  const warning=document.getElementById('scan-pricing-warning');if(warning){warning.hidden=ok;warning.textContent=pricingProblem(priceResult);}
+  if(totalWarning)totalWarning.hidden=true;if(countWarning)countWarning.hidden=true;
+  return;
+ }
  const codes=(scanDraft.warnings||[]).map(w=>typeof w==='string'?w:w?.code);
  const tm=result.checks.total==='mismatch',cm=result.checks.count==='mismatch';
  if(totalWarning){

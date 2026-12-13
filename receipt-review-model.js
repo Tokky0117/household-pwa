@@ -189,7 +189,7 @@ function ocrReference(draft,chainLabel){
  // photo-confirmed, even if quantity/total arithmetic matches exactly.
  function evaluateDraft(draft,formItems=null){
   const items=formItems??(draft?.items||[]).filter(item=>!item.pendingDeletion);
-  const excluded=excludedBags(draft);
+  const excluded=draft?.pricing?(draft.items||[]).filter(i=>i.pendingDeletion):excludedBags(draft);
   const adjust=(printed,key,valid)=> {
    if(!Number.isSafeInteger(printed))return null;
    if(excluded.some(x=>x[key]===''||x[key]==null||!valid(Number(x[key]))))return null;
@@ -223,7 +223,7 @@ function ocrReference(draft,chainLabel){
      uncertain:!!item.quantityUncertain},
     amount:{value:amount,origin:item.amountOrigin||(
      ocr?'ocr-parsed':item.inputOrigin==='photo'?'chatgpt-photo-candidate':'manual'),
-     basis:'included',discount:item.ocrDiscount??null,
+     basis:'included',printedBasis:item.linePricing?.taxBasis??null,printedAmount:item.linePricing?.printedAmount??null,discount:item.linePricing?.individualDiscount??item.ocrDiscount??null,
      excludedAmount:item.taxExcludedAmount??null,allocatedTax:item.allocatedTax??null},
     // A successful calculation is never the same as confirming a photo.
     photoConfirmed:false,
@@ -237,6 +237,115 @@ function ocrReference(draft,chainLabel){
    validation:evaluateDraft(draft,formItems),
    individuallyConfirmed:false};
  }
+
+ // The draft's item.amount remains a gross comparison amount for legacy
+ // name/stock logic. New pricing forms bind to printedAmount instead.
+ const pricing=()=>root.KurashiReceiptPricing??globalThis.KurashiReceiptPricing;
+ const intOrNull=v=>v==null||v===''||!/^\d+$/.test(String(v))||!Number.isSafeInteger(Number(v))?null:Number(v);
+ function readJson(v){try{return typeof v==='string'?JSON.parse(v):null}catch(_){return null}}
+ function attachPricing(draft,input){
+  if(!draft||!input||!Array.isArray(input.lines)||input.lines.length!==draft.items.length)
+   throw Error('明細と価格情報が一致しません');
+  const {lines,...receipt}=input;
+  draft.pricing={...receipt};
+  draft.pricingRequired=true;
+  draft.taxBasis=receipt.taxBasis||'unknown';
+  draft.total=receipt.printedTotal;
+  draft.printedCount=receipt.printedCount;
+  draft.items.forEach((item,i)=>{item.linePricing={...lines[i]};item.quantity=lines[i].quantity??'';});
+  refreshPricing(draft);
+  return draft;
+ }
+ function calculatePricing(draft){
+  if(!draft?.pricing||!pricing())return {status:'unresolved',reason:'missing_pricing_evidence'};
+  const lines=draft.items.map(item=>item.linePricing?{...item.linePricing,
+   quantity:intOrNull(item.quantity),excluded:!!item.pendingDeletion}:null);
+  if(lines.some(l=>!l))return {status:'unresolved',reason:'missing_line_evidence'};
+  return pricing().calculate({...draft.pricing,lines});
+ }
+ function refreshPricing(draft){
+  const result=calculatePricing(draft);
+  draft.taxAllocationStatus=result.status==='calculated'?'allocated':'unresolved';
+  if(!draft.pricing)return result;
+  const byKey=new Map((result.lines||[]).map(l=>[l.lineKey,l]));
+  draft.items.forEach(item=>{
+   const l=byKey.get(item.linePricing?.lineKey);
+   item.amount=l?l.line_total_tax_included:'';
+   if(l){item.taxExcludedAmount=l.taxBasis==='excluded'?l.netAmount:null;item.allocatedTax=l.allocatedTax;
+    item.amountOrigin='allocated';}
+   else {item.amountOrigin='unknown';item.taxExcludedAmount=null;item.allocatedTax=null;}
+  });
+  return result;
+ }
+ function pricingPayload(draft){
+  const result=calculatePricing(draft);
+  if(result.status!=='calculated')return result;
+  const byKey=new Map(result.lines.map(l=>[l.lineKey,l]));
+  const active=draft.items.filter(i=>!i.pendingDeletion);
+  const excluded=draft.items.filter(i=>i.pendingDeletion);
+  const evidence=(i,excluded)=>({...i.linePricing,version:1,quantity:intOrNull(i.quantity),excluded});
+  const receipt={...draft.pricing,lineKeys:draft.items.map(i=>i.linePricing.lineKey),
+   excludedLines:excluded.map(i=>({reason:i.autoExcluded==='checkout-bag'?'checkout-bag':'user-excluded',linePricing:evidence(i,true)}))};
+  const items=active.map(i=>{
+   const line=byKey.get(i.linePricing.lineKey);
+   return {quantity:line.quantity,line_pricing:evidence(i,false),
+    line_total_tax_included:line.line_total_tax_included,
+    line_total_before_discount_tax_included:line.line_total_before_discount_tax_included};
+  });
+  const stored=pricing().storage(receipt,items);
+  return stored.status==='calculated'?{status:'calculated',receipt:stored.wireReceipt,items,result}:stored;
+ }
+ function loadSavedPricing(draft,record,rows){
+  if(!record?.receipt_pricing)return draft;
+  const parent=readJson(record.receipt_pricing);
+  if(!parent||!Array.isArray(parent.lineKeys)||!Array.isArray(parent.excludedLines))throw Error('保存済み価格情報を確認できません');
+  const map=new Map();
+  rows.forEach((row,i)=>{
+   const evidence=readJson(row.line_pricing);
+   if(!evidence)throw Error('保存済み明細の価格情報を確認できません');
+   const {calculated,...linePricing}=evidence;
+   map.set(linePricing.lineKey,{item:draft.items[i],linePricing});
+  });
+  for(const e of parent.excludedLines){
+   const l=e.linePricing;
+   if(!l||map.has(l.lineKey))throw Error('登録対象外明細を確認できません');
+   map.set(l.lineKey,{linePricing:l,item:{name:e.reason==='checkout-bag'?'レジ袋':'',
+    inputOrigin:'manual',quantity:l.quantity,amount:'',productId:'',pendingDeletion:true,
+    ...(e.reason==='checkout-bag'?{autoExcluded:'checkout-bag'}:{}),issues:[]}});
+  }
+  if(map.size!==parent.lineKeys.length||parent.lineKeys.some(k=>!map.has(k)))throw Error('保存済み価格情報の明細が一致しません');
+  draft.items=parent.lineKeys.map(k=>map.get(k).item);
+  return attachPricing(draft,{version:1,taxBasis:parent.taxBasis,printedTotal:parent.printedTotal,
+   printedCount:parent.printedCount,printedSubtotals:parent.printedSubtotals,
+   printedTaxes:parent.printedTaxes,groupDiscounts:parent.groupDiscounts,
+   lines:parent.lineKeys.map(k=>map.get(k).linePricing)});
+ }
+ function applyPricingResponse(previous,response,opts){
+  if(!response?.pricingInput)throw Error('価格情報を確認してください');
+  const rebuilding=response.version==='kurashi-receipt-rebuild-2';
+  const legacy={...response,version:rebuilding?'kurashi-receipt-rebuild-1':'kurashi-receipt-assist-1',
+   receiptTotal:response.pricingInput.printedTotal,printedCount:response.pricingInput.printedCount,
+   items:response.items.map(i=>({...i,quantity:i.linePricing.quantity,amount:null}))};
+  let next;
+  if(rebuilding)next=fromChatGptRebuild(previous,legacy,opts.findChain);
+  else{
+   next=applyAssistance(previous,legacy,opts);
+   // Pricing A cannot silently retain a manually inserted row that has no
+   // corresponding photographic evidence. Ask for B instead.
+   if(next.items.length!==response.items.length)throw Error('写真から再解析する形式で取り込んでください');
+  }
+  next.recordType='receipt';
+  next.date=response.receiptDate||next.date;
+  next.dateFallback=!response.receiptDate&&!!next.dateFallback;
+  if(!next.chainId&&response.storeName&&opts.findChain){
+   const chain=opts.findChain(response.storeName);
+   if(chain)next.chainId=chain.id;
+   else next.chainName=response.storeName;
+  }
+  return attachPricing(next,response.pricingInput);
+ }
+
  root.KurashiReceiptReview={VERSION,ocrRows,ocrReference,fromOcrItem,
+  attachPricing,calculatePricing,refreshPricing,pricingPayload,loadSavedPricing,applyPricingResponse,readJson,
   applyAssistance,fromChatGptRebuild,evaluateDraft,buildReviewModel,isCheckoutBag,excludeCheckoutBags,excludedBags};
 })(typeof window==='undefined'?globalThis:window);
