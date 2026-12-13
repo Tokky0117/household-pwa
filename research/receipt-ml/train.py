@@ -14,6 +14,7 @@ from collections import Counter
 from reconstruct import reconstruct,receipt_score,aggregate,self_test as reconstruction_self_test
 from enhance import enrich,context_pair,reconstruct_context,self_test as context_self_test
 from evidence import reconstruct_evidence,field_score,field_aggregate,self_test as evidence_self_test
+from sweep import ThresholdSweep,prepare_scores,self_test as sweep_self_test
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
@@ -158,7 +159,7 @@ class Reservoir:
         return (np.asarray([x for rows in self.rows.values() for x in rows],dtype=np.float32),
                 [label for label, rows in self.rows.items() for _ in rows])
 
-def train_and_compare(docs,enhanced=False):
+def train_and_compare(docs,enhanced=False,sweep_thresholds=False):
     # Consume one compressed document at a time; keep only compact split metadata,
     # bounded training reservoirs, and held-out features (no images/raw parsed docs).
     partition_docs, data = [], []
@@ -216,7 +217,8 @@ def train_and_compare(docs,enhanced=False):
         role_model = model(kind).fit(np.asarray(rx), ry)
         link_model = model(kind).fit(np.asarray(px), py)
         results = {}
-        # Neither validation nor test labels influence fitting or thresholds.
+        sweep=ThresholdSweep() if enhanced and sweep_thresholds else None
+        # Neither validation nor test labels influence model fitting.
         for s in ("validation", "test"):
             actual, predicted = [], []
             oracle_counts = np.zeros(3,dtype=int)
@@ -239,6 +241,9 @@ def train_and_compare(docs,enhanced=False):
                     if enhanced:
                         alternative=reconstruct_evidence(f,d["ocrTexts"],d["context"],role_model,link_model)
                         record("evidence",alternative)
+                        if sweep is not None:
+                            cached=prepare_scores(f,d["ocrTexts"],d["context"],role_model,link_model)
+                            sweep.observe(s,d["family"],d["receiptTruth"],cached,candidate,alternative)
                 if not labels:
                     continue
                 ids = list(labels)
@@ -286,6 +291,8 @@ def train_and_compare(docs,enhanced=False):
             results["validationSelection"]={"variant":selected,"rule":"higher validation tuple F1 with no loss in complete-candidate precision",
                 "testForSelected":results["test"]["reconstructionVariants"][selected]["overall"],
                 "deploymentApproved":False}
+        if sweep is not None:
+            results["thresholdSweep"]=sweep.report()
         report["models"][kind] = results
     report["peakProcessRssKiB"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return report
@@ -350,6 +357,7 @@ def self_test():
     reconstruction_self_test()
     context_self_test()
     evidence_self_test()
+    sweep_self_test()
     improved=train_and_compare(docs,enhanced=True)
     assert set(improved["models"])=={"gbdt"}
     assert improved["trainPairLabels"]==report["trainPairLabels"]
@@ -360,12 +368,25 @@ if __name__ == "__main__":
     parser.add_argument("directory", nargs="?")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--compare-context", action="store_true")
+    parser.add_argument("--sweep-thresholds", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     elif args.directory:
         print("STRUCTURE_ML_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory)),ensure_ascii=False,allow_nan=False),flush=True)
         if args.compare_context:
-            print("STRUCTURE_ML_CONTEXT_EXPERIMENT "+json.dumps(train_and_compare(load(args.directory),enhanced=True),ensure_ascii=False,allow_nan=False),flush=True)
+            context=train_and_compare(load(args.directory),enhanced=True,sweep_thresholds=args.sweep_thresholds)
+            # Keep each log line compact. The entire grid is split into batches;
+            # no model re-fitting or new OCR is done for any of these rows.
+            sweep=context["models"]["gbdt"].pop("thresholdSweep",None)
+            print("STRUCTURE_ML_CONTEXT_EXPERIMENT "+json.dumps(context,ensure_ascii=False,allow_nan=False),flush=True)
+            if sweep is not None:
+                grid={s:sweep.pop(s+"Rows") for s in ("validation","test")}
+                print("STRUCTURE_ML_THRESHOLD_SUMMARY "+json.dumps(sweep,ensure_ascii=False,allow_nan=False),flush=True)
+                for s,rows in grid.items():
+                    for start in range(0,len(rows),25):
+                        print("STRUCTURE_ML_THRESHOLD_GRID "+json.dumps({"split":s,"offset":start,"rows":rows[start:start+25]},ensure_ascii=False,allow_nan=False),flush=True)
+        elif args.sweep_thresholds:
+            parser.error("--sweep-thresholds requires --compare-context")
     else:
         parser.error("directory or --self-test required")

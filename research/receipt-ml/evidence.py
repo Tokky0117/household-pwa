@@ -26,13 +26,14 @@ def link_scores(features,context,anchors,fields,link_model):
                 scores[a,b]=-1.
     return scores
 
-def explicit_expected_amounts(anchors,assigned,quantity_fields,unit_fields,unit_scores,features,context,texts):
+def explicit_expected_amounts(anchors,assigned,quantity_fields,unit_fields,unit_scores,features,context,texts,
+                              minimum=LINK_MIN,margin=LINK_MARGIN):
     """Only an independently linked quantity and a unique adjacent/linked printed unit.
     Use arithmetic as a consistency signal, never as an output field."""
     out={}
     if not unit_fields:
         return out
-    unit_assignment=assign_unique(unit_scores)
+    unit_assignment=assign_unique(unit_scores,minimum=minimum,margin=margin)
     for a,b in assigned.items():
         q=quantity_fields[b]
         adjacent=[u for u in unit_fields if same_row(features,context,q,u)]

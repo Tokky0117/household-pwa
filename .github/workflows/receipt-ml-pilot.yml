@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           node research/receipt-ml/run-ocr.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-structural-smoke" 1 --structural
-          python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-structural-smoke" --compare-context
+          python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-structural-smoke" --compare-context --sweep-thresholds
       - name: Evaluate expanded templates without storing PNG files
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-ml-1000]') || contains(github.event.head_commit.message, '[receipt-ml-120]')))
         shell: bash
@@ -84,4 +84,4 @@ jobs:
         env:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
-        run: python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-expanded" --compare-context
+        run: python research/receipt-ml/train.py "$RUNNER_TEMP/receipt-ml-expanded" --compare-context --sweep-thresholds
