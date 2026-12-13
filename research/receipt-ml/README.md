@@ -1,0 +1,19 @@
+# レシート構造解析 ML — オフライン研究基盤
+更新: 2026-12-13 / 基準: Ver0.99.83, 9760ce99c68f7649c3b6c1a7d973be290503a08a
+
+## 範囲
+日常利用データは収集しない。PaddleOCR・共通価格計算・GAS・Sheets・PWAの変更なし。研究用コードのみ。学習済みモデルではない。
+公開データ候補: [Basic](https://huggingface.co/datasets/IngCrowd/japanese-receipts-basic) (1010枚)、[Detailed](https://huggingface.co/datasets/IngCrowd/japanese-receipts-detailed) (Basic内の100枚)、いずれもCC BY-NC 4.0。商用利用/配布条件を確定するまで非商用評価のみ。 [Japan OCR Mini Benchmark](https://huggingface.co/datasets/K10124/japan-ocr-mini-benchmark) は版/ファイルごとの条件を確認後に利用。取得未実施。実物は版・出典・ライセンス・画像ハッシュ・匿名化状態を記録して重複排除。正解未確認項目は教師にしない。
+## v1 合成教師データ
+1標本1画像。sampleId/source/layoutGroup/split/reviewStatus/image。rows は読み順と tokenIds。tokens は id,rowId,text,role,itemKeys,value,bbox（画像座標、左上原点、x0,y0,x1,y1、文字の配置枠でありピクセル実測ではない）。truth は items（印字名・商品コード・数量・印字単価・行金額・gross/net区分・税基準/税率・個別値引・除外）、groupDiscounts（対象キー集合）、subtotals、taxes、printedTotal、printedCount。既知の0と未知nullを区別。印字された情報だけを教師にする。行ID・token ID・商品キーは標本内限定。複数画像/未知項目/実物のレビュー状態、OCR観測の多対多対応は次の契約拡張で定義する。OCR観測は教師から独立し、前処理後座標系・OCR版・信頼度（取れなければnull）・正規化前後の文字・対応ラベルを保持する予定。
+## 実行
+- `node research/receipt-ml/generate.mjs --self-test`：6レイアウト族×120標本、決定性、教師整合、分割、負例。
+- `node research/receipt-ml/generate.mjs --output /tmp/kurashi-ml-pilot 120`：新規・リポジトリ外のディレクトリへ720件のSVG/JSONとmanifest。SVGは合成ベクタ画像。日本語フォントを指定してPNG化し、実PaddleOCRを通す工程は未実装。データをGitHubに登録しない。
+- 4族をtrain、1族validation、1族testに固定。種を変えても同族は同分割。6族は少数の人工形式であり、実物性能・未知店舗性能を主張できない。
+- 税込/税抜/混在、8/10%、商品名・コード・数量/単価・金額の行構造、個別値引、一括割引（同税率・同税基準の明示グループ1件）、レジ袋、支払いを生成。未実装: 非課税、複数/跨税率割引、金額net印字、字体・傾き・ぼけ・かすれ、OCR実行、実物追加注釈。
+## 次工程と評価
+1. 画像ラスタライズと実OCR観測・教師への対応付け、独立実物ラベル作成。
+2. 現行構造解析の基準測定（同一OCR観測）。分類と対応付けを分けて比較、GBDTを第一候補、ロジスティック回帰を比較。合成清書テキストの成績は実OCR成績と別。
+3. 店舗/テンプレート族/原画像グループで厳密分割。項目分類F1、明細抽出F1、数量/印字金額/税区分/割引対象一致、全項目一致、誤確定率、修正件数、時間・容量・メモリを測る。正解不足は分母を明示。合計一致は正解の代替不可。
+4. 候補が改善した場合のみ試作で組み込み、計算/保存は従来の確定条件を維持。iPhoneで検証。
+初期目標: 50〜100レイアウト、合成1万、独立実物評価200。数は暫定。現段階は小規模な合成生成の土台であり、モデル学習/評価は未実施。
