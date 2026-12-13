@@ -819,7 +819,10 @@ assert.ok(serviceWorker.includes('name.startsWith(SCOPE_CACHE_PREFIX)')&&
  serviceWorker.includes("cache.match(url.href)")&&serviceWorker.includes("SHELL_REVISION"),
  'Production and preview cache cleanup is scope-specific; versioned scripts remain available offline');
 assert.ok(previewWorkflow.includes('copy_site refs/remotes/origin/main _site')&&
- previewWorkflow.includes('node scripts/build-production.mjs "_site/live-client.js"')&&
+ previewWorkflow.includes('git worktree add --detach "$RUNNER_TEMP/ocr-main" refs/remotes/origin/main')&&
+ previewWorkflow.includes('node "$RUNNER_TEMP/ocr-main/scripts/build-production.mjs" "_site/live-client.js"')&&
+ previewWorkflow.includes('cp -a "$RUNNER_TEMP/ocr-main/ocr-lab/dist-app/." _site/ocr-engine/')&&
+ previewWorkflow.includes('cmp "$RUNNER_TEMP/ocr-main/ocr-lab/dist-app/engine.js" _site/ocr-engine/engine.js')&&
  !previewWorkflow.includes('_site/production'),
  'The release is built from main at root, not from an intermediate production-v1 directory');
 assert.equal((indexHtml.match(/id="receipt-source-picker"/g)||[]).length,1);
