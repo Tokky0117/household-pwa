@@ -7,14 +7,14 @@ def norm(s):
     return re.sub(r'\s+','',unicodedata.normalize('NFKC',str(s or '')))
 REF=re.compile(r'(?:明細(?:番号)?|商品(?:番号)?|番号|行|No\.?|#)([A-Za-z]*[0-9]+|[A-Za-z]+[lI])',re.I)
 SECTION=re.compile(r'(?:商品一覧|品名内訳|金額一覧|金額内訳|商品内訳|数量金額一覧|購入明細|商品コード・数量|明細金額一覧)')
-FOOTER=re.compile(r'(?:小計|合計|総額|お買上合計|合計金額|(?:税込|税抜|税达|税拔|内税|外税)\d+%対[象像]|(?:内税|外税|消費税)\(?\d+%\)?|お買上点数|お預り|お釣り|ポイント残高|.*一括割引)')
+FOOTER=re.compile(r'(?:小計|合計|総額|お買上合計|合計金額|(?:税込|税抜|税达|税拔|内税|外税)\d+%[対对][象像]|(?:内税|外税|消費税)\(?\d+%\)?|お買上点数|お預り|お釣り|ポイント残高|.*一括割引)')
 DISCOUNT=re.compile(r'(?:値引|值引|割引|クーポン)(?:き|!)?')
 TAX=re.compile(r'(税込|税抜|税达|税拔|内税|外税)(\d+)%')
 QTY=re.compile(r'([0-9]+)(?:個|点|コ)')
 UNIT=re.compile(r'(?:@|単価|单価|単)([0-9]+(?:,[0-9]{3})*)')
 AMOUNT=re.compile(r'(¥?)([0-9]+(?:,[0-9]{3})*)(円?)')
 NEG=re.compile(r'(?:[-−]¥?([0-9]+(?:,[0-9]{3})*)円?|¥?([0-9]+(?:,[0-9]{3})*)円?[-−])')
-OTHER=re.compile(r'(?:明細額|金額|数量|単価|品名|商品名|商品コード|[A-Z]対[象像])')
+OTHER=re.compile(r'(?:明細額|金額|数量|単価|品名|商品名|商品コード|[A-Z][対对][象像])')
 
 def intval(s):
     return int(s.replace(',',''))
@@ -41,8 +41,46 @@ def deskew_rows(observations):
         else:rows.append([i])
     return [sorted(r,key=lambda i:points[i][0]) for r in rows]
 
+def reference_aliases(rows,texts):
+    """Repair l/I vs 1 only with matching independent printed sequences.
+
+    Do not globally rewrite letters in reference IDs or product codes.
+    Require explicit section boundaries, equal sequence lengths, identical
+    contiguous suffixes beginning at 2, and both forms of the first ID.
+    """
+    sections=[[]]
+    for row in rows:
+        ts=[texts[i] for i in row]
+        if any(FOOTER.fullmatch(t) for t in ts):
+            break
+        if any(SECTION.fullmatch(t) for t in ts):
+            if sections[-1]:
+                sections.append([])
+            continue
+        refs={m[1].lower() for t in ts if (m:=REF.fullmatch(t))}
+        if len(refs)>1:
+            return {}
+        if refs:
+            key=next(iter(refs))
+            if not sections[-1] or sections[-1][-1]!=key:
+                sections[-1].append(key)
+    sections=[x for x in sections if x]
+    if len(sections)<2 or len(sections[0])<2:
+        return {}
+    m=re.fullmatch(r'([a-z]+)2',sections[0][1])
+    if not m:
+        return {}
+    prefix=m[1]
+    want=[prefix+str(n) for n in range(1,len(sections[0])+1)]
+    bad=prefix+'l'
+    if (all(len(seq)==len(want) and seq[0] in (bad,want[0]) and seq[1:]==want[1:] for seq in sections)
+            and {seq[0] for seq in sections}=={bad,want[0]}):
+        return {bad:want[0]}
+    return {}
+
 def reconstruct_explicit(observations):
     texts=[norm(o['text']) for o in observations];rows=deskew_rows(observations)
+    aliases=reference_aliases(rows,texts)
     groups=defaultdict(list);current=None;section=0;seen=set();blocked=False
     for row in rows:
         ts=[texts[i] for i in row]
@@ -50,7 +88,7 @@ def reconstruct_explicit(observations):
         # delimit blocks. Do not classify their positive numbers as item amounts.
         if any(FOOTER.fullmatch(t) for t in ts):current=None;blocked=True;continue
         if any(SECTION.fullmatch(t) for t in ts):current=None;section+=1;continue
-        refs={m[1].lower() for t in ts if (m:=REF.fullmatch(t))}
+        refs={aliases.get(m[1].lower(),m[1].lower()) for t in ts if (m:=REF.fullmatch(t))}
         if len(refs)>1:current=None;continue
         if refs and not blocked:
             key=next(iter(refs));current=(section,key);seen.add(key)
@@ -120,4 +158,20 @@ def self_test():
     assert b["grossAmount"]==150 and b["taxBasis"]=="excluded"
     assert not reconstruct_explicit(observations([["牛乳","¥200"]]))["completeReferenceCoverage"]
     assert not reconstruct_explicit(observations([["明細1","牛乳"],["明細2","食パン"],["明細2","納豆"]]))["completeReferenceCoverage"]
+    # Independent matching sections allow only the ambiguous first ID to be
+    # repaired. Group membership markers are not item names.
+    cross=[
+      ["商品一覧"],["番号al","牛乳"],["2個","@100"],["税达8%"],["A对象"],
+      ["番号a2","食パン"],["1個","@150"],["税拔10%"],
+      ["金額一覧"],["番号a1","¥200"],["番号a2","¥150"],
+      ["税达8%对象","¥200"],["合計","¥350"]]
+    o=observations(cross)
+    assert reference_aliases(deskew_rows(o),[norm(x["text"]) for x in o])=={"al":"a1"}
+    fixed=reconstruct_explicit(o)
+    assert fixed["completeReferenceCoverage"]
+    assert [i["grossAmount"] for i in fixed["items"]]==[200,150]
+    broken=[r if r[0]!="番号a2" or "¥150" not in r else ["番号a3","¥150"] for r in cross]
+    o=observations(broken)
+    assert not reference_aliases(deskew_rows(o),[norm(x["text"]) for x in o])
+    assert not reconstruct_explicit(o)["completeReferenceCoverage"]
     print("STRUCTURAL_V2_SELF_TEST passed")
