@@ -23,7 +23,7 @@ permissions:
   actions: read
 jobs:
   pilot:
-    if: github.ref == 'refs/heads/preview-v99-household-first' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-structure-v2]') || contains(github.event.head_commit.message, '[receipt-holdout-v4]') || contains(github.event.head_commit.message, '[receipt-spatial-v3]')))
+    if: github.ref == 'refs/heads/preview-v99-household-first' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-structure-v2]') || contains(github.event.head_commit.message, '[receipt-holdout-v4]') || contains(github.event.head_commit.message, '[receipt-spatial-v3]') || contains(github.event.head_commit.message, '[receipt-spatial-v4]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -228,3 +228,36 @@ jobs:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
         run: python research/receipt-ml/spatial_regression_eval.py "$RUNNER_TEMP/receipt-ml-training"
+
+  spatial-v4-replay:
+    if: github.ref == 'refs/heads/preview-v99-household-first' && github.event_name == 'push' && contains(github.event.head_commit.message, '[receipt-spatial-v4]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned ML dependencies
+        run: python -m pip install -r research/receipt-ml/requirements.txt
+      - name: Test equal-value matching and explicit footer contracts
+        run: python research/receipt-ml/spatial_v4_eval.py --self-test
+      - name: Download original synthetic observations
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-ocr-observations-v1
+          run-id: '49122464097'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/receipt-ml-training
+      - name: Download additional synthetic observations
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-holdout-v4-observations
+          run-id: '49185733776'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/receipt-ml-holdout
+      - name: Compare all 1128 images with one original model fit
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+        run: python research/receipt-ml/spatial_v4_eval.py "$RUNNER_TEMP/receipt-ml-training" "$RUNNER_TEMP/receipt-ml-holdout"
