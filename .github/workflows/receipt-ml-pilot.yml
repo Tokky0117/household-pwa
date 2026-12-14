@@ -295,6 +295,8 @@ jobs:
           path: ${{ runner.temp }}/receipt-ml-training
       - name: Test frozen structure parser
         run: python research/receipt-ml/spatial_v4_eval.py --self-test
+      - name: Test aggregate-only failure audit
+        run: python research/receipt-ml/real_audit.py --self-test
       - name: Download public CC BY-SA real-receipt benchmark to temporary storage
         run: python research/receipt-ml/real_prepare.py "$RUNNER_TEMP/receipt-real-data"
       - name: Build unchanged local research OCR engine
@@ -305,6 +307,8 @@ jobs:
         run: node research/receipt-ml/run-real.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-real-data" "$RUNNER_TEMP/receipt-real-ocr"
       - name: Report aggregate real-image validation only
         run: python research/receipt-ml/real_eval.py "$RUNNER_TEMP/receipt-ml-training" "$RUNNER_TEMP/receipt-real-data" "$RUNNER_TEMP/receipt-real-ocr"
+      - name: Analyze recognition, annotation format, layout and routing failures
+        run: python research/receipt-ml/real_audit.py "$RUNNER_TEMP/receipt-real-data" "$RUNNER_TEMP/receipt-real-ocr"
       - name: Delete temporary real data
         if: always()
         run: rm -rf "$RUNNER_TEMP/receipt-real-data" "$RUNNER_TEMP/receipt-real-ocr" "$HOME/.cache/huggingface"
