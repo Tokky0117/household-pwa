@@ -23,7 +23,7 @@ permissions:
   actions: read
 jobs:
   pilot:
-    if: github.ref == 'refs/heads/preview-v99-household-first' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[receipt-structure-v2]'))
+    if: github.ref == 'refs/heads/preview-v99-household-first' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, '[receipt-structure-v2]') || contains(github.event.head_commit.message, '[receipt-holdout-v4]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -138,3 +138,54 @@ jobs:
           OMP_NUM_THREADS: '1'
           OPENBLAS_NUM_THREADS: '1'
         run: python research/receipt-ml/structure_v2_eval.py "$RUNNER_TEMP/receipt-ml-replay"
+
+  frozen-holdout:
+    if: github.ref == 'refs/heads/preview-v99-household-first' && github.event_name == 'push' && contains(github.event.head_commit.message, '[receipt-holdout-v4]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate new synthetic holdout generator
+        run: node --input-type=module -e "import {selfTest} from './research/receipt-ml/holdout.mjs'; console.log(selfTest())"
+      - name: Download original synthetic training observations
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-ocr-observations-v1
+          run-id: '49122464097'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/receipt-ml-training
+      - name: Install pinned OCR and ML dependencies
+        run: |
+          npm ci --prefix ocr-lab --ignore-scripts
+          (cd ocr-lab && npx playwright install --with-deps chromium)
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          python -m pip install -r research/receipt-ml/requirements.txt
+      - name: Build unchanged isolated OCR engine
+        run: |
+          export RECEIPT_ML_BUILD_DIR="$RUNNER_TEMP/receipt-ml-engine"
+          (cd ocr-lab && npx vite build --config ../research/receipt-ml/vite.config.mjs && OCR_LAB_OUT="$RECEIPT_ML_BUILD_DIR" node prepare-assets.mjs)
+      - name: OCR 128 new held-out synthetic images
+        run: node research/receipt-ml/run-holdout.mjs "$RUNNER_TEMP/receipt-ml-engine" "$RUNNER_TEMP/receipt-ml-holdout" 8
+      - name: Retain new synthetic-only observations for three days
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-holdout-v4-observations
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/receipt-ml-holdout/*.json.gz
+            ${{ runner.temp }}/receipt-ml-holdout/summary.json
+            ${{ runner.temp }}/receipt-ml-holdout/run-plan.json
+      - name: Evaluate frozen v13.1 and existing parser without tuning
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+        run: python research/receipt-ml/holdout_eval.py "$RUNNER_TEMP/receipt-ml-training" "$RUNNER_TEMP/receipt-ml-holdout"
